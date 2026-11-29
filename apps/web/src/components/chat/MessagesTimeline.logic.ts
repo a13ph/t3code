@@ -1165,16 +1165,28 @@ function messageWordPairs(text: string): ReadonlySet<string> {
   return new Set(words.slice(1).map((word, index) => `${words[index]} ${word}`));
 }
 
+/** The text without its sentences that end in "?", so a repeated question is no resend. */
+function withoutQuestions(text: string): string {
+  return text
+    .split(/(?<=[.!?])\s+|\n/)
+    .filter((part) => !part.trim().endsWith("?"))
+    .join(" ");
+}
+
 /**
  * Whether `later` replaces `earlier`: it carries 80% of `earlier`'s adjacent
- * word pairs, or, written for the same ask, 10% of them at half the length or
- * more, as a reworded lead-in after a refused question call does.
+ * word pairs outside questions, or, written for the same ask, 10% of them at
+ * half the length or more, as a reworded lead-in after a refused call does.
  */
 function messageRestates(later: TimelineEntry, earlier: TimelineEntry, sameAsk: boolean) {
   if (later.kind !== "message" || earlier.kind !== "message") return false;
-  const earlierPairs = messageWordPairs(earlier.message.text);
+  let earlierPairs = messageWordPairs(withoutQuestions(earlier.message.text));
+  let laterPairs = messageWordPairs(withoutQuestions(later.message.text));
+  if (earlierPairs.size === 0) {
+    earlierPairs = messageWordPairs(earlier.message.text);
+    laterPairs = messageWordPairs(later.message.text);
+  }
   if (earlierPairs.size === 0) return later.message.text.trim() === earlier.message.text.trim();
-  const laterPairs = messageWordPairs(later.message.text);
   let shared = 0;
   for (const pair of earlierPairs) if (laterPairs.has(pair)) shared += 1;
   if (shared * 5 >= earlierPairs.size * 4) return true;
@@ -1185,54 +1197,63 @@ function messageRestates(later: TimelineEntry, earlier: TimelineEntry, sameAsk: 
   );
 }
 
-function timelineEntryAskedQuestion(entry: TimelineEntry): boolean {
+function timelineEntryIsRefusedQuestionCall(entry: TimelineEntry): boolean {
   return (
     entry.kind === "work" &&
-    (entry.entry.itemType === "user_input_request" ||
-      (workEntryIsAskUserQuestionCall(entry.entry) &&
-        !workEntryDisplayIndicatesToolFailure(entry.entry)))
+    workEntryIsAskUserQuestionCall(entry.entry) &&
+    workEntryDisplayIndicatesToolFailure(entry.entry)
   );
 }
 
 /**
- * Lead-ins of refused question calls that no later reply in `entries`
- * restates. The user never saw them asked, and no copy of them follows.
+ * Lead-ins of refused question calls, each mapped to whether a later reply
+ * restates it. Text written right after the refusal, with only reasoning and
+ * other refused calls between, is written for the same ask.
  */
-function unrestatedRefusedLeadInIds(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<string> {
-  const refused: TimelineEntry[] = [];
+function refusedLeadInRestated(
+  entries: ReadonlyArray<TimelineEntry>,
+): ReadonlyMap<string, boolean> {
+  const restated = new Map<string, boolean>();
   let leadIn: TimelineEntry[] = [];
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
     if (entry.kind === "message" && entry.message.role === "assistant") {
       leadIn.push(entry);
       continue;
     }
     if (entry.kind === "work" && entry.entry.itemType === "reasoning") continue;
-    if (
-      entry.kind === "work" &&
-      workEntryIsAskUserQuestionCall(entry.entry) &&
-      workEntryDisplayIndicatesToolFailure(entry.entry)
-    ) {
-      refused.push(...leadIn);
+    if (timelineEntryIsRefusedQuestionCall(entry)) {
+      for (const text of leadIn) {
+        let sameAsk = true;
+        let found = false;
+        for (const reply of entries.slice(index + 1)) {
+          if (reply.kind === "message" && reply.message.role === "assistant") {
+            found = messageRestates(reply, text, sameAsk);
+            if (found) break;
+          } else if (
+            !(reply.kind === "work" && reply.entry.itemType === "reasoning") &&
+            !timelineEntryIsRefusedQuestionCall(reply)
+          ) {
+            sameAsk = false;
+          }
+        }
+        restated.set(text.id, found);
+      }
     }
     leadIn = [];
   }
-  return new Set(
-    refused.flatMap((text) => {
-      // Until a question goes through, later text is written for the same ask.
-      let asked = false;
-      for (const reply of entries.slice(entries.indexOf(text) + 1)) {
-        if (timelineEntryAskedQuestion(reply)) asked = true;
-        if (messageRestates(reply, text, !asked)) return [];
-      }
-      return [text.id];
-    }),
-  );
+  return restated;
 }
 
 /** Earlier lead-ins that no text in `leadIn` restates, followed by `leadIn`. */
-function withLeadIn(earlier: ReadonlyArray<TimelineEntry>, leadIn: ReadonlyArray<TimelineEntry>) {
+function withLeadIn(
+  earlier: ReadonlyArray<TimelineEntry>,
+  leadIn: ReadonlyArray<TimelineEntry>,
+  sameAskIds: ReadonlySet<string>,
+) {
   return [
-    ...earlier.filter((text) => !leadIn.some((later) => messageRestates(later, text, true))),
+    ...earlier.filter(
+      (text) => !leadIn.some((later) => messageRestates(later, text, sameAskIds.has(later.id))),
+    ),
     ...leadIn,
   ];
 }
@@ -1250,28 +1271,35 @@ function questionContextEntryIds(entries: ReadonlyArray<TimelineEntry>): Readonl
   // A refused call asked nothing, so its lead-in folds unless a later
   // question call goes through.
   let refusedLeadIn: TimelineEntry[] = [];
+  // Text written right after a refusal, before any other work, is for the same ask.
+  let sameAsk = false;
+  const sameAskIds = new Set<string>();
   for (const entry of entries) {
     if (entry.kind === "message" && entry.message.role === "assistant") {
       if (inQuestion) leadIn = [];
       inQuestion = false;
+      if (sameAsk) sameAskIds.add(entry.id);
       leadIn.push(entry);
       continue;
     }
     if (entry.kind === "work" && entry.entry.itemType === "reasoning") continue;
     if (entry.kind === "work" && workEntryIsAskUserQuestionCall(entry.entry)) {
       if (workEntryDisplayIndicatesToolFailure(entry.entry)) {
-        refusedLeadIn = withLeadIn(refusedLeadIn, leadIn);
+        refusedLeadIn = withLeadIn(refusedLeadIn, leadIn, sameAskIds);
         inQuestion = false;
+        sameAsk = true;
       } else {
         // The call itself folds; its lead-in stays even if no request follows.
-        const context = withLeadIn(refusedLeadIn, leadIn);
+        const context = withLeadIn(refusedLeadIn, leadIn, sameAskIds);
         for (const text of context) kept.add(text.id);
         inQuestion = inQuestion || context.length > 0;
         refusedLeadIn = [];
+        sameAsk = false;
       }
       leadIn = [];
       continue;
     }
+    sameAsk = false;
     if (entry.kind === "work" && entry.entry.itemType === "user_input_request") {
       if (leadIn.length > 0 || inQuestion) {
         for (const text of leadIn) kept.add(text.id);
@@ -1403,7 +1431,7 @@ function deriveTurnFolds(input: {
       // once, after the last answer.
       const previous = group.segments.at(-1);
       if (
-        previous !== undefined &&
+        previous?.key.startsWith("answer:") === true &&
         group.entries.slice(previous.startIndex, -1).every(timelineEntryIsQuestionPart)
       ) {
         group.segments.pop();
@@ -1438,11 +1466,10 @@ function deriveTurnFolds(input: {
       // collapses as it would inside the settled fold. Text the settled fold
       // keeps visible stays readable here too.
       const questionContextIds = questionContextEntryIds(group.entries);
-      const refusedLeadInIds = unrestatedRefusedLeadInIds(group.entries);
-      for (const id of replacedReplyIds(group.entries.map(timelineEntryReplyStep))) {
+      for (const [id, restated] of refusedLeadInRestated(group.entries)) {
         if (
+          restated &&
           !questionContextIds.has(id) &&
-          !refusedLeadInIds.has(id) &&
           !input.retainedAssistantReplyEntryIds.has(id)
         ) {
           openReplacedReplyEntryIds.add(id);
@@ -1462,7 +1489,9 @@ function deriveTurnFolds(input: {
     }
     const hiddenEntryIds = new Set<string>();
     const questionContextIds = questionContextEntryIds(group.entries);
-    const refusedLeadInIds = unrestatedRefusedLeadInIds(group.entries);
+    const refusedLeadInIds = new Set(
+      [...refusedLeadInRestated(group.entries)].flatMap(([id, restated]) => (restated ? [] : [id])),
+    );
     const terminalEntryIndex = group.terminalEntry
       ? group.entries.findIndex((entry) => entry.id === group.terminalEntry?.id)
       : group.entries.length;
