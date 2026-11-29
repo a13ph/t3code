@@ -1450,6 +1450,225 @@ describe("deriveMessagesTimelineRows", () => {
       ]);
     });
 
+    const askTool = (id: string, at: string, status?: string) =>
+      work(id, at, {
+        ...(status ? { toolLifecycleStatus: status } : {}),
+        projectedItem: { item: { type: "dynamic_tool", toolName: "AskUserQuestion" } },
+      });
+    const report = "Brief for teams. The parser broke on line four and two tests fail. A or B?";
+
+    it("keeps a refused call's lead-in beside the new text written before the retried question", () => {
+      const ids = visibleEntryIds([
+        user,
+        message("assistant-report", report, "2026-01-01T00:00:01Z"),
+        askTool("ask-refused", "2026-01-01T00:00:02Z", "failed"),
+        message("assistant-retry", "Asking again with the fixed options.", "2026-01-01T00:00:03Z"),
+        askTool("ask-retry", "2026-01-01T00:00:04Z"),
+        question("ask-1", "2026-01-01T00:00:05Z"),
+        work("work-2", "2026-01-01T00:00:06Z"),
+        message("assistant-final", "Picked A.", "2026-01-01T00:00:07Z"),
+      ]);
+      expect(ids).toEqual([
+        "user-entry",
+        "turn-fold:turn-1",
+        "assistant-report-entry",
+        "assistant-retry-entry",
+        "ask-1-entry",
+        "assistant-final-entry",
+      ]);
+    });
+
+    it("shows one copy of a report resent after a refused question call", () => {
+      const ids = visibleEntryIds([
+        user,
+        message("assistant-report", report, "2026-01-01T00:00:01Z"),
+        askTool("ask-refused", "2026-01-01T00:00:02Z", "failed"),
+        message("assistant-resent", `${report} Pick one.`, "2026-01-01T00:00:03Z"),
+        askTool("ask-retry", "2026-01-01T00:00:04Z"),
+        question("ask-1", "2026-01-01T00:00:05Z"),
+        work("work-2", "2026-01-01T00:00:06Z"),
+        message("assistant-final", "Picked A.", "2026-01-01T00:00:07Z"),
+      ]);
+      expect(ids).toEqual([
+        "user-entry",
+        "turn-fold:turn-1",
+        "assistant-resent-entry",
+        "ask-1-entry",
+        "assistant-final-entry",
+      ]);
+    });
+
+    it.each(["waiting", "interrupted"] as const)(
+      "collapses a reply resent after a refused question call while the run is %s",
+      (status) => {
+        const runId = RunId.make("turn-1");
+        const rowsFor = (resent: string) =>
+          deriveMessagesTimelineRows({
+            timelineEntries: [
+              user,
+              message("assistant-report", report, "2026-01-01T00:00:01Z"),
+              askTool("ask-refused", "2026-01-01T00:00:02Z", "failed"),
+              message("assistant-resent", resent, "2026-01-01T00:00:03Z"),
+              ...(status === "waiting"
+                ? [
+                    askTool("ask-retry", "2026-01-01T00:00:04Z"),
+                    work("ask-1", "2026-01-01T00:00:05Z", {
+                      label: "Questions",
+                      itemType: "user_input_request",
+                    }),
+                  ]
+                : [
+                    {
+                      id: "interrupt-entry",
+                      kind: "event" as const,
+                      createdAt: "2026-01-01T00:00:04Z",
+                      projectedItem: {
+                        item: { type: "run_interrupt_result", runId },
+                      } as never,
+                    },
+                  ]),
+            ],
+            latestRun: {
+              runId,
+              status,
+              startedAt: "2026-01-01T00:00:00Z",
+              completedAt: status === "waiting" ? null : "2026-01-01T00:00:05Z",
+            },
+            ...(status === "waiting" ? { runningRunId: runId } : {}),
+            isWorking: status === "waiting",
+            activeTurnStartedAt: status === "waiting" ? "2026-01-01T00:00:00Z" : null,
+            turnDiffSummaries: [],
+            supportsConversationRollback: false,
+          }).flatMap((row) =>
+            row.kind === "message" && row.message.role === "assistant"
+              ? [[row.id, row.replacedReply?.expanded ?? "shown"]]
+              : row.kind === "turn-fold"
+                ? [[row.id]]
+                : [],
+          );
+        expect(rowsFor(`${report} Pick one.`)).toEqual([
+          ["assistant-report-entry", false],
+          ["assistant-resent-entry", "shown"],
+        ]);
+        if (status === "waiting") {
+          expect(rowsFor("Asking again with the fixed options.")).toEqual([
+            ["assistant-report-entry", "shown"],
+            ["assistant-resent-entry", "shown"],
+          ]);
+        }
+      },
+    );
+
+    it("folds work after an answered question under its own row below the answer", () => {
+      const answered = (id: string, at: string) =>
+        work(id, at, {
+          label: "Answered questions",
+          itemType: "user_input_request",
+          questionAnswer: {
+            requestId: id,
+            questionTextById: { scope: "A or B?" },
+            answers: { scope: "A" },
+            attachmentsByQuestionId: {},
+          },
+        });
+      const rowsFor = (backToBack: boolean, expandedRunIds?: ReadonlySet<RunId>) =>
+        deriveMessagesTimelineRows({
+          timelineEntries: [
+            user,
+            work("work-1", "2026-01-01T00:00:01Z"),
+            message("assistant-report", "Two options. A or B?", "2026-01-01T00:00:02Z"),
+            askTool("ask-tool", "2026-01-01T00:00:03Z"),
+            answered("ask-1", "2026-01-01T00:00:04Z"),
+            ...(backToBack
+              ? [
+                  message("assistant-next", "And C or D?", "2026-01-01T00:00:05Z"),
+                  askTool("ask-tool-2", "2026-01-01T00:00:06Z"),
+                  answered("ask-2", "2026-01-01T00:00:07Z"),
+                ]
+              : []),
+            work("work-2", "2026-01-01T00:00:10Z"),
+            work("work-3", "2026-01-01T00:00:40Z"),
+            message("assistant-final", "Done.", "2026-01-01T00:00:45Z"),
+          ],
+          isWorking: false,
+          activeTurnStartedAt: null,
+          turnDiffSummaries: [],
+          supportsConversationRollback: false,
+          ...(expandedRunIds ? { expandedRunIds } : {}),
+        }).map((row) =>
+          row.kind === "turn-fold"
+            ? `${row.id} ${row.label}`
+            : row.kind === "work"
+              ? row.groupedEntries.map((entry) => entry.id).join(" + ")
+              : row.id,
+        );
+      expect(rowsFor(false)).toEqual([
+        "user-entry",
+        "turn-fold:turn-1 Worked for 45s",
+        "assistant-report-entry",
+        "ask-1",
+        "turn-fold:turn-1:answer:ask-1-entry Continued for 41s",
+        "assistant-final-entry",
+      ]);
+      expect(rowsFor(false, new Set([RunId.make("turn-1:answer:ask-1-entry")]))).toEqual([
+        "user-entry",
+        "turn-fold:turn-1 Worked for 45s",
+        "assistant-report-entry",
+        "ask-1",
+        "turn-fold:turn-1:answer:ask-1-entry Continued for 41s",
+        "work-toggle:work-2-entry",
+        "assistant-final-entry",
+      ]);
+      expect(rowsFor(true)).toEqual([
+        "user-entry",
+        "turn-fold:turn-1 Worked for 45s",
+        "assistant-report-entry",
+        "ask-1",
+        "assistant-next-entry",
+        "ask-2",
+        "turn-fold:turn-1:answer:ask-2-entry Continued for 38s",
+        "assistant-final-entry",
+      ]);
+    });
+
+    it("drops the turn's top row when nothing before the answered question folds", () => {
+      const rows = deriveMessagesTimelineRows({
+        timelineEntries: [
+          user,
+          message("assistant-report", "Two options. A or B?", "2026-01-01T00:00:01Z"),
+          work("ask-1", "2026-01-01T00:00:02Z", {
+            label: "Answered questions",
+            itemType: "user_input_request",
+            questionAnswer: {
+              requestId: "ask-1",
+              questionTextById: { scope: "A or B?" },
+              answers: { scope: "A" },
+              attachmentsByQuestionId: {},
+            },
+          }),
+          work("work-2", "2026-01-01T00:00:10Z"),
+          message("assistant-final", "Done.", "2026-01-01T00:00:20Z"),
+        ],
+        isWorking: false,
+        activeTurnStartedAt: null,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      }).map((row) =>
+        row.kind === "turn-fold"
+          ? `${row.id} ${row.label}`
+          : row.kind === "work"
+            ? row.groupedEntries.map((entry) => entry.id).join(" + ")
+            : row.id,
+      );
+      expect(rows).toEqual([
+        "user-entry",
+        "assistant-report-entry",
+        "ask-1",
+        "turn-fold:turn-1:answer:ask-1-entry Continued for 18s",
+        "assistant-final-entry",
+      ]);
+    });
+
     it("folds text that a tool call, not a question, follows", () => {
       const ids = visibleEntryIds([
         user,
@@ -2528,13 +2747,19 @@ describe("deriveMessagesTimelineRows", () => {
               : row.kind,
       );
 
-    expect(shape(rows(true))).toEqual(["user:prompt", "fold", "work:question", "assistant:answer"]);
+    expect(shape(rows(true))).toEqual([
+      "user:prompt",
+      "fold",
+      "work:question",
+      "fold",
+      "assistant:answer",
+    ]);
     expect(shape(rows(true, new Set([runId])))).toEqual([
       "user:prompt",
       "fold",
       "work:before",
       "work:question",
-      "work:after",
+      "fold",
       "assistant:answer",
     ]);
     expect(shape(rows(false))).toEqual([
