@@ -326,6 +326,8 @@ export function createQuestionHistoryProjector<
             ...row,
             item: {
               ...item,
+              // The answer's own time, for a row the server never completed.
+              completedAt: item.completedAt ?? request.resolvedAt,
               questionAnswer: {
                 requestId: request.id,
                 answers: request.answers,

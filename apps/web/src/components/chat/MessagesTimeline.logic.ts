@@ -1137,42 +1137,169 @@ function workEntryIsAskUserQuestionCall(entry: WorkLogEntry): boolean {
   return item?.type === "dynamic_tool" && item.toolName === "AskUserQuestion";
 }
 
+/** A question's lead-in text, reasoning, tool call or request. */
+function timelineEntryIsQuestionPart(entry: TimelineEntry): boolean {
+  if (entry.kind === "message") return entry.message.role === "assistant";
+  return (
+    entry.kind === "work" &&
+    (entry.entry.itemType === "reasoning" ||
+      entry.entry.itemType === "user_input_request" ||
+      workEntryIsAskUserQuestionCall(entry.entry))
+  );
+}
+
+function workEntryAnsweredAt(entry: WorkLogEntry): string {
+  const completedAt = entry.projectedItem?.item.completedAt;
+  return completedAt ? DateTime.formatIso(completedAt) : entry.createdAt;
+}
+
+function workEntryIsPendingQuestion(entry: WorkLogEntry): boolean {
+  return entry.itemType === "user_input_request" && entry.questionAnswer === undefined;
+}
+
+function messageWordPairs(text: string): ReadonlySet<string> {
+  const words = text
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => word !== "");
+  return new Set(words.slice(1).map((word, index) => `${words[index]} ${word}`));
+}
+
+/** The text without its sentences that end in "?", so a repeated question is no resend. */
+function withoutQuestions(text: string): string {
+  return text
+    .split(/(?<=[.!?])\s+|\n/)
+    .filter((part) => !part.trim().endsWith("?"))
+    .join(" ");
+}
+
+/**
+ * Whether `later` replaces `earlier`: it carries 80% of `earlier`'s adjacent
+ * word pairs outside questions, or, written for the same ask, 10% of them at
+ * half the length or more, as a reworded lead-in after a refused call does.
+ */
+function messageRestates(later: TimelineEntry, earlier: TimelineEntry, sameAsk: boolean) {
+  if (later.kind !== "message" || earlier.kind !== "message") return false;
+  let earlierPairs = messageWordPairs(withoutQuestions(earlier.message.text));
+  let laterPairs = messageWordPairs(withoutQuestions(later.message.text));
+  if (earlierPairs.size === 0) {
+    earlierPairs = messageWordPairs(earlier.message.text);
+    laterPairs = messageWordPairs(later.message.text);
+  }
+  if (earlierPairs.size === 0) return later.message.text.trim() === earlier.message.text.trim();
+  let shared = 0;
+  for (const pair of earlierPairs) if (laterPairs.has(pair)) shared += 1;
+  if (shared * 5 >= earlierPairs.size * 4) return true;
+  return (
+    sameAsk &&
+    shared * 10 >= earlierPairs.size &&
+    later.message.text.length * 2 >= earlier.message.text.length
+  );
+}
+
+function timelineEntryIsRefusedQuestionCall(entry: TimelineEntry): boolean {
+  return (
+    entry.kind === "work" &&
+    workEntryIsAskUserQuestionCall(entry.entry) &&
+    workEntryDisplayIndicatesToolFailure(entry.entry)
+  );
+}
+
+/**
+ * Lead-ins of refused question calls, each mapped to whether a later reply
+ * restates it. Text written right after the refusal, with only reasoning and
+ * other refused calls between, is written for the same ask.
+ */
+function refusedLeadInRestated(
+  entries: ReadonlyArray<TimelineEntry>,
+): ReadonlyMap<string, boolean> {
+  const restated = new Map<string, boolean>();
+  let leadIn: TimelineEntry[] = [];
+  for (const [index, entry] of entries.entries()) {
+    if (entry.kind === "message" && entry.message.role === "assistant") {
+      leadIn.push(entry);
+      continue;
+    }
+    if (entry.kind === "work" && entry.entry.itemType === "reasoning") continue;
+    if (timelineEntryIsRefusedQuestionCall(entry)) {
+      for (const text of leadIn) {
+        let sameAsk = true;
+        let found = false;
+        for (const reply of entries.slice(index + 1)) {
+          if (reply.kind === "message" && reply.message.role === "assistant") {
+            found = messageRestates(reply, text, sameAsk);
+            if (found) break;
+          } else if (
+            !(reply.kind === "work" && reply.entry.itemType === "reasoning") &&
+            !timelineEntryIsRefusedQuestionCall(reply)
+          ) {
+            sameAsk = false;
+          }
+        }
+        restated.set(text.id, found);
+      }
+    }
+    leadIn = [];
+  }
+  return restated;
+}
+
+/** Earlier lead-ins that no text in `leadIn` restates, followed by `leadIn`. */
+function withLeadIn(
+  earlier: ReadonlyArray<TimelineEntry>,
+  leadIn: ReadonlyArray<TimelineEntry>,
+  sameAskIds: ReadonlySet<string>,
+) {
+  return [
+    ...earlier.filter(
+      (text) => !leadIn.some((later) => messageRestates(later, text, sameAskIds.has(later.id))),
+    ),
+    ...leadIn,
+  ];
+}
+
 /**
  * The text an agent wrote right before asking the user a question, and the question itself, stay
  * readable after the turn folds. Reasoning and the question's own tool call between the two keep
- * the pair, and the call still folds; any other work breaks it. A refused question call's lead-in
- * carries to the next question call when the agent writes no new text in between.
+ * the pair, and the call still folds; any other work breaks it. A refused call's lead-in carries
+ * to the next question call unless new text written in between restates it.
  */
 function questionContextEntryIds(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<string> {
   const kept = new Set<string>();
   let leadIn: TimelineEntry[] = [];
   let inQuestion = false;
-  // A refused call asked nothing, so its lead-in folds, unless the agent
-  // retries the question without writing new text first.
+  // A refused call asked nothing, so its lead-in folds unless a later
+  // question call goes through.
   let refusedLeadIn: TimelineEntry[] = [];
+  // Text written right after a refusal, before any other work, is for the same ask.
+  let sameAsk = false;
+  const sameAskIds = new Set<string>();
   for (const entry of entries) {
     if (entry.kind === "message" && entry.message.role === "assistant") {
       if (inQuestion) leadIn = [];
       inQuestion = false;
-      refusedLeadIn = [];
+      if (sameAsk) sameAskIds.add(entry.id);
       leadIn.push(entry);
       continue;
     }
     if (entry.kind === "work" && entry.entry.itemType === "reasoning") continue;
     if (entry.kind === "work" && workEntryIsAskUserQuestionCall(entry.entry)) {
       if (workEntryDisplayIndicatesToolFailure(entry.entry)) {
-        if (leadIn.length > 0) refusedLeadIn = leadIn;
+        refusedLeadIn = withLeadIn(refusedLeadIn, leadIn, sameAskIds);
         inQuestion = false;
+        sameAsk = true;
       } else {
         // The call itself folds; its lead-in stays even if no request follows.
-        const context = leadIn.length > 0 ? leadIn : refusedLeadIn;
+        const context = withLeadIn(refusedLeadIn, leadIn, sameAskIds);
         for (const text of context) kept.add(text.id);
         inQuestion = inQuestion || context.length > 0;
         refusedLeadIn = [];
+        sameAsk = false;
       }
       leadIn = [];
       continue;
     }
+    sameAsk = false;
     if (entry.kind === "work" && entry.entry.itemType === "user_input_request") {
       if (leadIn.length > 0 || inQuestion) {
         for (const text of leadIn) kept.add(text.id);
@@ -1198,7 +1325,12 @@ function deriveTurnFolds(input: {
   liveSubagentEntryIds: ReadonlySet<string>;
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
   resolve: MessageResolver;
-}): ReadonlyMap<string, TurnFold> {
+  unsettledRunId: RunId | null;
+}): {
+  folds: ReadonlyMap<string, TurnFold>;
+  /** Replaced replies of runs left open while they wait on a question or after an interrupt. */
+  openReplacedReplyEntryIds: ReadonlySet<string>;
+} {
   const interruptedRunIds = new Set<RunId>();
   const promptIndexByRunId = new Map<RunId, number>();
   for (const [index, entry] of input.timelineEntries.entries()) {
@@ -1224,10 +1356,11 @@ function deriveTurnFolds(input: {
     startBoundary: string | null;
     anchorEntryId: string;
     /**
-     * Each steer after the turn has produced output starts a new segment at
-     * this index into `entries`, so the steer sits between the work it split.
+     * Each steer after the turn has produced output, and each answered
+     * question after earlier work, starts a new segment at this index into
+     * `entries`, so the steer or answer sits between the work it split.
      */
-    steerSegments: Array<{ startIndex: number; steer: TimelineEntry }>;
+    segments: Array<{ startIndex: number; key: string; startedAt: string }>;
   }
   const groupsByRunId = new Map<RunId, TurnGroup>();
   const runlessFailedKeys = new Set<RunId>();
@@ -1252,10 +1385,14 @@ function deriveTurnFolds(input: {
       const group = steerRunId === null ? undefined : groupsByRunId.get(steerRunId);
       if (group !== undefined && group.entries.length > 0) {
         // Back-to-back steers split once, after the last of them.
-        if (group.steerSegments.at(-1)?.startIndex === group.entries.length) {
-          group.steerSegments.pop();
+        if (group.segments.at(-1)?.startIndex === group.entries.length) {
+          group.segments.pop();
         }
-        group.steerSegments.push({ startIndex: group.entries.length, steer: entry });
+        group.segments.push({
+          startIndex: group.entries.length,
+          key: `steer:${entry.id}`,
+          startedAt: entry.createdAt,
+        });
       }
       continue;
     }
@@ -1279,12 +1416,32 @@ function deriveTurnFolds(input: {
         hasStreamingMessage: false,
         startBoundary: pendingBoundary?.createdAt ?? null,
         anchorEntryId: pendingBoundary?.anchorEntryId ?? entry.id,
-        steerSegments: [],
+        segments: [],
       };
       pendingBoundary = null;
       groupsByRunId.set(runId, group);
     }
     group.entries.push(entry);
+    if (
+      entry.kind === "work" &&
+      entry.entry.questionAnswer !== undefined &&
+      group.entries.length > 1
+    ) {
+      // Like a steer, an answer splits the work; back-to-back questions split
+      // once, after the last answer.
+      const previous = group.segments.at(-1);
+      if (
+        previous?.key.startsWith("answer:") === true &&
+        group.entries.slice(previous.startIndex, -1).every(timelineEntryIsQuestionPart)
+      ) {
+        group.segments.pop();
+      }
+      group.segments.push({
+        startIndex: group.entries.length,
+        key: `answer:${entry.id}`,
+        startedAt: workEntryAnsweredAt(entry.entry),
+      });
+    }
     if (entry.kind === "message") {
       if (input.terminalAssistantMessageIds.has(entry.message.id)) {
         group.terminalEntry = entry;
@@ -1296,7 +1453,29 @@ function deriveTurnFolds(input: {
   }
 
   const foldsByAnchorEntryId = new Map<string, TurnFold>();
+  const openReplacedReplyEntryIds = new Set<string>();
   for (const [runId, group] of groupsByRunId) {
+    if (
+      interruptedRunIds.has(runId) ||
+      (runId === input.unsettledRunId &&
+        group.entries.some(
+          (entry) => entry.kind === "work" && workEntryIsPendingQuestion(entry.entry),
+        ))
+    ) {
+      // The run stays open, but a reply the agent already wrote again
+      // collapses as it would inside the settled fold. Text the settled fold
+      // keeps visible stays readable here too.
+      const questionContextIds = questionContextEntryIds(group.entries);
+      for (const [id, restated] of refusedLeadInRestated(group.entries)) {
+        if (
+          restated &&
+          !questionContextIds.has(id) &&
+          !input.retainedAssistantReplyEntryIds.has(id)
+        ) {
+          openReplacedReplyEntryIds.add(id);
+        }
+      }
+    }
     if (
       input.unfoldedRunIds.has(runId) ||
       interruptedRunIds.has(runId) ||
@@ -1310,6 +1489,9 @@ function deriveTurnFolds(input: {
     }
     const hiddenEntryIds = new Set<string>();
     const questionContextIds = questionContextEntryIds(group.entries);
+    const refusedLeadInIds = new Set(
+      [...refusedLeadInRestated(group.entries)].flatMap(([id, restated]) => (restated ? [] : [id])),
+    );
     const terminalEntryIndex = group.terminalEntry
       ? group.entries.findIndex((entry) => entry.id === group.terminalEntry?.id)
       : group.entries.length;
@@ -1332,7 +1514,8 @@ function deriveTurnFolds(input: {
         timelineEntryIsPersistentResourceCard(entry) ||
         input.liveSubagentEntryIds.has(entry.id) ||
         input.retainedAssistantReplyEntryIds.has(entry.id) ||
-        questionContextIds.has(entry.id)
+        questionContextIds.has(entry.id) ||
+        refusedLeadInIds.has(entry.id)
       ) {
         continue;
       }
@@ -1391,8 +1574,8 @@ function deriveTurnFolds(input: {
         : resolve(msg("Worked"));
 
     // The top row keeps the whole turn's time, steers included. Work after a
-    // steer folds under its own row below that steer, keyed apart from the run
-    // so each segment opens on its own.
+    // steer or an answer folds under its own row below it, keyed apart from
+    // the run so each segment opens on its own.
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
     const replacedIds = replacedReplyIds(group.entries.map(timelineEntryReplyStep));
@@ -1402,31 +1585,35 @@ function deriveTurnFolds(input: {
           hiddenEntryIds.has(entry.id) && replacedIds.has(entry.id) ? [entry.id] : [],
         ),
       );
-    const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
-    foldsByAnchorEntryId.set(group.anchorEntryId, {
-      runId,
-      anchorEntryId: group.anchorEntryId,
-      createdAt: group.startBoundary ?? firstEntry.createdAt,
-      hiddenEntryIds: segmentHiddenIds(firstSegment),
-      entryIds: new Set(firstSegment.map((entry) => entry.id)),
-      replacedReplyEntryIds: segmentReplacedIds(firstSegment),
-      label,
-    });
-    for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
-      const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
+    const firstSegment = group.entries.slice(0, group.segments[0]?.startIndex);
+    const firstSegmentHiddenIds = segmentHiddenIds(firstSegment);
+    // A segment that hides nothing gets no row; later segments keep their own clocks.
+    if (firstSegmentHiddenIds.size > 0) {
+      foldsByAnchorEntryId.set(group.anchorEntryId, {
+        runId,
+        anchorEntryId: group.anchorEntryId,
+        createdAt: group.startBoundary ?? firstEntry.createdAt,
+        hiddenEntryIds: firstSegmentHiddenIds,
+        entryIds: new Set(firstSegment.map((entry) => entry.id)),
+        replacedReplyEntryIds: segmentReplacedIds(firstSegment),
+        label,
+      });
+    }
+    for (const [index, { startIndex, key, startedAt }] of group.segments.entries()) {
+      const entries = group.entries.slice(startIndex, group.segments[index + 1]?.startIndex);
       const anchorEntry = entries[0];
       if (anchorEntry === undefined || !hidesNonCompactionWork(entries)) continue;
       const segmentMs = computeElapsedMs(
-        steer.createdAt,
+        startedAt,
         entries
           .filter((entry) => !lateSubagentIds.has(entry.id))
           .map(timelineEntryEnd)
-          .reduce<string | null>(maxIsoTimestamp, null) ?? steer.createdAt,
+          .reduce<string | null>(maxIsoTimestamp, null) ?? startedAt,
       );
       foldsByAnchorEntryId.set(anchorEntry.id, {
-        runId: RunId.make(`${runId}:steer:${steer.id}`),
+        runId: RunId.make(`${runId}:${key}`),
         anchorEntryId: anchorEntry.id,
-        createdAt: steer.createdAt,
+        createdAt: startedAt,
         hiddenEntryIds: segmentHiddenIds(entries),
         entryIds: new Set(entries.map((entry) => entry.id)),
         replacedReplyEntryIds: segmentReplacedIds(entries),
@@ -1439,7 +1626,7 @@ function deriveTurnFolds(input: {
       });
     }
   }
-  return foldsByAnchorEntryId;
+  return { folds: foldsByAnchorEntryId, openReplacedReplyEntryIds };
 }
 
 function attachTrailingToolGroupsToAssistant(
@@ -1734,7 +1921,8 @@ function deriveTimelineTurnFolds(
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
     retainedAssistantReplyEntryIds: retainedAssistantReplyEntryIds(timelineEntries),
     resolve: m,
-  });
+    unsettledRunId,
+  }).folds;
 }
 
 export function deriveMessagesTimelineRows(
@@ -1811,9 +1999,9 @@ export function deriveMessagesTimelineRows(
     isWorking: input.isWorking,
   });
   const runlessWorkActive = input.isWorking && input.runlessWorkActive === true;
-  const foldsByAnchorEntryId =
+  const { folds: foldsByAnchorEntryId, openReplacedReplyEntryIds } =
     input.toolCallVisibility === "zen"
-      ? new Map<string, TurnFold>()
+      ? { folds: new Map<string, TurnFold>(), openReplacedReplyEntryIds: new Set<string>() }
       : deriveTurnFolds({
           timelineEntries: timelineEntries,
           terminalAssistantMessageIds,
@@ -1823,11 +2011,12 @@ export function deriveMessagesTimelineRows(
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: retainedAssistantReplyIds,
           resolve,
+          unsettledRunId,
         });
   const timelineEntryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));
   const collapsedEntryIds = new Set<string>();
   const collapsedFoldMemberIds = new Set<string>();
-  const replacedReplyEntryIds = new Set<string>();
+  const replacedReplyEntryIds = new Set(openReplacedReplyEntryIds);
   for (const fold of foldsByAnchorEntryId.values()) {
     for (const entryId of fold.replacedReplyEntryIds) replacedReplyEntryIds.add(entryId);
     if (!input.expandedRunIds?.has(fold.runId)) {
