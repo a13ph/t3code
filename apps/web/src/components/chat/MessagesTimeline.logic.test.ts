@@ -1628,7 +1628,7 @@ describe("deriveMessagesTimelineRows", () => {
       ]);
     });
 
-    it("keeps both texts when the one after a refused call rewrites part of it", () => {
+    it("shows only the rewrite when the text after a refused call rewords it", () => {
       const ids = visibleEntryIds([
         user,
         message(
@@ -1650,7 +1650,6 @@ describe("deriveMessagesTimelineRows", () => {
       expect(ids).toEqual([
         "user-entry",
         "turn-fold:turn-1",
-        "assistant-report-entry",
         "assistant-rewrite-entry",
         "ask-1-entry",
         "assistant-final-entry",

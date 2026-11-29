@@ -1166,18 +1166,32 @@ function messageWordPairs(text: string): ReadonlySet<string> {
 }
 
 /**
- * Whether `later` carries at least 80% of `earlier`'s adjacent word pairs, as
- * a reply resent whole after a refused question call does. A reworded or
- * partial copy scores lower and keeps both texts visible.
+ * Whether `later` replaces `earlier`: it carries 80% of `earlier`'s adjacent
+ * word pairs, or, written for the same ask, 10% of them at half the length or
+ * more, as a reworded lead-in after a refused question call does.
  */
-function messageRestates(later: TimelineEntry, earlier: TimelineEntry): boolean {
+function messageRestates(later: TimelineEntry, earlier: TimelineEntry, sameAsk: boolean) {
   if (later.kind !== "message" || earlier.kind !== "message") return false;
   const earlierPairs = messageWordPairs(earlier.message.text);
   if (earlierPairs.size === 0) return later.message.text.trim() === earlier.message.text.trim();
   const laterPairs = messageWordPairs(later.message.text);
   let shared = 0;
   for (const pair of earlierPairs) if (laterPairs.has(pair)) shared += 1;
-  return shared * 5 >= earlierPairs.size * 4;
+  if (shared * 5 >= earlierPairs.size * 4) return true;
+  return (
+    sameAsk &&
+    shared * 10 >= earlierPairs.size &&
+    later.message.text.length * 2 >= earlier.message.text.length
+  );
+}
+
+function timelineEntryAskedQuestion(entry: TimelineEntry): boolean {
+  return (
+    entry.kind === "work" &&
+    (entry.entry.itemType === "user_input_request" ||
+      (workEntryIsAskUserQuestionCall(entry.entry) &&
+        !workEntryDisplayIndicatesToolFailure(entry.entry)))
+  );
 }
 
 /**
@@ -1204,8 +1218,13 @@ function unrestatedRefusedLeadInIds(entries: ReadonlyArray<TimelineEntry>): Read
   }
   return new Set(
     refused.flatMap((text) => {
-      const later = entries.slice(entries.indexOf(text) + 1);
-      return later.some((reply) => messageRestates(reply, text)) ? [] : [text.id];
+      // Until a question goes through, later text is written for the same ask.
+      let asked = false;
+      for (const reply of entries.slice(entries.indexOf(text) + 1)) {
+        if (timelineEntryAskedQuestion(reply)) asked = true;
+        if (messageRestates(reply, text, !asked)) return [];
+      }
+      return [text.id];
     }),
   );
 }
@@ -1213,7 +1232,7 @@ function unrestatedRefusedLeadInIds(entries: ReadonlyArray<TimelineEntry>): Read
 /** Earlier lead-ins that no text in `leadIn` restates, followed by `leadIn`. */
 function withLeadIn(earlier: ReadonlyArray<TimelineEntry>, leadIn: ReadonlyArray<TimelineEntry>) {
   return [
-    ...earlier.filter((text) => !leadIn.some((later) => messageRestates(later, text))),
+    ...earlier.filter((text) => !leadIn.some((later) => messageRestates(later, text, true))),
     ...leadIn,
   ];
 }
