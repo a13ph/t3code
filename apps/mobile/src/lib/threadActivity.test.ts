@@ -617,6 +617,130 @@ describe("buildThreadFeed", () => {
     expect(replaced(new Set([groupId!]))[0]).toEqual(["Brief. A or B?", true]);
   });
 
+  describe("a report sent with send_to_user", () => {
+    const at = (ordinal: number) => `2026-06-20T00:00:0${ordinal}.000Z`;
+    const sent = (id: string, text: string, ordinal: number) =>
+      projected(
+        {
+          ...base(id, at(ordinal), ordinal),
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__send_to_user",
+          status: "completed",
+          input: {},
+          output: [{ type: "text", text: JSON.stringify({ sentMessage: text }) }],
+        },
+        ordinal,
+      );
+    const refusedAsk = (id: string, ordinal: number) =>
+      projected(
+        {
+          ...base(id, at(ordinal), ordinal),
+          status: "failed",
+          type: "dynamic_tool",
+          toolName: "AskUserQuestion",
+          input: {},
+          output: { text: "Refused by hook" },
+        },
+        ordinal,
+      );
+    const answeredAsk = (ordinal: number) => {
+      const requestId = RuntimeRequestId.make("sent-report-question");
+      return projected(
+        {
+          ...base("answered-ask", at(ordinal), ordinal),
+          type: "user_input_request",
+          requestId,
+          questions: [],
+          questionAnswer: {
+            requestId,
+            questionTextById: { pick: "A or B?" },
+            answers: { pick: "A" },
+            attachmentsByQuestionId: {},
+          },
+        },
+        ordinal,
+      );
+    };
+    const final = (ordinal: number) =>
+      projected(
+        {
+          ...assistantMessage(at(ordinal)),
+          ...base("final", at(ordinal), ordinal),
+          type: "assistant_message",
+          messageId: MessageId.make("message-final"),
+          text: "Picked A.",
+          streaming: false,
+        },
+        ordinal,
+      );
+    const report = "Report for the team.\nThe parser broke on line four. A or B?";
+    const sentRows = (rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed([projected(userMessage(at(0)), 0), ...rows]),
+        null,
+        new Set(),
+      ).flatMap((entry) =>
+        entry.type === "sent-message"
+          ? [[entry.text, entry.replacedReply?.expanded ?? "shown"] as const]
+          : [],
+      );
+
+    it.each([
+      [
+        "resent whole after a refused question",
+        [sent("report", report, 1), refusedAsk("ask-1", 2), sent("resent", report, 3)],
+      ],
+      [
+        "resent between two refused questions",
+        [
+          refusedAsk("ask-1", 1),
+          sent("report", report, 2),
+          refusedAsk("ask-2", 3),
+          sent("resent", report, 4),
+        ],
+      ],
+    ])("shows once when %s", (_, rows) => {
+      expect(sentRows([...rows, answeredAsk(5), final(6)])).toEqual([[report, "shown"]]);
+    });
+
+    it("shows the folded copy as a replaced reply when its fold is opened", () => {
+      const feed = buildThreadFeed([
+        projected(userMessage(at(0)), 0),
+        sent("report", report, 1),
+        refusedAsk("ask-1", 2),
+        sent("resent", report, 3),
+        answeredAsk(4),
+        final(5),
+      ]);
+      const opened = (expandedWorkGroupIds: ReadonlySet<string>) =>
+        deriveThreadFeedPresentation(feed, null, new Set([runId]), expandedWorkGroupIds).flatMap(
+          (entry) =>
+            entry.type === "sent-message" ? [entry.replacedReply?.expanded ?? "shown"] : [],
+        );
+      expect(opened(new Set())).toEqual([false, "shown"]);
+      const groupId = deriveThreadFeedPresentation(feed, null, new Set([runId])).find(
+        (entry) => entry.type === "sent-message" && entry.replacedReply,
+      )?.replacedReply?.groupId;
+      expect(opened(new Set([groupId!]))).toEqual([true, "shown"]);
+    });
+
+    it("keeps two different reports around a refused question", () => {
+      const other = "Second report.\nA different finding.";
+      expect(
+        sentRows([
+          sent("report", report, 1),
+          refusedAsk("ask-1", 2),
+          sent("other", other, 3),
+          answeredAsk(4),
+          final(5),
+        ]),
+      ).toEqual([
+        [report, "shown"],
+        [other, "shown"],
+      ]);
+    });
+  });
+
   it.each([false, true])(
     "carries a late checkpoint to only the final answer without changing cached messages (cache: %s)",
     (cached) => {

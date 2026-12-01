@@ -1133,6 +1133,7 @@ function feedEntryReplySteps(entry: ThreadFeedEntry): ReadonlyArray<ReplyTimelin
   if (entry.type === "message" && entry.message.role === "assistant") {
     return [{ kind: "reply", id: entry.id, text: entry.message.text }];
   }
+  if (entry.type === "sent-message") return [{ kind: "reply", id: entry.id, text: entry.text }];
   if (entry.type === "activity-group") {
     return entry.activities.map((activity) =>
       workEntryReplyStep(activity.workEntry, activity.projectedItem.item),
@@ -1332,6 +1333,14 @@ function deriveThreadFeedRunFolds(
     const visibleCompactionId = group.entries.findLast(
       (entry) => entry.type === "activity-group" && isContextCompactionActivityGroup(entry),
     )?.id;
+    const replySteps = group.entries.flatMap(feedEntryReplySteps);
+    const replacedIds = replacedReplyIds(replySteps);
+    // A sent message folds only when the agent sent it again, not for preceding a refused question.
+    const resentIds = replacedReplyIds(
+      replySteps.map((step): ReplyTimelineStep =>
+        step.kind === "refused-question" ? { kind: "other" } : step,
+      ),
+    );
     const hiddenEntryIds = new Set(
       group.entries
         .filter(
@@ -1339,7 +1348,7 @@ function deriveThreadFeedRunFolds(
             entry.id !== terminalAssistantId &&
             !(entry.type === "message" && retainedAnswerIds.has(entry.message.id)) &&
             entry.id !== visibleCompactionId &&
-            !staysOutOfFold(entry),
+            (!staysOutOfFold(entry) || (entry.type === "sent-message" && resentIds.has(entry.id))),
         )
         .map((entry) => entry.id),
     );
@@ -1407,7 +1416,6 @@ function deriveThreadFeedRunFolds(
         };
       }),
     ];
-    const replacedIds = replacedReplyIds(group.entries.flatMap(feedEntryReplySteps));
     for (const segment of segments) {
       const firstHiddenEntry = segment.entries.find((entry) => hiddenEntryIds.has(entry.id));
       if (!firstHiddenEntry || !hidesNonCompactionWork(segment.entries)) continue;
