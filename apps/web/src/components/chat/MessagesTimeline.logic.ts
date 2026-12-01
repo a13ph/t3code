@@ -732,6 +732,7 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       text: string;
+      replacedReply?: { groupId: string; expanded: boolean };
     }
   | {
       kind: "mcp-app";
@@ -831,10 +832,15 @@ interface TurnFold {
   label: string;
 }
 
+/** The text of an assistant reply or of a message the agent sent with `send_to_user`. */
+function timelineEntryReplyText(entry: TimelineEntry): string | null {
+  if (entry.kind === "sent-message") return entry.text;
+  return entry.kind === "message" && entry.message.role === "assistant" ? entry.message.text : null;
+}
+
 function timelineEntryReplyStep(entry: TimelineEntry): ReplyTimelineStep {
-  if (entry.kind === "message" && entry.message.role === "assistant") {
-    return { kind: "reply", id: entry.id, text: entry.message.text };
-  }
+  const text = timelineEntryReplyText(entry);
+  if (text !== null) return { kind: "reply", id: entry.id, text };
   if (entry.kind === "work") {
     return workEntryReplyStep(entry.entry, entry.entry.projectedItem?.item);
   }
@@ -1012,6 +1018,7 @@ function timelineEntryFoldRunId(entry: TimelineEntry, runlessKey: RunId | null):
   if (entry.kind === "message" && entry.message.role === "assistant") {
     return entry.message.runId ?? runlessKey;
   }
+  if (entry.kind === "sent-message") return entry.runId ?? runlessKey;
   if (entry.kind === "work") {
     return entry.entry.runId ?? runlessKey;
   }
@@ -1139,7 +1146,9 @@ function workEntryIsAskUserQuestionCall(entry: WorkLogEntry): boolean {
 
 /** A question's lead-in text, reasoning, tool call or request. */
 function timelineEntryIsQuestionPart(entry: TimelineEntry): boolean {
-  if (entry.kind === "message") return entry.message.role === "assistant";
+  if (entry.kind === "message" || entry.kind === "sent-message") {
+    return timelineEntryReplyText(entry) !== null;
+  }
   return (
     entry.kind === "work" &&
     (entry.entry.itemType === "reasoning" ||
@@ -1179,22 +1188,20 @@ function withoutQuestions(text: string): string {
  * half the length or more, as a reworded lead-in after a refused call does.
  */
 function messageRestates(later: TimelineEntry, earlier: TimelineEntry, sameAsk: boolean) {
-  if (later.kind !== "message" || earlier.kind !== "message") return false;
-  let earlierPairs = messageWordPairs(withoutQuestions(earlier.message.text));
-  let laterPairs = messageWordPairs(withoutQuestions(later.message.text));
+  const laterText = timelineEntryReplyText(later);
+  const earlierText = timelineEntryReplyText(earlier);
+  if (laterText === null || earlierText === null) return false;
+  let earlierPairs = messageWordPairs(withoutQuestions(earlierText));
+  let laterPairs = messageWordPairs(withoutQuestions(laterText));
   if (earlierPairs.size === 0) {
-    earlierPairs = messageWordPairs(earlier.message.text);
-    laterPairs = messageWordPairs(later.message.text);
+    earlierPairs = messageWordPairs(earlierText);
+    laterPairs = messageWordPairs(laterText);
   }
-  if (earlierPairs.size === 0) return later.message.text.trim() === earlier.message.text.trim();
+  if (earlierPairs.size === 0) return laterText.trim() === earlierText.trim();
   let shared = 0;
   for (const pair of earlierPairs) if (laterPairs.has(pair)) shared += 1;
   if (shared * 5 >= earlierPairs.size * 4) return true;
-  return (
-    sameAsk &&
-    shared * 10 >= earlierPairs.size &&
-    later.message.text.length * 2 >= earlier.message.text.length
-  );
+  return sameAsk && shared * 10 >= earlierPairs.size && laterText.length * 2 >= earlierText.length;
 }
 
 function timelineEntryIsRefusedQuestionCall(entry: TimelineEntry): boolean {
@@ -1216,7 +1223,7 @@ function refusedLeadInRestated(
   const restated = new Map<string, boolean>();
   let leadIn: TimelineEntry[] = [];
   for (const [index, entry] of entries.entries()) {
-    if (entry.kind === "message" && entry.message.role === "assistant") {
+    if (timelineEntryReplyText(entry) !== null) {
       leadIn.push(entry);
       continue;
     }
@@ -1226,7 +1233,7 @@ function refusedLeadInRestated(
         let sameAsk = true;
         let found = false;
         for (const reply of entries.slice(index + 1)) {
-          if (reply.kind === "message" && reply.message.role === "assistant") {
+          if (timelineEntryReplyText(reply) !== null) {
             found = messageRestates(reply, text, sameAsk);
             if (found) break;
           } else if (
@@ -1275,7 +1282,7 @@ function questionContextEntryIds(entries: ReadonlyArray<TimelineEntry>): Readonl
   let sameAsk = false;
   const sameAskIds = new Set<string>();
   for (const entry of entries) {
-    if (entry.kind === "message" && entry.message.role === "assistant") {
+    if (timelineEntryReplyText(entry) !== null) {
       if (inQuestion) leadIn = [];
       inQuestion = false;
       if (sameAsk) sameAskIds.add(entry.id);
@@ -1489,9 +1496,11 @@ function deriveTurnFolds(input: {
     }
     const hiddenEntryIds = new Set<string>();
     const questionContextIds = questionContextEntryIds(group.entries);
+    const refusedLeadIns = refusedLeadInRestated(group.entries);
     const refusedLeadInIds = new Set(
-      [...refusedLeadInRestated(group.entries)].flatMap(([id, restated]) => (restated ? [] : [id])),
+      [...refusedLeadIns].flatMap(([id, restated]) => (restated ? [] : [id])),
     );
+    const replacedIds = replacedReplyIds(group.entries.map(timelineEntryReplyStep));
     const terminalEntryIndex = group.terminalEntry
       ? group.entries.findIndex((entry) => entry.id === group.terminalEntry?.id)
       : group.entries.length;
@@ -1521,6 +1530,14 @@ function deriveTurnFolds(input: {
       }
       if (entry.kind === "work" && entry.entry.itemType === "notification") continue;
       if (entry.kind === "work" && entry.entry.questionAnswer !== undefined) continue;
+      // Sent messages stay outside the fold unless the agent sent them again.
+      if (
+        entry.kind === "sent-message" &&
+        !replacedIds.has(entry.id) &&
+        refusedLeadIns.get(entry.id) !== true
+      ) {
+        continue;
+      }
       hiddenEntryIds.add(entry.id);
     }
     if (hiddenEntryIds.size === 0) {
@@ -1578,7 +1595,6 @@ function deriveTurnFolds(input: {
     // the run so each segment opens on its own.
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
-    const replacedIds = replacedReplyIds(group.entries.map(timelineEntryReplyStep));
     const segmentReplacedIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(
         entries.flatMap((entry) =>
@@ -2546,7 +2562,16 @@ export function deriveMessagesTimelineRows(
     }
 
     if (timelineEntry.kind === "sent-message") {
+      const groupId = `replaced-reply:${timelineEntry.id}`;
       nextRows.push({
+        ...(replacedReplyEntryIds.has(timelineEntry.id)
+          ? {
+              replacedReply: {
+                groupId,
+                expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
+              },
+            }
+          : {}),
         kind: "sent-message",
         id: timelineEntry.id,
         createdAt: timelineEntry.createdAt,
@@ -3171,7 +3196,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "sent-message": {
       const bs = b as typeof a;
-      return a.createdAt === bs.createdAt && a.text === bs.text;
+      return (
+        a.createdAt === bs.createdAt &&
+        a.text === bs.text &&
+        a.replacedReply?.expanded === bs.replacedReply?.expanded &&
+        a.replacedReply?.groupId === bs.replacedReply?.groupId
+      );
     }
 
     case "mcp-app": {

@@ -1474,59 +1474,123 @@ describe("deriveMessagesTimelineRows", () => {
         projectedItem: { item: { type: "dynamic_tool", toolName: "AskUserQuestion" } },
       });
     const report = "Brief for teams. The parser broke on line four and two tests fail. A or B?";
-
-    it("keeps a refused call's lead-in beside the new text written before the retried question", () => {
-      const ids = visibleEntryIds([
-        user,
-        message("assistant-report", report, "2026-01-01T00:00:01Z"),
-        askTool("ask-refused", "2026-01-01T00:00:02Z", "failed"),
-        message("assistant-retry", "Asking again with the fixed options.", "2026-01-01T00:00:03Z"),
-        askTool("ask-retry", "2026-01-01T00:00:04Z"),
-        question("ask-1", "2026-01-01T00:00:05Z"),
-        work("work-2", "2026-01-01T00:00:06Z"),
-        message("assistant-final", "Picked A.", "2026-01-01T00:00:07Z"),
-      ]);
-      expect(ids).toEqual([
-        "user-entry",
-        "turn-fold:turn-1",
-        "assistant-report-entry",
-        "assistant-retry-entry",
-        "ask-1-entry",
-        "assistant-final-entry",
-      ]);
+    // Text the agent sent with send_to_user instead of writing it as its reply.
+    const sent = (id: string, text: string, at: string) => ({
+      id: `${id}-entry`,
+      kind: "sent-message" as const,
+      createdAt: at,
+      runId: "turn-1" as never,
+      text,
     });
+    const replyKinds = [
+      ["a reply", message],
+      ["a sent message", sent],
+    ] as const;
 
-    it("shows one copy of a report resent after a refused question call", () => {
-      const ids = visibleEntryIds([
-        user,
-        message("assistant-report", report, "2026-01-01T00:00:01Z"),
-        askTool("ask-refused", "2026-01-01T00:00:02Z", "failed"),
-        message("assistant-resent", `${report} Pick one.`, "2026-01-01T00:00:03Z"),
-        askTool("ask-retry", "2026-01-01T00:00:04Z"),
-        question("ask-1", "2026-01-01T00:00:05Z"),
-        work("work-2", "2026-01-01T00:00:06Z"),
-        message("assistant-final", "Picked A.", "2026-01-01T00:00:07Z"),
-      ]);
-      expect(ids).toEqual([
-        "user-entry",
-        "turn-fold:turn-1",
-        "assistant-resent-entry",
-        "ask-1-entry",
-        "assistant-final-entry",
-      ]);
-    });
+    it.each(replyKinds)(
+      "keeps a refused call's lead-in beside the new text written before the retried question, as %s",
+      (_, reply) => {
+        const ids = visibleEntryIds([
+          user,
+          reply("assistant-report", report, "2026-01-01T00:00:01Z"),
+          askTool("ask-refused", "2026-01-01T00:00:02Z", "failed"),
+          reply("assistant-retry", "Asking again with the fixed options.", "2026-01-01T00:00:03Z"),
+          askTool("ask-retry", "2026-01-01T00:00:04Z"),
+          question("ask-1", "2026-01-01T00:00:05Z"),
+          work("work-2", "2026-01-01T00:00:06Z"),
+          message("assistant-final", "Picked A.", "2026-01-01T00:00:07Z"),
+        ]);
+        expect(ids).toEqual([
+          "user-entry",
+          "turn-fold:turn-1",
+          "assistant-report-entry",
+          "assistant-retry-entry",
+          "ask-1-entry",
+          "assistant-final-entry",
+        ]);
+      },
+    );
 
-    it.each(["waiting", "interrupted"] as const)(
-      "collapses a reply resent after a refused question call while the run is %s",
-      (status) => {
+    it.each(replyKinds)(
+      "shows one copy of a report resent after a refused question call, as %s",
+      (_, reply) => {
+        const ids = visibleEntryIds([
+          user,
+          reply("assistant-report", report, "2026-01-01T00:00:01Z"),
+          askTool("ask-refused", "2026-01-01T00:00:02Z", "failed"),
+          reply("assistant-resent", `${report} Pick one.`, "2026-01-01T00:00:03Z"),
+          askTool("ask-retry", "2026-01-01T00:00:04Z"),
+          question("ask-1", "2026-01-01T00:00:05Z"),
+          work("work-2", "2026-01-01T00:00:06Z"),
+          message("assistant-final", "Picked A.", "2026-01-01T00:00:07Z"),
+        ]);
+        expect(ids).toEqual([
+          "user-entry",
+          "turn-fold:turn-1",
+          "assistant-resent-entry",
+          "ask-1-entry",
+          "assistant-final-entry",
+        ]);
+      },
+    );
+
+    it.each(replyKinds)(
+      "shows one copy of a report sent between two refused question calls, as %s",
+      (_, reply) => {
+        const timelineEntries = [
+          user,
+          askTool("ask-refused-1", "2026-01-01T00:00:01Z", "failed"),
+          reply("assistant-report", report, "2026-01-01T00:00:02Z"),
+          askTool("ask-refused-2", "2026-01-01T00:00:03Z", "failed"),
+          reply("assistant-resent", report, "2026-01-01T00:00:04Z"),
+          askTool("ask-retry", "2026-01-01T00:00:05Z"),
+          question("ask-1", "2026-01-01T00:00:06Z"),
+          work("work-2", "2026-01-01T00:00:07Z"),
+          message("assistant-final", "Picked A.", "2026-01-01T00:00:08Z"),
+        ];
+        expect(visibleEntryIds(timelineEntries)).toEqual([
+          "user-entry",
+          "turn-fold:turn-1",
+          "assistant-resent-entry",
+          "ask-1-entry",
+          "assistant-final-entry",
+        ]);
+        const opened = deriveMessagesTimelineRows({
+          timelineEntries,
+          isWorking: false,
+          activeTurnStartedAt: null,
+          turnDiffSummaries: [],
+          supportsConversationRollback: false,
+          expandedRunIds: new Set([RunId.make("turn-1")]),
+        }).flatMap((row) =>
+          (row.kind === "message" && row.message.role === "assistant") ||
+          row.kind === "sent-message"
+            ? [[row.id, row.replacedReply?.expanded ?? "shown"]]
+            : [],
+        );
+        expect(opened).toEqual([
+          ["assistant-report-entry", false],
+          ["assistant-resent-entry", "shown"],
+          ["assistant-final-entry", "shown"],
+        ]);
+      },
+    );
+
+    it.each(
+      (["waiting", "interrupted"] as const).flatMap((status) =>
+        replyKinds.map(([kind, reply]) => [status, kind, reply] as const),
+      ),
+    )(
+      "collapses a reply resent after a refused question call while the run is %s, as %s",
+      (status, _, reply) => {
         const runId = RunId.make("turn-1");
         const rowsFor = (resent: string) =>
           deriveMessagesTimelineRows({
             timelineEntries: [
               user,
-              message("assistant-report", report, "2026-01-01T00:00:01Z"),
+              reply("assistant-report", report, "2026-01-01T00:00:01Z"),
               askTool("ask-refused", "2026-01-01T00:00:02Z", "failed"),
-              message("assistant-resent", resent, "2026-01-01T00:00:03Z"),
+              reply("assistant-resent", resent, "2026-01-01T00:00:03Z"),
               ...(status === "waiting"
                 ? [
                     askTool("ask-retry", "2026-01-01T00:00:04Z"),
@@ -1558,7 +1622,8 @@ describe("deriveMessagesTimelineRows", () => {
             turnDiffSummaries: [],
             supportsConversationRollback: false,
           }).flatMap((row) =>
-            row.kind === "message" && row.message.role === "assistant"
+            (row.kind === "message" && row.message.role === "assistant") ||
+            row.kind === "sent-message"
               ? [[row.id, row.replacedReply?.expanded ?? "shown"]]
               : row.kind === "turn-fold"
                 ? [[row.id]]

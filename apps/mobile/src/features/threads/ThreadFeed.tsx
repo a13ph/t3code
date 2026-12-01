@@ -2165,8 +2165,21 @@ function renderFeedEntry(
   }
 
   if (entry.type === "sent-message") {
+    const replacedReply = entry.replacedReply;
+    const replacedReplyHeader = replacedReply ? (
+      <ReplacedReplyHeader
+        text={entry.text}
+        expanded={replacedReply.expanded}
+        iconSubtleColor={iconSubtleColor}
+        onToggle={() => props.onToggleWorkGroup(replacedReply.groupId, entry.id)}
+      />
+    ) : null;
+    if (replacedReply && !replacedReply.expanded) {
+      return <View className="mb-1 px-1">{replacedReplyHeader}</View>;
+    }
     return (
       <View className="mb-1 px-1">
+        {replacedReplyHeader}
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
             markdown={entry.text}

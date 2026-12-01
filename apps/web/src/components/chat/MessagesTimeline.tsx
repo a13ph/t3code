@@ -1657,8 +1657,13 @@ function keyExtractor(item: MessagesTimelineRow) {
 // LegendList estimates unmeasured rows from their type's average. Long messages of equal length
 // can differ in height by orders of magnitude, so each gets its own type to avoid nested-update loops.
 function getItemType(item: MessagesTimelineRow) {
+  if (
+    (item.kind === "message" || item.kind === "sent-message") &&
+    item.replacedReply?.expanded === false
+  ) {
+    return "message:replaced";
+  }
   if (item.kind !== "message") return item.kind;
-  if (item.replacedReply?.expanded === false) return "message:replaced";
   const lengthBucket = Math.max(0, Math.floor(Math.log2(item.message.text.length / 1000)));
   return lengthBucket < 2
     ? `message:${item.message.role}:${lengthBucket}`
