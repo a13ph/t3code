@@ -41,21 +41,23 @@ import { vcsEnvironment } from "../../state/vcs";
 const NO_VCS_STATUS = Atom.make(AsyncResult.initial());
 
 function ReplacedReplyToggle({
-  row,
+  rowId,
+  text,
   replacedReply,
 }: {
-  row: Extract<TimelineRow, { kind: "message" }>;
+  rowId: string;
+  text: string;
   replacedReply: NonNullable<Extract<TimelineRow, { kind: "message" }>["replacedReply"]>;
 }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
-  const summary = firstLine(row.message.text) ?? "";
+  const summary = firstLine(text) ?? "";
   return (
     <button
       type="button"
       aria-expanded={replacedReply.expanded}
       data-scroll-anchor-ignore
-      onClick={() => ctx.onToggleWorkGroup(replacedReply.groupId, row.id)}
+      onClick={() => ctx.onToggleWorkGroup(replacedReply.groupId, rowId)}
       className="flex w-full min-w-0 cursor-pointer select-none items-center gap-2 rounded-md px-1 py-1 text-left text-xs transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
     >
       <MessageSquareXIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -77,13 +79,14 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const messageText =
     text || (row.message.streaming || row.suppressEmptyResponse ? "" : gt("(empty response)"));
   const replacedReply = row.replacedReply;
-  if (replacedReply && !replacedReply.expanded) {
-    return <ReplacedReplyToggle row={row} replacedReply={replacedReply} />;
-  }
+  const toggle = replacedReply ? (
+    <ReplacedReplyToggle rowId={row.id} text={row.message.text} replacedReply={replacedReply} />
+  ) : null;
+  if (replacedReply && !replacedReply.expanded) return toggle;
 
   return (
     <>
-      {replacedReply ? <ReplacedReplyToggle row={row} replacedReply={replacedReply} /> : null}
+      {toggle}
       <div className="relative min-w-0 px-1 py-0.5">
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
         <div data-thread-find-text="true">
@@ -148,31 +151,39 @@ export function SentMessageTimelineRow({
   row: Extract<TimelineRow, { kind: "sent-message" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const replacedReply = row.replacedReply;
+  const toggle = replacedReply ? (
+    <ReplacedReplyToggle rowId={row.id} text={row.text} replacedReply={replacedReply} />
+  ) : null;
+  if (replacedReply && !replacedReply.expanded) return toggle;
 
   return (
-    <div className="min-w-0 px-1 py-0.5">
-      <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
-      {/* Sent messages have no message id; citations name their turn item instead. */}
-      <AssistantCitationSource
-        messageId={MessageId.make(row.id)}
-        {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
-        itemKey={row.id}
-        request={ctx.citationRequest}
-        listRef={ctx.listRef}
-      >
-        <ChatMarkdown
-          text={row.text}
-          cwd={ctx.markdownCwd}
-          threadRef={ctx.threadRef ?? undefined}
-          lineBreaks={shouldPreserveAssistantLineBreaks(row.text)}
-          skills={ctx.skills}
-          headingLevelOffset={MESSAGE_HEADING_LEVEL}
-          onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-          onRunShellCommand={ctx.onRunShellCommand}
-          onImageExpand={ctx.onImageExpand}
-        />
-      </AssistantCitationSource>
-    </div>
+    <>
+      {toggle}
+      <div className="min-w-0 px-1 py-0.5">
+        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+        {/* Sent messages have no message id; citations name their turn item instead. */}
+        <AssistantCitationSource
+          messageId={MessageId.make(row.id)}
+          {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+          itemKey={row.id}
+          request={ctx.citationRequest}
+          listRef={ctx.listRef}
+        >
+          <ChatMarkdown
+            text={row.text}
+            cwd={ctx.markdownCwd}
+            threadRef={ctx.threadRef ?? undefined}
+            lineBreaks={shouldPreserveAssistantLineBreaks(row.text)}
+            skills={ctx.skills}
+            headingLevelOffset={MESSAGE_HEADING_LEVEL}
+            onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+            onRunShellCommand={ctx.onRunShellCommand}
+            onImageExpand={ctx.onImageExpand}
+          />
+        </AssistantCitationSource>
+      </div>
+    </>
   );
 }
 
