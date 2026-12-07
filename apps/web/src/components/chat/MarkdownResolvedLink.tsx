@@ -9,7 +9,7 @@ import {
   type ResolvedLinkRef,
 } from "../../resolvedLinks";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { MarkdownFileLink } from "./MarkdownFileLink";
 import { useResolvedLink } from "./useResolvedLink";
 
@@ -82,15 +82,11 @@ export function MarkdownResolvedLink(props: {
   }
   const missing = resolution._tag === "missing";
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={<span data-resolved-link={missing ? "missing" : "resolving"} />}
-      >
-        {fallbackLabel}
-      </TooltipTrigger>
-      <TooltipPopup side="top">
-        {missing ? gt`No connected server knows ${{ href }}` : gt`Looking up ${{ href }}`}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={<span data-resolved-link={missing ? "missing" : "resolving"} />}
+      label={missing ? gt`No connected server knows ${{ href }}` : gt`Looking up ${{ href }}`}
+    >
+      {fallbackLabel}
+    </SharedTooltipTrigger>
   );
 }

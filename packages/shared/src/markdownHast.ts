@@ -190,10 +190,7 @@ export function unwrapResolvedLinkHref(href: string): string | null {
  * to `t3-resolved:` links before `sanitizeChatHast`. A scheme's other forms, such as `x:/a`, stay
  * plain links, which the sanitizer strips.
  */
-export function wrapResolvedLinks(
-  tree: MarkdownImageHastNode,
-  schemes: ReadonlySet<string>,
-): void {
+export function wrapResolvedLinks(tree: MarkdownImageHastNode, schemes: ReadonlySet<string>): void {
   const visit = (node: MarkdownImageHastNode) => {
     const href = node.properties?.href;
     if (node.type === "element" && node.tagName === "a" && typeof href === "string") {
