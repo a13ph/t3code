@@ -641,18 +641,16 @@ function MarkdownRemoteFileLink(props: {
   );
   const { threadRef } = props;
   if (resolution._tag !== "found") {
+    const reason =
+      resolution._tag === "ambiguous"
+        ? gt`More than one connected server is named ${{ server: props.link.server }}: ${{ labels: resolution.labels.join(", ") }}`
+        : props.link.byEnvironmentId
+          ? gt`This client is not connected to the server with id ${{ id: props.link.server }}`
+          : gt`No connected server is named ${{ server: props.link.server }}`;
     return (
-      <span
-        title={
-          resolution._tag === "ambiguous"
-            ? gt`More than one connected server is named ${{ server: props.link.server }}: ${{ labels: resolution.labels.join(", ") }}`
-            : props.link.byEnvironmentId
-              ? gt`This client is not connected to the server with id ${{ id: props.link.server }}`
-              : gt`No connected server is named ${{ server: props.link.server }}`
-        }
-      >
+      <SharedTooltipTrigger render={<span />} label={reason}>
         {props.fallback}
-      </span>
+      </SharedTooltipTrigger>
     );
   }
   const { environmentId } = resolution;
