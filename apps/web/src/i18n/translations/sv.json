@@ -22587,5 +22587,9 @@
       }
     ]
   ],
-  "4ffc7bec32e0b867": ["Navigeringsposter: ", ["enabled"], " av ", ["total"], " på"]
+  "4ffc7bec32e0b867": ["Navigeringsposter: ", ["enabled"], " av ", ["total"], " på"],
+  "4262e136adffe0cf": "Cite on selection",
+  "5a0949b8981cfc6f": "Reset cite on selection to default",
+  "f3279a4a489c6601": "quote citation select highlight assistant text comment automatic instant",
+  "4b423b62819aed95": "Selecting assistant text with the mouse cites it and opens its comment. Selecting more text keeps a commented citation and drops an empty one."
 }
