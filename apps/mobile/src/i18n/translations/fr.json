@@ -5683,7 +5683,6 @@
   "350ec8605ea56527": "La transcription vocale sur l’appareil n’est pas disponible pour la langue de cet appareil.",
   "8089a2d787dd6276": "Espace insuffisant pour la dictée sur l’appareil. Libérez de l’espace et réessayez.",
   "fcac5dbd74aa519c": "Quota de reconnaissance vocale sur l’appareil atteint. Laissez l’appareil se reposer ou chargez-le, puis réessayez.",
-  "0645eef229b535b3": "Aucune parole détectée. Parlez à nouveau et relancez la dictée.",
   "e23b66ef9bf17fd7": "La reconnaissance vocale sur l’appareil est occupée. Attendez qu’elle termine, puis relancez la dictée.",
   "13088a28b16e51e8": ["Mettez à jour ", ["platform"], " et ses services de reconnaissance vocale sur l’appareil, puis relancez la dictée."],
   "8a19f6f0c1001fca": "Le téléchargement du modèle vocal a échoué. Vérifiez votre connexion réseau et réessayez.",

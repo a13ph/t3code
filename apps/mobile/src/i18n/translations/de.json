@@ -5799,7 +5799,6 @@
   "350ec8605ea56527": "Sprachtranskription auf dem Gerät ist für diese Gerätesprache nicht verfügbar.",
   "8089a2d787dd6276": "Nicht genug Speicher für Diktieren auf dem Gerät. Gib Gerätespeicher frei und versuch es erneut.",
   "fcac5dbd74aa519c": "Kontingent für Spracherkennung auf dem Gerät erreicht. Lass das Gerät ruhen oder lade es auf und versuch es dann erneut.",
-  "0645eef229b535b3": "Es wurde keine Sprache erkannt. Sprich erneut und wiederhole das Diktieren.",
   "e23b66ef9bf17fd7": "Die Spracherkennung auf dem Gerät ist beschäftigt. Warte, bis sie fertig ist, und wiederhole dann das Diktieren.",
   "13088a28b16e51e8": ["Aktualisiere ", ["platform"], " und die Spracherkennungsdienste auf dem Gerät und wiederhole dann das Diktieren."],
   "8a19f6f0c1001fca": "Download des Sprachmodells fehlgeschlagen. Prüfe deine Netzwerkverbindung und versuch es erneut.",

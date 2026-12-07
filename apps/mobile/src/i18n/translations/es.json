@@ -5657,7 +5657,6 @@
   "350ec8605ea56527": "La transcripción de voz en el dispositivo no está disponible para el idioma de este dispositivo.",
   "8089a2d787dd6276": "No hay suficiente almacenamiento para el dictado en el dispositivo. Libera espacio y vuelve a intentarlo.",
   "fcac5dbd74aa519c": "Se alcanzó la cuota de voz en el dispositivo. Deja descansar o carga el dispositivo y vuelve a intentarlo.",
-  "0645eef229b535b3": "No se detectó voz. Vuelve a hablar y reintenta el dictado.",
   "e23b66ef9bf17fd7": "La voz en el dispositivo está ocupada. Espera a que termine y reintenta el dictado.",
   "13088a28b16e51e8": ["Actualiza ", ["platform"], " y sus servicios de voz en el dispositivo y reintenta el dictado."],
   "8a19f6f0c1001fca": "Falló la descarga del modelo de voz. Revisa tu conexión de red y vuelve a intentarlo.",

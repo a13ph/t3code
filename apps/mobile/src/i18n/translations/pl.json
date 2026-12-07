@@ -6074,7 +6074,6 @@
   "350ec8605ea56527": "Transkrypcja głosowa na urządzeniu nie jest dostępna dla języka tego urządzenia.",
   "8089a2d787dd6276": "Brak miejsca na dyktowanie na urządzeniu. Zwolnij pamięć urządzenia i spróbuj ponownie.",
   "fcac5dbd74aa519c": "Osiągnięto limit mowy na urządzeniu. Pozwól urządzeniu odpocząć lub naładuj je, a następnie spróbuj ponownie.",
-  "0645eef229b535b3": "Nie wykryto mowy. Powiedz ponownie i ponów dyktowanie.",
   "e23b66ef9bf17fd7": "Mowa na urządzeniu jest zajęta. Poczekaj, aż się zakończy, a następnie ponów dyktowanie.",
   "13088a28b16e51e8": ["Zaktualizuj ", ["platform"], " i jego usługi mowy na urządzeniu, a następnie ponów dyktowanie."],
   "8a19f6f0c1001fca": "Pobieranie modelu mowy nie powiodło się. Sprawdź połączenie sieciowe i spróbuj ponownie.",

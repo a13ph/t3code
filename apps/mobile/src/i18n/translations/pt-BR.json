@@ -5621,7 +5621,6 @@
   "350ec8605ea56527": "A transcrição de voz no dispositivo não está disponível para o idioma deste dispositivo.",
   "8089a2d787dd6276": "Não há armazenamento suficiente para o ditado no dispositivo. Libere espaço e tente novamente.",
   "fcac5dbd74aa519c": "Cota de fala no dispositivo atingida. Deixe o dispositivo descansar ou carregue-o e tente novamente.",
-  "0645eef229b535b3": "Nenhuma fala foi detectada. Fale novamente e tente o ditado de novo.",
   "e23b66ef9bf17fd7": "A fala no dispositivo está ocupada. Aguarde terminar e tente o ditado novamente.",
   "13088a28b16e51e8": ["Atualize o ", ["platform"], " e os serviços de fala no dispositivo e tente o ditado novamente."],
   "8a19f6f0c1001fca": "O download do modelo de fala falhou. Verifique sua conexão de rede e tente novamente.",
