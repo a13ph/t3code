@@ -13583,5 +13583,9 @@
         "other": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"]
       }
     ]
-  ]
+  ],
+  "177173d512eb5616": "Replaced reply",
+  "1216f119452a48e4": ["Replaced reply: ", ["summary"]],
+  "50858dc27f1edcd3": "Double tap to hide the reply.",
+  "580f42cb10fd7bc4": "Double tap to show the reply."
 }
