@@ -72,15 +72,38 @@
           + prev.preBuild;
         }
       );
+
+      # The recipe's cargoHash is for its own release's native/resource-monitor;
+      # buildRustPackage reads it from the call, not finalAttrs, so the vendored
+      # crates are fetched again here.
+      resourceMonitor =
+        (pkgs.t3code.override { t3code-unwrapped = unwrapped; }).resourceMonitor.overrideAttrs
+          (
+            final: prev: {
+              cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+                inherit (final)
+                  pname
+                  version
+                  src
+                  sourceRoot
+                  ;
+                hash = base.resourceMonitorCargoHash;
+              };
+            }
+          );
     in
     {
       packages.${system} = {
         # The desktop app and its bundled server, with the Codex CLI on PATH
         # as nixpkgs ships it.
-        desktop = pkgs.t3code.override { t3code-unwrapped = unwrapped; };
+        desktop = pkgs.t3code.override {
+          t3code-unwrapped = unwrapped;
+          t3code-resource-monitor = resourceMonitor;
+        };
         # The same build for a headless `t3` server, without Codex.
         server = pkgs.t3code.override {
           t3code-unwrapped = unwrapped;
+          t3code-resource-monitor = resourceMonitor;
           enableCodex = false;
         };
         # The t3-keeper modules the server spawns Claude through when

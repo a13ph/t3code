@@ -28,6 +28,8 @@ branch, tagged `t3-<version>-<commit>`.
    input when the main nixpkgs ships too old a one.
 5. Set `pnpmDepsHash` to `lib.fakeHash`'s value, run
    `nix build .#desktop`, and take the hash it reports.
+   Do the same for `resourceMonitorCargoHash` when the release
+   changed `native/resource-monitor`.
 
 `fork/check-base.sh` runs first in every workflow. It fails when
 `base.json` does not match the tag or the lockfile.
