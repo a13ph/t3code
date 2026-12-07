@@ -75,9 +75,15 @@ jobs:
 
       - name: Typecheck details after a failure
         if: ${{ failure() && inputs.web_tests == '' && inputs.server_tests == '' }}
+        working-directory: apps/server
         run: |
-          vp run -r --parallel --concurrency-limit 2 typecheck || true
-          vp run --last-details
+          set +e
+          /usr/bin/time -v vp exec effect-tsgo tsrs --noEmit --extendedDiagnostics > "$RUNNER_TEMP/tsgo.out" 2> "$RUNNER_TEMP/tsgo.err"
+          echo "effect-tsgo exit $?"
+          grep -v 'suggestion TS377141' "$RUNNER_TEMP/tsgo.out" | grep -vE '^\s*$|~~~|^[0-9]+ ' | tail -n 80
+          echo "--- stderr"
+          tail -n 60 "$RUNNER_TEMP/tsgo.err"
+          free -m
 
       - name: Check i18n catalogs
         if: ${{ !cancelled() && inputs.web_tests == '' && inputs.server_tests == '' }}
