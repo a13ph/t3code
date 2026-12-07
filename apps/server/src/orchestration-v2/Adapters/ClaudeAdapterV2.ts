@@ -7,7 +7,13 @@ import {
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
-import { detachKeeperChildren, keeperSpawnProcess } from "./ClaudeKeeperSpawn.ts";
+import {
+  detachKeeperChildren,
+  keeperAttachProcess,
+  keeperDetachedThreads,
+  keeperSpawnProcess,
+  registerKeeperTurnState,
+} from "./ClaudeKeeperSpawn.ts";
 import {
   dynamicToolTitle,
   formatReadToolLabel,
@@ -851,10 +857,14 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
+  /** Attach to the thread's CLI in t3-keeper instead of starting one (ClaudeKeeperSpawn.ts). */
+  readonly reattach?: { readonly handle: string; readonly after: number };
 }
 
 export interface ClaudeAgentSdkQuerySession {
   readonly messages: Stream.Stream<SDKMessage, ClaudeAgentSdkQueryRunnerError>;
+  /** Called once a message from `messages` is handled; t3-keeper may then drop its line. */
+  readonly handled?: (message: SDKMessage) => void;
   readonly offer: (
     message: SDKUserMessage,
     onQueued?: () => void,
@@ -1908,9 +1918,12 @@ export const layerQueryRunner: Layer.Layer<
         },
       };
       // The SDK can prepend a scope wrapper to native binaries; script entries run through node.
+      // A reattach launches nothing: the CLI already runs in t3-keeper.
       const binaryPath = queryOptions.pathToClaudeCodeExecutable;
       const launch =
-        binaryPath === undefined || CLAUDE_SCRIPT_EXTENSIONS.some((ext) => binaryPath.endsWith(ext))
+        binaryPath === undefined ||
+        input.reattach !== undefined ||
+        CLAUDE_SCRIPT_EXTENSIONS.some((ext) => binaryPath.endsWith(ext))
           ? undefined
           : yield* agentScope.wrap({
               command: binaryPath,
@@ -1941,16 +1954,26 @@ export const layerQueryRunner: Layer.Layer<
         stderrTail = (stderrTail + text).slice(-CLAUDE_STDERR_TAIL_LENGTH);
       };
       let descendants: ReturnType<typeof trackDescendants> | undefined;
-      // With T3_KEEPER_SOCKET set, t3-keeper spawns the CLI (ClaudeKeeperSpawn.ts).
-      const keeperSpawn =
+      // With T3_KEEPER_SOCKET set, t3-keeper spawns the CLI, or holds it from
+      // before a restart (ClaudeKeeperSpawn.ts).
+      const keeperOptions = { env: hostEnvironment, onStderr: appendStderr };
+      const keeper =
         options.spawnClaudeCodeProcess !== undefined || platform === "win32"
           ? undefined
-          : keeperSpawnProcess(input.threadId, { env: hostEnvironment, onStderr: appendStderr });
+          : input.reattach === undefined
+            ? keeperSpawnProcess(input.threadId, keeperOptions)
+            : keeperAttachProcess(input.threadId, input.reattach, keeperOptions);
+      if (input.reattach !== undefined && keeper === undefined) {
+        return yield* queryRunnerError(
+          "Reattaching needs T3_KEEPER_SOCKET and a caller spawner left unset.",
+          "reattach",
+        );
+      }
       const spawnProcess =
         options.spawnClaudeCodeProcess ??
         ((spawnOptions: ClaudeSpawnOptions) => {
-          if (keeperSpawn !== undefined) {
-            const child = keeperSpawn(spawnOptions);
+          if (keeper !== undefined) {
+            const child = keeper.spawn(spawnOptions);
             if (stopScope !== undefined) child.once("exit", stopScope);
             return child;
           }
@@ -2168,13 +2191,18 @@ export const layerQueryRunner: Layer.Layer<
                   : Effect.void,
           ),
           Stream.tap((message) =>
-            logProtocolEvent({
-              direction: "incoming",
-              stage: "decoded",
-              payload: message,
-            }),
+            Effect.sync(() => keeper?.yielded(message)).pipe(
+              Effect.andThen(
+                logProtocolEvent({
+                  direction: "incoming",
+                  stage: "decoded",
+                  payload: message,
+                }),
+              ),
+            ),
           ),
         ),
+        handled: (message) => keeper?.handled(message),
         offer: (message, onQueued) =>
           Effect.uninterruptibleMask((restore) =>
             restore(Queue.offer(promptQueue, message)).pipe(
@@ -6058,6 +6086,94 @@ interface ClaudeLiveQueryContext {
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
   transcriptPath: string | undefined;
+}
+
+// The prompt-echo state of a turn whose CLI a shutdown left in t3-keeper. A
+// reattached turn needs it to tell its own result from a wake turn's.
+const ClaudeKeeperTurnState = Schema.Struct({
+  providerTurnId: Schema.String,
+  promptUuid: Schema.NullOr(Schema.String),
+  promptEcho: Schema.Literals(["pending", "confirmed"]),
+  promptStarted: Schema.Boolean,
+  promptEchoMode: Schema.Literals(["unknown", "acknowledged", "early", "result_only"]),
+});
+type ClaudeKeeperTurnState = typeof ClaudeKeeperTurnState.Type;
+const isClaudeKeeperTurnState = Schema.is(ClaudeKeeperTurnState);
+
+// The tool name and input a reattached turn's open tool call is rebuilt
+// from. A command item keeps only its command text, a file change only its
+// path, so those are given the usual tool of that kind.
+function reattachedClaudeToolCall(
+  item: OrchestrationV2TurnItem,
+): { readonly toolName: string; readonly input: ClaudeNativeToolInput } | undefined {
+  switch (item.type) {
+    case "command_execution":
+      return { toolName: "Bash", input: claudeNativeToolInputFromRecord({ command: item.input }) };
+    case "dynamic_tool":
+      return item.toolName === null
+        ? undefined
+        : { toolName: item.toolName, input: claudeNativeToolInputFromUnknown(item.input) };
+    case "file_change":
+      return {
+        toolName: "Edit",
+        input: claudeNativeToolInputFromRecord({ file_path: item.fileName }),
+      };
+    case "web_search":
+      return {
+        toolName: "WebSearch",
+        input: claudeNativeToolInputFromRecord({ query: item.patterns?.[0] ?? "" }),
+      };
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * What a reattached turn starts from: the ordinals its items already hold,
+ * so new items take free ones, and its open root tool calls, so a result
+ * that arrives after the restart completes the item it belongs to.
+ */
+function reattachedClaudeTurnSeed(input: {
+  readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
+}) {
+  const { turnInput } = input;
+  const items = (turnInput.reattach?.turnItems ?? []).filter(
+    (item) =>
+      item.runId === turnInput.runId &&
+      item.providerTurnId === input.providerTurnId &&
+      item.nativeItemRef?.nativeId != null,
+  );
+  const itemOrdinals = new Map<string, number>();
+  const toolCalls = new Map<string, ActiveClaudeToolCall>();
+  let startedAt: DateTime.Utc | undefined;
+  for (const item of items) {
+    const nativeItemId = item.nativeItemRef?.nativeId;
+    if (nativeItemId == null) continue;
+    itemOrdinals.set(nativeItemId, item.ordinal);
+    if (
+      item.startedAt !== null &&
+      (startedAt === undefined || DateTime.isLessThan(item.startedAt, startedAt))
+    ) {
+      startedAt = item.startedAt;
+    }
+    if (item.status !== "running" || item.startedAt === null) continue;
+    const call = reattachedClaudeToolCall(item);
+    if (call === undefined) continue;
+    toolCalls.set(nativeItemId, {
+      nativeItemId,
+      toolName: call.toolName,
+      classification: classifyClaudeNativeTool(call.toolName),
+      input: call.input,
+      threadId: turnInput.threadId,
+      runId: turnInput.runId,
+      rootNodeId: turnInput.rootNodeId,
+      parentNodeId: turnInput.rootNodeId,
+      ordinal: item.ordinal,
+      startedAt: item.startedAt,
+    });
+  }
+  return { itemOrdinals, toolCalls, startedAt };
 }
 
 interface ActiveClaudeToolCall {
@@ -14832,6 +14948,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
                   ...(turnInput.resume ? { resume: true } : {}),
+                  ...(turnInput.reattach === undefined
+                    ? {}
+                    : {
+                        reattach: {
+                          handle: turnInput.reattach.handle,
+                          after: turnInput.reattach.after,
+                        },
+                      }),
                   onStartupPhase: reportStartupPhase,
                 })
                 .pipe(
@@ -14920,6 +15044,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (shouldResume) {
             yield* markOpenedNativeThread(nativeThreadId);
           }
+          // Read when a shutdown leaves this CLI in t3-keeper: what the next
+          // server needs to tell this turn's result from another turn's.
+          registerKeeperTurnState(turnInput.threadId, () => {
+            const turn = Ref.getUnsafe(activeTurn);
+            return turn === null || Ref.getUnsafe(queryContext) !== context
+              ? null
+              : ({
+                  providerTurnId: turn.providerTurnId,
+                  promptUuid: turn.promptUuid,
+                  promptEcho: turn.promptEcho,
+                  promptStarted: turn.promptStarted,
+                  promptEchoMode: context.promptEchoMode,
+                } satisfies ClaudeKeeperTurnState);
+          });
           yield* querySession.messages.pipe(
             Stream.runForEach((message) =>
               sdkMessageLock.withPermits(1)(
@@ -15012,6 +15150,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }
                   const isInit = message.type === "system" && message.subtype === "init";
                   const handled = handleSdkMessage({ query: querySession, message }).pipe(
+                    Effect.tap(() => Effect.sync(() => querySession.handled?.(message))),
                     Effect.andThen(
                       isInit
                         ? Ref.get(activeTurn).pipe(
@@ -15060,7 +15199,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 const ownsLiveQuery = yield* Ref.modify(queryContext, (current) =>
                   current?.query === querySession ? [true, null] : [false, current],
                 );
-                if (ownsLiveQuery) {
+                // Shutdown left this CLI running in t3-keeper, and the next
+                // server attaches to it: its turn has not ended.
+                if (ownsLiveQuery && !keeperDetachedThreads().has(turnInput.threadId)) {
                   yield* finalizeActiveTurnAfterQueryExit(
                     context,
                     exit._tag === "Failure" ? exit.cause : undefined,
@@ -15069,7 +15210,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     context.nativeThreadId,
                     context.stopping ? "interrupted" : "failed",
                   );
-                } else {
+                } else if (!ownsLiveQuery) {
                   yield* endSubagentsOfReplacedQuery(context);
                 }
               }),
@@ -15083,27 +15224,47 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const startTurn = Effect.fn("ClaudeAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
             modelCatalog = yield* loadModelCatalog;
-            const startedAt = yield* DateTime.now;
             const nativeThreadId = yield* getNativeThreadId(turnInput.providerThread);
             const nativeTurnId = `turn:${turnInput.attemptId}`;
-            // Use fresh uuids: native sessions can outlive this database, and Claude skips previously recorded prompts.
-            const promptUuid = isClaudeProviderContinuationTurn(turnInput)
-              ? null
-              : yield* random.uuidV4().pipe(
-                  Effect.filterOrFail(isClaudePromptUuid),
-                  Effect.mapError(
-                    (cause) =>
-                      new ProviderAdapter.ProviderAdapterProtocolError({
-                        driver: CLAUDE_PROVIDER,
-                        detail: "Failed to allocate a Claude prompt uuid.",
-                        payload: cause,
-                      }),
-                  ),
-                );
             const providerTurnId = idAllocator.derive.providerTurn({
               driver: CLAUDE_PROVIDER,
               nativeTurnId,
             });
+            // A turn whose CLI outlived a restart in t3-keeper: its prompt was
+            // offered by the previous server, and its output so far is in
+            // the run's turn items.
+            const reattach = turnInput.reattach;
+            const reattached =
+              reattach === undefined
+                ? undefined
+                : isClaudeKeeperTurnState(reattach.adapterState) &&
+                    reattach.adapterState.providerTurnId === providerTurnId
+                  ? {
+                      state: reattach.adapterState,
+                      seed: reattachedClaudeTurnSeed({ turnInput, providerTurnId }),
+                    }
+                  : yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CLAUDE_PROVIDER,
+                      detail: `Claude provider turn ${providerTurnId} has no recorded state to reattach to.`,
+                    });
+            const startedAt = reattached?.seed.startedAt ?? (yield* DateTime.now);
+            // Use fresh uuids: native sessions can outlive this database, and Claude skips previously recorded prompts.
+            const promptUuid =
+              reattached !== undefined
+                ? reattached.state.promptUuid
+                : isClaudeProviderContinuationTurn(turnInput)
+                  ? null
+                  : yield* random.uuidV4().pipe(
+                      Effect.filterOrFail(isClaudePromptUuid),
+                      Effect.mapError(
+                        (cause) =>
+                          new ProviderAdapter.ProviderAdapterProtocolError({
+                            driver: CLAUDE_PROVIDER,
+                            detail: "Failed to allocate a Claude prompt uuid.",
+                            payload: cause,
+                          }),
+                      ),
+                    );
             const providerTurnOrdinal = turnInput.providerTurnOrdinal;
             const currentTurn = yield* Ref.get(activeTurn);
             if (currentTurn !== null) {
@@ -15186,8 +15347,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const appContext = turnInput.appContext ?? [];
             const delivered = deliveredAppContext.get(nativeThreadId);
             let appContextSent = false;
+            // A reattached turn's prompt is already in its CLI.
             const userMessage =
-              promptUuid === null
+              promptUuid === null || reattached !== undefined
                 ? null
                 : turnInput.resume
                   ? {
@@ -15226,14 +15388,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(Path.Path, path),
                     );
-            const querySession = yield* openQuery(turnInput, nativeThreadId, queryPolicy);
-            yield* applySessionTitle(querySession.query, nativeThreadId, turnInput.appThread.title);
-            const autoCompactWindow = yield* resolveAutoCompactWindow(
-              querySession.settingsCwd,
-              turnInput.modelSelection,
-              querySession.launchArgSettings,
-            );
-            const context: ActiveClaudeTurnContext = {
+            const turnContextFor = (
+              querySession: ClaudeLiveQueryContext,
+              autoCompactWindow: ActiveClaudeTurnContext["autoCompactWindow"],
+            ): ActiveClaudeTurnContext => ({
               input: turnInput,
               autoCompactWindow,
               queryPolicy: querySession.queryPolicy,
@@ -15243,7 +15401,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               providerTurnId,
               providerTurnOrdinal,
               startedAt,
-              itemOrdinals: new Map(),
+              itemOrdinals: new Map(reattached?.seed.itemOrdinals),
               planIds: new Map(),
               assistant: {
                 fallbackText: "",
@@ -15268,7 +15426,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               },
               streamUsage: null,
               compactionTokens: undefined,
-              toolCalls: new Map(),
+              toolCalls: new Map(reattached?.seed.toolCalls),
               compaction: null,
               ignoredTaskIds: new Set(),
               announcedUsageLimits: new Set(),
@@ -15286,10 +15444,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               subagentsByToolUseId: new Map(),
               promptUuid,
               promptEcho:
-                isClaudeProviderContinuationTurn(turnInput) || turnInput.resume
+                reattached?.state.promptEcho ??
+                (isClaudeProviderContinuationTurn(turnInput) || turnInput.resume
                   ? "confirmed"
-                  : "pending",
-              promptStarted: false,
+                  : "pending"),
+              promptStarted: reattached?.state.promptStarted ?? false,
               nativeWakeStarted: false,
               gatedFramesBeforeEcho: 0,
               heldRootFrames: [],
@@ -15297,7 +15456,45 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               steerUuids: new Set(),
               heldResult: undefined,
               executedModel: undefined,
-            };
+            });
+            if (reattached !== undefined) {
+              // Frames replayed from the keeper wait on the lock until the
+              // turn is in place, so none reaches the session without it.
+              yield* sdkMessageLock.withPermits(1)(
+                Effect.gen(function* () {
+                  const live = yield* openQuery(turnInput, nativeThreadId, queryPolicy);
+                  live.promptEchoMode = reattached.state.promptEchoMode;
+                  const context = turnContextFor(
+                    live,
+                    yield* resolveAutoCompactWindow(
+                      live.settingsCwd,
+                      turnInput.modelSelection,
+                      live.launchArgSettings,
+                    ),
+                  );
+                  live.lastTurn = context;
+                  yield* Ref.set(activeTurn, context);
+                  yield* emitProviderEvent({
+                    type: "provider_turn.updated",
+                    driver: CLAUDE_PROVIDER,
+                    providerTurn: providerTurnPayload({
+                      context,
+                      status: "running",
+                      completedAt: null,
+                    }),
+                  });
+                }),
+              );
+              return;
+            }
+            const querySession = yield* openQuery(turnInput, nativeThreadId, queryPolicy);
+            yield* applySessionTitle(querySession.query, nativeThreadId, turnInput.appThread.title);
+            const autoCompactWindow = yield* resolveAutoCompactWindow(
+              querySession.settingsCwd,
+              turnInput.modelSelection,
+              querySession.launchArgSettings,
+            );
+            const context = turnContextFor(querySession, autoCompactWindow);
             const attachTurn = Effect.gen(function* () {
               // Set before claiming: a query that exits after the claim finalizes this turn; one that exits before it fails the start.
               yield* Ref.set(activeTurn, context);
