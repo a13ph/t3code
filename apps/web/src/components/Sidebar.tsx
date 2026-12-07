@@ -214,6 +214,7 @@ import {
   resolveAdjacentThreadId,
   buildThreadJumpNumbers,
   resolveLastQueueThreadKey,
+  resolveOldestWaitingThread,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
@@ -1034,6 +1035,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
+  const afterSettleOrSnooze = useClientSettings((settings) => settings.afterSettleOrSnooze);
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
@@ -1551,6 +1553,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const orderedThreadKeysRef = useRef(orderedThreadKeys);
   // Read changing maps/sets through refs so streamed events preserve row callbacks.
   const threadByKeyRef = useRef(threadByKey);
+  const activeThreadsRef = useRef(activeThreads);
   const settledThreadKeysRef = useRef(settledThreadKeys);
   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
 
@@ -1794,14 +1797,35 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return () => {
       // Another client can delete, settle or snooze a candidate while the park is pending.
       const now = new Date().toISOString();
-      const nextRef = nextCardRefs.find((ref) => {
+      const stillWaiting = (ref: ScopedThreadRef) => {
         const thread = readThreadShell(ref);
         return (
           thread !== null &&
           thread.settledOverride !== "settled" &&
           !effectiveSnoozed(thread, { now })
         );
-      });
+      };
+      // With nothing waiting, oldest-waiting skips the next row, which may be pinned or working.
+      const oldestWaiting =
+        afterSettleOrSnooze === "oldest_waiting"
+          ? resolveOldestWaitingThread({
+              inboxThreads: activeThreadsRef.current,
+              skip: (thread) => {
+                const key = threadShellKey(thread);
+                return (
+                  key === threadKey ||
+                  coParkingKeys?.has(key) === true ||
+                  !stillWaiting(scopeThreadRef(thread.environmentId, thread.id))
+                );
+              },
+              isWorking: inboxReturns.isWorking,
+              returnedAt: inboxReturns.returnedAt,
+            })
+          : null;
+      const nextRef =
+        afterSettleOrSnooze === "oldest_waiting"
+          ? oldestWaiting && scopeThreadRef(oldestWaiting.environmentId, oldestWaiting.id)
+          : nextCardRefs.find(stillWaiting);
       if (nextRef) navigateToThread(nextRef);
       else if (shell) void handleNewThread(scopeProjectRef(shell.environmentId, shell.projectId));
       else void router.navigate({ to: "/" });
@@ -2009,6 +2033,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     orderedThreadKeysRef.current = orderedThreadKeys;
     queueThreadKeysRef.current = queueThreadKeys;
     threadByKeyRef.current = threadByKey;
+    activeThreadsRef.current = activeThreads;
     settledThreadKeysRef.current = settledThreadKeys;
     snoozedThreadKeysRef.current = snoozedThreadKeys;
     sectionByThreadKeyRef.current = sectionByThreadKey;

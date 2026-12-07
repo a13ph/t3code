@@ -21751,5 +21751,11 @@
   "4262e136adffe0cf": "Cite on selection",
   "5a0949b8981cfc6f": "Reset cite on selection to default",
   "f3279a4a489c6601": "quote citation select highlight assistant text comment automatic instant",
-  "4b423b62819aed95": "Selecting assistant text with the mouse cites it and opens its comment. Selecting more text keeps a commented citation and drops an empty one."
+  "4b423b62819aed95": "Selecting assistant text with the mouse cites it and opens its comment. Selecting more text keeps a commented citation and drops an empty one.",
+  "b9064e54c3136ab4": "Next thread",
+  "587cf3cddda1f502": "Oldest waiting",
+  "c394e03d1b0017dd": "After settle or snooze",
+  "b96afeb7df462b6b": "Reset after settle or snooze to default",
+  "a065cd4cd6e521fa": "next oldest waiting thread open advance inbox queue settle snooze",
+  "0228426d82d6c7d4": "Which thread opens after you settle or snooze the open one. Oldest waiting opens the inbox thread that has waited longest for you, also from the thread's own menu while the sidebar is shown."
 }
