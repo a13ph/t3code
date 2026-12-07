@@ -89,6 +89,14 @@ describe("composerSubmissionIntentForKey", () => {
     },
   );
 
+  it("sends and goes to the last thread on Alt+Shift+Enter, never from a draft", () => {
+    const altShiftEnter = { ...enter, altKey: true, shiftKey: true };
+    expect(composerSubmissionIntentForKey({ ...input, event: altShiftEnter })).toBe("jumpLast");
+    expect(
+      composerSubmissionIntentForKey({ ...input, isDraftThread: true, event: altShiftEnter }),
+    ).toBeNull();
+  });
+
   it.each(["enter"] as const)(
     "uses remapped keys and removes the old action bindings with %s",
     (sendShortcut) => {
