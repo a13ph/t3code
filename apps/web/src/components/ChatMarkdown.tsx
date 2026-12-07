@@ -2332,6 +2332,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
           if (node.properties.dataInlineCode == null) return false;
           const codeText = hastPlainTextDeep(node);
           return (
+            parseRemoteFileHref(codeText) !== null ||
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
               resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd)) != null
           );

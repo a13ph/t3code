@@ -56,6 +56,7 @@ describe("parseRemoteFileHref", () => {
       "t3-file://v1/env-1/home/user/x.md",
       "javascript:/a/;alert(1)",
       "VBScript:/x",
+      "sandbox:/mnt/data/report.md",
     ]) {
       expect(parseRemoteFileHref(href), href).toBeNull();
     }

@@ -36,6 +36,7 @@ const NOT_A_SERVER = new Set([
   "about",
   "javascript",
   "vbscript",
+  "sandbox",
 ]);
 // `#L12` or `#L12C3` after the path, as GitHub writes a line.
 const LINE_HASH = /#L\d+(?:C\d+)?$/i;
