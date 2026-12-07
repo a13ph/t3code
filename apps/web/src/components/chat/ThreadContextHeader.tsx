@@ -78,7 +78,7 @@ export function ThreadContextHeader(props: { readonly threadRef: ScopedThreadRef
           <ChevronLeftIcon />
         </SharedTooltipTrigger>
       ) : null}
-      <span className="min-w-0 max-w-64 truncate">
+      <span className="min-w-0 max-w-md truncate">
         <MarkdownFileLink
           environmentId={environmentId}
           href={context.path}
