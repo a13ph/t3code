@@ -70,6 +70,12 @@ jobs:
         if: ${{ inputs.web_tests == '' && inputs.server_tests == '' }}
         run: vp run check:changed "$UPSTREAM_BASE"
 
+      - name: Typecheck details after a failure
+        if: ${{ failure() && inputs.web_tests == '' && inputs.server_tests == '' }}
+        run: |
+          vp run -r --parallel --concurrency-limit 2 typecheck || true
+          vp run --last-details
+
       - name: Check i18n catalogs
         if: ${{ !cancelled() && inputs.web_tests == '' && inputs.server_tests == '' }}
         run: vp run i18n:check
