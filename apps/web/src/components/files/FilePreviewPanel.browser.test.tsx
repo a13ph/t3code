@@ -1,5 +1,6 @@
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import {
+  AuthTerminalOperateScope,
   EnvironmentId,
   ThreadId,
   ProjectReadFileError,
@@ -16,6 +17,7 @@ import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/worksp
 
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
+  deniedScopes: [] as unknown[],
   readError: null as ProjectReadFileError | null,
   fileRefresh: vi.fn(),
   optimistic: null as ProjectReadFileResult | null,
@@ -39,7 +41,8 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
   readEnvironmentScope: () => true,
-  useEnvironmentScope: () => true,
+  useEnvironmentScope: (_environmentId: unknown, scope: unknown) =>
+    !state.deniedScopes.includes(scope),
 }));
 vi.mock(import("~/state/filesystem"), async (original) => ({
   ...(await original()),
@@ -196,6 +199,7 @@ function setup() {
   localStorage.setItem(keys[0]!, "false");
   localStorage.setItem(keys[1]!, "true");
   state.file = null;
+  state.deniedScopes = [];
   state.readError = null;
   state.fileRefresh.mockReset();
   state.optimistic = null;
@@ -431,7 +435,8 @@ describe("source file scroll", () => {
       (_, i) =>
         `Line ${i + 1}. ${"Notes that wrap across the preview. ".repeat(2 + ((i * 7) % 9))}`,
     ).join("\n");
-    // A file outside the workspace is read-only, which CodeView renders.
+    // A file outside the workspace is read-only without terminal rights, which CodeView renders.
+    state.deniedScopes = [AuthTerminalOperateScope];
     const hostFile = (reveal: { line: number; requestId: number } | null) => {
       const relativePath = "/outside/notes.txt";
       state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
