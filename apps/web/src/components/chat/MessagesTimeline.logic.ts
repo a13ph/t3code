@@ -1196,9 +1196,9 @@ function messageWordPairs(text: string): ReadonlySet<string> {
 }
 
 /**
- * Whether `later` carries at least half of `earlier`'s adjacent word pairs,
- * as a reply resent after a refused question call does. New text written
- * after a refusal shares almost none.
+ * Whether `later` carries at least 80% of `earlier`'s adjacent word pairs, as
+ * a reply resent whole after a refused question call does. A reworded or
+ * partial copy scores lower and keeps both texts visible.
  */
 function messageRestates(later: TimelineEntry, earlier: TimelineEntry): boolean {
   if (later.kind !== "message" || earlier.kind !== "message") return false;
@@ -1207,7 +1207,37 @@ function messageRestates(later: TimelineEntry, earlier: TimelineEntry): boolean 
   const laterPairs = messageWordPairs(later.message.text);
   let shared = 0;
   for (const pair of earlierPairs) if (laterPairs.has(pair)) shared += 1;
-  return shared * 2 >= earlierPairs.size;
+  return shared * 5 >= earlierPairs.size * 4;
+}
+
+/**
+ * Lead-ins of refused question calls that no later reply in `entries`
+ * restates. The user never saw them asked, and no copy of them follows.
+ */
+function unrestatedRefusedLeadInIds(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<string> {
+  const refused: TimelineEntry[] = [];
+  let leadIn: TimelineEntry[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "message" && entry.message.role === "assistant") {
+      leadIn.push(entry);
+      continue;
+    }
+    if (entry.kind === "work" && entry.entry.itemType === "reasoning") continue;
+    if (
+      entry.kind === "work" &&
+      workEntryIsAskUserQuestionCall(entry.entry) &&
+      workEntryDisplayIndicatesToolFailure(entry.entry)
+    ) {
+      refused.push(...leadIn);
+    }
+    leadIn = [];
+  }
+  return new Set(
+    refused.flatMap((text) => {
+      const later = entries.slice(entries.indexOf(text) + 1);
+      return later.some((reply) => messageRestates(reply, text)) ? [] : [text.id];
+    }),
+  );
 }
 
 /** Earlier lead-ins that no text in `leadIn` restates, followed by `leadIn`. */
@@ -1518,11 +1548,18 @@ function deriveTurnFolds(input: {
         ))
     ) {
       // The run stays open, but a reply the agent already wrote again
-      // collapses as it would inside the settled fold. Text kept for a
-      // question stays readable.
+      // collapses as it would inside the settled fold. Text the settled fold
+      // keeps visible stays readable here too.
       const questionContextIds = questionContextEntryIds(group.entries);
+      const refusedLeadInIds = unrestatedRefusedLeadInIds(group.entries);
       for (const id of replacedReplyIds(group.entries.map(timelineEntryReplyStep))) {
-        if (!questionContextIds.has(id)) openReplacedReplyEntryIds.add(id);
+        if (
+          !questionContextIds.has(id) &&
+          !refusedLeadInIds.has(id) &&
+          !input.retainedAssistantReplyEntryIds.has(id)
+        ) {
+          openReplacedReplyEntryIds.add(id);
+        }
       }
     }
     if (
@@ -1538,6 +1575,7 @@ function deriveTurnFolds(input: {
     }
     const hiddenEntryIds = new Set<string>();
     const questionContextIds = questionContextEntryIds(group.entries);
+    const refusedLeadInIds = unrestatedRefusedLeadInIds(group.entries);
     const terminalEntry = group.entries.findLast(
       (entry): entry is Extract<TimelineEntry, { kind: "message" }> =>
         entry.kind === "message" && input.terminalAssistantMessageIds.has(entry.message.id),
@@ -1564,7 +1602,8 @@ function deriveTurnFolds(input: {
         timelineEntryIsPersistentResourceCard(entry) ||
         input.liveSubagentEntryIds.has(entry.id) ||
         input.retainedAssistantReplyEntryIds.has(entry.id) ||
-        questionContextIds.has(entry.id)
+        questionContextIds.has(entry.id) ||
+        refusedLeadInIds.has(entry.id)
       ) {
         continue;
       }
