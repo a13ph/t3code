@@ -1780,7 +1780,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           !effectiveSnoozed(thread, { now })
         );
       };
-      // With nothing waiting, oldest-waiting mode skips the next row, which may be pinned or working.
+      // With nothing waiting, oldest-waiting skips the next row, which may be pinned or working.
       const oldestWaiting =
         afterSettleOrSnooze === "oldest_waiting"
           ? resolveOldestWaitingThread({

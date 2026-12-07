@@ -565,7 +565,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Working section`]
       : []),
     ...(settings.afterSettleOrSnooze !== DEFAULT_UNIFIED_SETTINGS.afterSettleOrSnooze
-      ? [gt("After settle or snooze")]
+      ? [gt`After settle or snooze`]
       : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
@@ -1028,7 +1028,7 @@ export function GeneralSettingsPanel() {
           resetAction={
             settings.afterSettleOrSnooze !== DEFAULT_UNIFIED_SETTINGS.afterSettleOrSnooze ? (
               <SettingResetButton
-                ariaLabel={gt("Reset after settle or snooze to default")}
+                ariaLabel={gt`Reset after settle or snooze to default`}
                 onClick={() =>
                   updateSettings({
                     afterSettleOrSnooze: DEFAULT_UNIFIED_SETTINGS.afterSettleOrSnooze,
@@ -1049,7 +1049,7 @@ export function GeneralSettingsPanel() {
               <SelectTrigger
                 size="sm"
                 className="w-full sm:w-44"
-                aria-label={gt("After settle or snooze")}
+                aria-label={gt`After settle or snooze`}
               >
                 <SelectValue>
                   {m(AFTER_SETTLE_OR_SNOOZE_LABELS[settings.afterSettleOrSnooze])}
