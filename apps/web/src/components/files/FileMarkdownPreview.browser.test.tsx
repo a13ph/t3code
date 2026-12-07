@@ -52,7 +52,8 @@ vi.mock(import("./noteLinks"), async (original) => ({
   ...(await original()),
   useNoteServer: () => ({ label: "notes-host", resolvesWikilinks: notes.resolves }),
 }));
-vi.mock(import("./useNoteLinkLookups"), () => ({
+vi.mock(import("./useNoteLinkLookups"), async (original) => ({
+  ...(await original()),
   useWikilinkTarget: ((noteLinks: { notePath: string | null } | null, target: string) => {
     notes.asked.push([noteLinks?.notePath ?? null, target]);
     return notes.resolves ? (notes.targets.get(target) ?? null) : null;
