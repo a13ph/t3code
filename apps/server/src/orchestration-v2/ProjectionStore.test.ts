@@ -8932,6 +8932,97 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("flags a latest reply that asks until the user writes or answers a question", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const suffix = "shell-reply-asks";
+      const threadId = yield* addRolledBackRecoveryCandidate(suffix);
+      const runId = RunId.make(`run:${suffix}:rolled-back`);
+      const nodeId = NodeId.make(`node:${suffix}:rolled-back`);
+      const now = yield* DateTime.now;
+      const at = (seconds: number) => DateTime.add(now, { seconds });
+      const flags = Effect.gen(function* () {
+        const sqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        );
+        const memoryShell = ProjectionStore.threadShellFromProjection(
+          yield* projectionStore.getThreadProjection(threadId),
+        );
+        return [sqlShell?.latestReplyAsks === true, memoryShell.latestReplyAsks === true];
+      });
+      const addMessage = (
+        name: string,
+        seconds: number,
+        message: { readonly role: "assistant" | "user"; readonly text: string },
+      ) =>
+        projectionStore.apply({
+          id: EventId.make(`event:${suffix}:${name}`),
+          type: "message.updated",
+          threadId,
+          runId,
+          nodeId,
+          driver,
+          occurredAt: at(seconds),
+          payload: {
+            createdBy: message.role === "user" ? "user" : "agent",
+            creationSource: message.role === "user" ? "web" : "provider",
+            id: MessageId.make(`message:${suffix}:${name}`),
+            threadId,
+            runId: message.role === "user" ? null : runId,
+            nodeId: message.role === "user" ? null : nodeId,
+            role: message.role,
+            text: message.text,
+            attachments: [],
+            streaming: false,
+            createdAt: at(seconds),
+            updatedAt: at(seconds),
+          },
+        });
+
+      assert.deepEqual(yield* flags, [false, false]);
+      yield* addMessage("fenced", 1, {
+        role: "assistant",
+        text: "Run this:\n```md\n❓ Not an ask\n```",
+      });
+      assert.deepEqual(yield* flags, [false, false]);
+
+      yield* addMessage("ask", 2, { role: "assistant", text: "Done.\n\n# 3. ❓ **3.1 Ship it?**" });
+      assert.deepEqual(yield* flags, [true, true]);
+
+      const requestId = RuntimeRequestId.make(`request:${suffix}:modal`);
+      const modalRequest = (status: "pending" | "resolved") =>
+        projectionStore.apply({
+          id: EventId.make(`event:${suffix}:modal-${status}`),
+          type: "runtime-request.updated",
+          threadId,
+          runId,
+          nodeId,
+          driver,
+          occurredAt: at(3),
+          payload: {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status,
+            responseCapability: { type: "message" },
+            createdAt: at(1),
+            resolvedAt: status === "resolved" ? at(3) : null,
+          },
+        });
+      yield* modalRequest("pending");
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* modalRequest("resolved");
+      assert.deepEqual(yield* flags, [false, false]);
+
+      yield* addMessage("ask-again", 4, { role: "assistant", text: "- ❓ Ship it now?" });
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* addMessage("answer", 5, { role: "user", text: "Yes." });
+      assert.deepEqual(yield* flags, [false, false]);
+    }),
+  );
+
   it.effect("counts history inherited by fork shells, but not by side chats", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;

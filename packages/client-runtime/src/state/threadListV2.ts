@@ -338,6 +338,7 @@ export function resolveThreadListV2Status(
     | "connectionPhase"
     | "pendingBackgroundTasks"
     | "remoteWorking"
+    | "latestReplyAsks"
   >,
 ): ThreadListV2Status {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
@@ -360,6 +361,9 @@ export function resolveThreadListV2Status(
     ["preparing", "queued", "starting", "running", "waiting"].includes(thread.runtime.status)
   ) {
     return "working";
+  }
+  if (thread.latestReplyAsks === true && thread.runtime?.status !== "failed") {
+    return "input";
   }
   if (thread.runtime?.status === "idle") {
     return "waiting";

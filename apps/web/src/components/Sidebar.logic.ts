@@ -630,6 +630,7 @@ type ThreadStatusInput = Pick<
   | "runtime"
   | "connectionPhase"
   | "remoteWorking"
+  | "latestReplyAsks"
 > & {
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
@@ -1059,13 +1060,14 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
+  const awaitingInput = {
+    label: msg("Awaiting Input"),
+    colorClass: "text-indigo-600 dark:text-indigo-300/90",
+    dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
+    pulse: false,
+  };
   if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
-    return {
-      label: msg("Awaiting Input"),
-      colorClass: "text-indigo-600 dark:text-indigo-300/90",
-      dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
-      pulse: false,
-    };
+    return awaitingInput;
   }
 
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
@@ -1134,6 +1136,10 @@ export function resolveThreadStatusPill(input: {
       dotClass: "bg-red-500 dark:bg-red-300/90",
       pulse: false,
     };
+  }
+
+  if (thread.latestReplyAsks === true && thread.runtime?.status !== "failed") {
+    return awaitingInput;
   }
 
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return waiting;
