@@ -22750,5 +22750,17 @@
       }
     ]
   ],
-  "4ffc7bec32e0b867": ["Itens de navegação: ", ["enabled"], " de ", ["total"], " ativados"]
+  "4ffc7bec32e0b867": ["Itens de navegação: ", ["enabled"], " de ", ["total"], " ativados"],
+  "b4e8ae856f5e8c81": "Composer: Send and Go to Last Thread",
+  "e461a83847c3856c": "Thread: Go to Last Thread",
+  "f8ee577b5d187e6a": "Thread: Snooze or Wake",
+  "416033cb40e206ec": "Chat: Previous Turn",
+  "cb9253495db04eb0": "Chat: Next Turn",
+  "c46e095e7a51cf49": "Chat: First Turn",
+  "f2d62b4f29d30f45": "Chat: Last Turn",
+  "1abea63b1b7e4968": "Thread numbers",
+  "8e0599bf47cad68c": "Keep the jump shortcut on the first nine sidebar threads, so you can jump without holding the modifier first.",
+  "abf01849dde34072": "Reset thread numbers to default",
+  "a5b1ce432f247b10": "Always show thread numbers",
+  "21582ad28aa8276d": "jump hints shortcut keyboard sidebar badge pinned 1-9 modifier"
 }
