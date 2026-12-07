@@ -805,7 +805,7 @@ function useChatMarkdownState(
   ) => {
     const showFailure = (description: string) =>
       toastManager.add(
-        stackedThreadToast({ type: "error", title: gt("Unable to open file"), description }),
+        stackedThreadToast({ type: "error", title: gt`Unable to open file`, description }),
       );
     // Local VSCodium keeps the stock route: the server launches `codium`.
     if (target === "vscodium" && remoteOpen.state.mode === "local-exec") {
@@ -816,12 +816,12 @@ function useChatMarkdownState(
       }).then((result) => {
         if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
         const error = squashAtomCommandFailure(result);
-        showFailure(thrownErrorMessage(error, m) ?? gt("An error occurred."));
+        showFailure(thrownErrorMessage(error, m) ?? gt`An error occurred.`);
       });
       return;
     }
     if (!isAbsolutePath(filePath)) {
-      showFailure(gt("{path} is not an absolute path.", { path: filePath }));
+      showFailure(gt`${{ path: filePath }} is not an absolute path.`);
       return;
     }
     const url = buildChipOpenUrl({
@@ -833,7 +833,7 @@ function useChatMarkdownState(
     });
     if (url === undefined) return;
     void openRemoteEditorUrl(url).then((opened) => {
-      if (!opened) showFailure(gt("The desktop app refused the link."));
+      if (!opened) showFailure(gt`The desktop app refused the link.`);
     });
   };
   const revealFileInFileManager = (filePath: string) => {

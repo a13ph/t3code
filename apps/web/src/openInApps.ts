@@ -118,9 +118,13 @@ export function buildChipOpenUrl(input: {
   const host = openInAppHost(input.state);
   if (host === undefined) return undefined;
   if (input.target === "vscodium") {
-    return host === null
-      ? undefined
-      : buildRemoteOpenUrl({ editor: "vscodium", host, absolutePath: input.absolutePath });
+    return input.state.mode === "remote-links"
+      ? buildRemoteOpenUrl({
+          editor: "vscodium",
+          ...input.state.host,
+          absolutePath: input.absolutePath,
+        })
+      : undefined;
   }
   return buildOpenInAppUrl({
     app: input.target,

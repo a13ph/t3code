@@ -136,7 +136,7 @@ describe("buildChipOpenUrl", () => {
         line: 3,
         threadId: "abc",
       }),
-    ).toBe("vscodium://vscode-remote/ssh-remote+host-a/home/user/docs/x%20y.md");
+    ).toBe("vscodium://vscode-remote/ssh-remote+host-a/home/user/docs/x%20y.md?windowId=_blank");
   });
 
   it("sends thread and line on an app link", () => {

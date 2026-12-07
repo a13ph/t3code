@@ -278,7 +278,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           ...(onOpenTarget
             ? (openTargets ?? []).map((target) => ({
                 id: `open-target:${target}` as const,
-                label: gt("Open in {editor}", { editor: chipOpenTargetLabel(target) }),
+                label: gt`Open in ${{ editor: chipOpenTargetLabel(target) }}`,
               }))
             : []),
           ...(onOpenInBrowser
