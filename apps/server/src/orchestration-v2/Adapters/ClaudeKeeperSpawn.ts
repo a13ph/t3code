@@ -2,8 +2,8 @@
 /**
  * Spawns the Claude CLI through t3-keeper (`../../t3Keeper/`) when `T3_KEEPER_SOCKET` names its
  * socket (a relative path is taken under `$XDG_RUNTIME_DIR`). The CLI and its commands are the
- * keeper's children; the CLI leads its own process group there, killed when it exits, as with
- * `spawnClaudeProcessGroup`. A keeper unreachable for 10 s leaves the spawn to the shim itself.
+ * keeper's children, so a turn in flight outlives a server restart. The CLI leads its own
+ * process group there, killed when it exits, as with `spawnClaudeProcessGroup`.
  */
 import type { SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 // @effect-diagnostics nodeBuiltinImport:off -- the socket path is a host path.
@@ -57,6 +57,35 @@ export function keeperSpawnProcess(
   // test run started by the CLI never spawns into this keeper.
   return (spawnOptions) => {
     const { T3_KEEPER_SOCKET: _, ...env } = spawnOptions.env;
-    return spawner({ ...spawnOptions, env });
+    const child: KeeperChild = spawner({ ...spawnOptions, env });
+    liveChildren.add(child);
+    child.once("exit", () => liveChildren.delete(child));
+    child.once("error", () => liveChildren.delete(child));
+    return child;
   };
+}
+
+interface KeeperChild extends SpawnedProcess {
+  readonly local: boolean;
+  detach(): unknown;
+}
+
+const liveChildren = new Set<KeeperChild>();
+
+/**
+ * Leaves every live keeper child running: drops its connection without an
+ * EOF. A local fallback child is left alone and dies with the server.
+ */
+export function detachKeeperChildren(): number {
+  let detached = 0;
+  for (const child of liveChildren) {
+    if (child.local) continue;
+    child.detach();
+    detached += 1;
+  }
+  liveChildren.clear();
+  if (detached > 0) {
+    console.warn(`t3-keeper: shutdown detached ${detached} claude process(es)`);
+  }
+  return detached;
 }

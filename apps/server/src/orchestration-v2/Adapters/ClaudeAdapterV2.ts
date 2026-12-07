@@ -7,7 +7,7 @@ import {
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
-import { keeperSpawnProcess } from "./ClaudeKeeperSpawn.ts";
+import { detachKeeperChildren, keeperSpawnProcess } from "./ClaudeKeeperSpawn.ts";
 import {
   dynamicToolTitle,
   formatReadToolLabel,
@@ -1720,6 +1720,19 @@ export const layerQueryRunner: Layer.Layer<
     const launchChild = platform === "linux" ? LaunchedChild.makeLaunch(spawner) : undefined;
     const hostEnvironment = yield* HostProcess.Environment;
     const portDiscovery = yield* PortScanner.PortDiscovery;
+    // Runs before the session scopes close, so their query.close() finds the
+    // keeper children detached and leaves them running.
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        process.on("SIGINT", detachKeeperChildren);
+        process.on("SIGTERM", detachKeeperChildren);
+      }),
+      () =>
+        Effect.sync(() => {
+          process.off("SIGINT", detachKeeperChildren);
+          process.off("SIGTERM", detachKeeperChildren);
+        }),
+    );
     const processRunner = yield* ProcessRunner.make();
     const psProcessTable = processRunner
       .run({
