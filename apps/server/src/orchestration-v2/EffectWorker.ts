@@ -202,6 +202,9 @@ export const layerExecutor: Layer.Layer<
               ...(effect.request.handoffProviderThread === undefined
                 ? {}
                 : { handoffProviderThread: effect.request.handoffProviderThread }),
+              ...(effect.request.keepWakes === undefined
+                ? {}
+                : { keepWakes: effect.request.keepWakes }),
             });
             return Effect.gen(function* () {
               if (handoffRunId === undefined) return yield* detach;
@@ -528,12 +531,14 @@ export const layerExecutor: Layer.Layer<
                         providerSessionId: effect.request.providerSessionId,
                         threadId: effect.threadId,
                         detail: "Selection change requires a provider session restart.",
+                        keepWakes: true,
                       })
                     : effect.request.sessionTransition?.type === "detach"
                       ? providerSessions.detach({
                           providerSessionId: effect.request.providerSessionId,
                           threadId: effect.threadId,
                           detail: "Provider thread handoff replaced this session binding.",
+                          keepWakes: true,
                         })
                       : Effect.void,
                 ),
