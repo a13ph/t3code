@@ -19,6 +19,7 @@ import {
   rehypeNormalizeLocalFileLinks,
   rehypePreserveImageSourceMeta,
   sanitizeChatHast,
+  wrapResolvedLinks,
 } from "@t3tools/shared/markdownHast";
 
 import { rehypeChipPunctuation } from "../components/chat/markdownChipPunctuation";
@@ -64,6 +65,8 @@ export interface WordsHastOptions {
   /** `★ Insight ───` blocks render as insight callouts. */
   readonly insights: boolean;
   readonly extensions: MarkdownExtensions;
+  /** Lower-case link schemes connected servers resolve; their links pass the sanitizer. */
+  readonly resolvedLinkSchemes?: ReadonlySet<string>;
 }
 
 const CODEX_DIRECTIVES = ["codex-file-citation", "codex-followup", "artifact-template"];
@@ -1381,6 +1384,7 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
   transform(tree, walk, false, false);
   preserveImageSourceMeta(tree as never);
   normalizeLocalFileLinks(tree as never);
+  if (options.resolvedLinkSchemes) wrapResolvedLinks(tree as never, options.resolvedLinkSchemes);
   const hast = sanitizeChatHast(tree);
   if (walk.math.size > 0) restoreMath(hast, walk.math);
   if (insights) restorePositions(hast, insights.toOriginal);

@@ -13,7 +13,10 @@ import {
   resolveRemoteFileServer,
   type RemoteFileLink,
 } from "../remoteFileLinks";
+import { parseResolvedLinkHref, resolvedLinkHref, type ResolvedLinkRef } from "../resolvedLinks";
 import { useEnvironments } from "../state/environments";
+import { useLinkSchemes } from "../state/linkSchemes";
+import { MarkdownResolvedLink } from "./chat/MarkdownResolvedLink";
 import {
   isMarkdownFileLinkLabel,
   isWindowsDrivePathHref,
@@ -484,6 +487,13 @@ function markdownUrlTransform(href: string) {
   return rewriteMarkdownFileUriHref(href) ?? safeUrl(href);
 }
 
+// The sanitizer kept links of the schemes connected servers resolve, so the URL transform does.
+const markdownUrlTransformFor = (linkSchemes: ReadonlySet<string> | undefined) =>
+  linkSchemes === undefined || linkSchemes.size === 0
+    ? markdownUrlTransform
+    : (href: string) =>
+        parseResolvedLinkHref(href, linkSchemes) ? href : markdownUrlTransform(href);
+
 const NO_MARKDOWN_EDITORS: ReadonlyArray<EditorId> = [];
 
 type MarkdownServerConfigFields = ReturnType<typeof markdownServerConfigFields>;
@@ -540,9 +550,15 @@ function blockFileLinkSources(
   text: string,
   cwd: string | undefined,
   imageBaseDir: string | undefined,
+  linkSchemes: ReadonlySet<string>,
 ): BlockFileLinkSources {
   const hrefs = extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(text))
-    .filter((href) => !parseComposerContextHref(href) && !parseRemoteFileHref(href))
+    .filter(
+      (href) =>
+        !parseComposerContextHref(href) &&
+        !parseRemoteFileHref(href) &&
+        !parseResolvedLinkHref(href, linkSchemes),
+    )
     .map((href) => encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), false))
     .map(normalizeMarkdownLinkHrefKey)
     .filter((href) => resolveMarkdownFileLinkMeta(href, cwd, imageBaseDir ?? cwd));
@@ -562,12 +578,13 @@ function fileLinkSourcesKey(
   cwd: string | undefined,
   imageBaseDir: string | undefined,
   streamingBlocks: ReadonlyArray<string> | null,
+  linkSchemes: ReadonlySet<string>,
 ): string {
   if (!streamingBlocks) {
-    const { hrefs, spans } = blockFileLinkSources(text, cwd, imageBaseDir);
+    const { hrefs, spans } = blockFileLinkSources(text, cwd, imageBaseDir, linkSchemes);
     return JSON.stringify([[...new Set(hrefs)], [...new Set(spans)]]);
   }
-  const config = `${cwd ?? ""}\u0000${imageBaseDir ?? ""}\u0000`;
+  const config = `${cwd ?? ""}\u0000${imageBaseDir ?? ""}\u0000${[...linkSchemes].join(",")}\u0000`;
   const hrefs = new Set<string>();
   const spans = new Set<string>();
   const last = streamingBlocks.length - 1;
@@ -576,7 +593,7 @@ function fileLinkSourcesKey(
     const key = config + block;
     let sources = index === last ? undefined : finishedBlockFileLinkSources.get(key);
     if (!sources) {
-      sources = blockFileLinkSources(block, cwd, imageBaseDir);
+      sources = blockFileLinkSources(block, cwd, imageBaseDir, linkSchemes);
       if (index !== last) {
         if (cachedBlockChars + key.length > MAX_CACHED_BLOCK_CHARS) {
           finishedBlockFileLinkSources.clear();
@@ -678,6 +695,10 @@ function MarkdownRemoteFileLink(props: {
       openInEditorMenuLabel=""
     />
   );
+}
+
+function resolvedLinkCopyMarkdown(link: ResolvedLinkRef, label: string): string {
+  return `[${label.replace(/[\\[\]]/g, "\\$&")}](<${resolvedLinkHref(link)}>)`;
 }
 
 function useChatMarkdownState(
@@ -932,6 +953,7 @@ function useChatMarkdownState(
       input: { cwd: filePath, editor: "file-manager", reveal: true },
     });
   };
+  const linkSchemes = useLinkSchemes();
   const handleCopy = (event: ReactClipboardEvent<HTMLElement>) => {
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || !event.clipboardData) return;
@@ -970,7 +992,7 @@ function useChatMarkdownState(
   // Keyed by the file links found, not the text, so streamed text that adds none keeps the
   // renderer context, and every block reading it, unchanged.
   // A template literal marks the key as a string, so the compiler memoizes the maps on its value.
-  const fileLinksKey = `${fileLinkSourcesKey(text, cwd, imageBaseDir, isStreaming ? (streamingBlocks ?? splitMarkdownBlocks(text) ?? [text]) : null)}`;
+  const fileLinksKey = `${fileLinkSourcesKey(text, cwd, imageBaseDir, isStreaming ? (streamingBlocks ?? splitMarkdownBlocks(text) ?? [text]) : null, linkSchemes)}`;
   const { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath } =
     resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir);
   const resolveThreadPullRequest = (
@@ -1293,6 +1315,7 @@ function useChatMarkdownState(
     isStreaming,
     previewMarkdownFences,
     linkTargetPreference,
+    linkSchemes,
     markdownFileLinkMetaByHref,
     onTaskListChange,
     onUseArtifactTemplate,
@@ -1365,14 +1388,28 @@ function MarkdownCode({
 }: ComponentProps<"code"> & { node?: HastElement | undefined }) {
   const {
     cwd,
+    environmentId,
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
     fileLinkChip,
+    linkSchemes,
     resolvedTheme,
     threadRef,
   } = use(ChatMarkdownRendererContext);
   if (node?.properties?.dataInlineCode != null) {
     const codeText = nodeToPlainText(children);
+    const resolvedLink = parseResolvedLinkHref(codeText, linkSchemes);
+    if (resolvedLink) {
+      return (
+        <MarkdownResolvedLink
+          link={resolvedLink}
+          copyMarkdown={`\`${codeText}\``}
+          environmentId={environmentId}
+          threadRef={threadRef}
+          theme={resolvedTheme}
+        />
+      );
+    }
     // `alpha:/home/user/x.md` names a file on another server; unknown names stay code.
     const remoteFile = parseRemoteFileHref(codeText);
     if (remoteFile) {
@@ -1556,6 +1593,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       updateThreadPullRequestLink,
       fileLinkChip,
       renderContextReference,
+      linkSchemes,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
     const citation = href ? parseAssistantCitationHref(href) : null;
@@ -1589,6 +1627,22 @@ const CHAT_MARKDOWN_COMPONENTS = {
         renderContextReference({ ...contextReference, label, leading, trailing })
       ) : (
         <span>{label}</span>
+      );
+    }
+    const resolvedLink = parseResolvedLinkHref(href, linkSchemes);
+    if (resolvedLink && href) {
+      const written = hastPlainTextDeep(node).trim();
+      // An autolink's text is its own URL, which is no label.
+      const label = parseResolvedLinkHref(written, linkSchemes) === null ? written : "";
+      return (
+        <MarkdownResolvedLink
+          link={resolvedLink}
+          {...(label ? { label } : {})}
+          copyMarkdown={resolvedLinkCopyMarkdown(resolvedLink, label)}
+          environmentId={environmentId}
+          threadRef={threadRef}
+          theme={resolvedTheme}
+        />
       );
     }
     const remoteFile = parseRemoteFileHref(href);
@@ -2247,7 +2301,7 @@ function wordsOptions(
 ): WordsHastOptions {
   let byFlags = markdownOptions.get(extensions);
   if (!byFlags) markdownOptions.set(extensions, (byFlags = new Map()));
-  const key = `${+flags.math}${+flags.breaks}${+flags.escapeHtml}${+flags.insights}`;
+  const key = `${+flags.math}${+flags.breaks}${+flags.escapeHtml}${+flags.insights}${[...(flags.resolvedLinkSchemes ?? [])].join(",")}`;
   let options = byFlags.get(key);
   if (!options) byFlags.set(key, (options = { ...flags, extensions }));
   return options;
@@ -2264,7 +2318,7 @@ function markdownRenderer(markdown: WordsHastOptions) {
     renderer = createMarkdownRenderer({
       markdown,
       components: CHAT_MARKDOWN_COMPONENTS,
-      urlTransform: markdownUrlTransform,
+      urlTransform: markdownUrlTransformFor(markdown.resolvedLinkSchemes),
     });
     markdownRenderers.set(markdown, renderer);
   }
@@ -2308,6 +2362,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
     headingLevelOffset,
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
+    linkSchemes,
     onTaskListChange,
     skills,
   } = state;
@@ -2332,6 +2387,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
           if (node.properties.dataInlineCode == null) return false;
           const codeText = hastPlainTextDeep(node);
           return (
+            parseResolvedLinkHref(codeText, linkSchemes) !== null ||
             parseRemoteFileHref(codeText) !== null ||
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
               resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd)) != null
@@ -2442,6 +2498,7 @@ function ChatMarkdown({
     breaks: lineBreaks,
     escapeHtml: !parseRawHtml,
     insights: renderInsights && text.includes("★ Insight"),
+    resolvedLinkSchemes: componentState.linkSchemes,
   });
   const blocks = streamingBlocks ?? [text];
 
