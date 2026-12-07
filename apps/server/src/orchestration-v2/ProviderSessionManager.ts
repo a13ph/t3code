@@ -3759,6 +3759,7 @@ export const layerWithOptions = (
           Effect.forkIn(layerScope),
         );
       });
+
       // A CLI that t3-keeper keeps mid-turn is taken up again by the next server,
       // wakeups and all; every other one ends, so its wakeups are parked first.
       const parkWakesAtShutdown = (entry: LiveSessionEntry) => {
