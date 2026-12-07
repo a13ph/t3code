@@ -21606,5 +21606,11 @@
   "c394e03d1b0017dd": "After settle or snooze",
   "b96afeb7df462b6b": "Reset after settle or snooze to default",
   "a065cd4cd6e521fa": "next oldest waiting thread open advance inbox queue settle snooze",
-  "0228426d82d6c7d4": "Which thread opens after you settle or snooze the open one. Oldest waiting opens the inbox thread that has waited longest for you, also from the thread's own menu while the sidebar is shown."
+  "0228426d82d6c7d4": "Which thread opens after you settle or snooze the open one. Oldest waiting opens the inbox thread that has waited longest for you, also from the thread's own menu while the sidebar is shown.",
+  "15ce96f35b79cc76": "Back (Alt+Left)",
+  "2dc6182a94a3737a": "Forward (Alt+Right)",
+  "e1b27d9483cc5e78": ["Properties (", ["count"], "), linked from ", ["linkedCount"]],
+  "1d6ab6fd10b36b4d": ["Properties (", ["count"], ")"],
+  "931c969ce71acd22": "linked from",
+  "d530dbf2f3a56a2a": "Read-only: editing a file outside the project needs file write and terminal access on this server."
 }

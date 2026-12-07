@@ -13,10 +13,15 @@ import {
   resolveRemoteFileServer,
   type RemoteFileLink,
 } from "../remoteFileLinks";
-import { parseResolvedLinkHref, resolvedLinkHref, type ResolvedLinkRef } from "../resolvedLinks";
+import {
+  parseResolvedLinkHref,
+  resolvedLinkHref,
+  type ResolvedLinkRef,
+} from "@t3tools/client-runtime/resolved-links";
 import { useEnvironments } from "../state/environments";
 import { useLinkSchemes } from "../state/linkSchemes";
 import { MarkdownResolvedLink } from "./chat/MarkdownResolvedLink";
+import { MarkdownWikilink, NoteLinksContext } from "./files/noteLinks";
 import {
   isMarkdownFileLinkLabel,
   isWindowsDrivePathHref,
@@ -730,6 +735,8 @@ function useChatMarkdownState(
   const messages = useMessages();
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
+  // Inside a note in the files panel, a followed file link stays in the note's tab.
+  const noteLinks = use(NoteLinksContext);
   const markdownRef = useRef<HTMLElement>(null);
   const mediaRequestId = useRef(0);
   const mediaScopeKey = [
@@ -1152,15 +1159,17 @@ function useChatMarkdownState(
         (project) => project.environmentId === environmentId && project.id === shell?.projectId,
       )?.workspaceRoot;
     const openAt = (path: string) =>
-      useRightPanelStore
-        .getState()
-        .openFile(
-          threadRef,
-          cwd && panelRoot !== undefined && cwd !== panelRoot
-            ? resolveWorkspaceFilePath(path, cwd)
-            : path,
-          fileLinkMeta.line,
-        );
+      noteLinks
+        ? noteLinks.open(path, fileLinkMeta.line)
+        : useRightPanelStore
+            .getState()
+            .openFile(
+              threadRef,
+              cwd && panelRoot !== undefined && cwd !== panelRoot
+                ? resolveWorkspaceFilePath(path, cwd)
+                : path,
+              fileLinkMeta.line,
+            );
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||
@@ -1596,6 +1605,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       linkSchemes,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
+    const noteLinks = use(NoteLinksContext);
     const citation = href ? parseAssistantCitationHref(href) : null;
     const before = node?.position?.start.offset;
     const after = node?.position?.end.offset;
@@ -1657,9 +1667,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           threadRef={threadRef}
           theme={resolvedTheme}
           // An id the client cannot resolve says nothing to a reader; the path does.
-          fallback={
-            label || <code>{remoteFile.byEnvironmentId ? remoteFile.path : href}</code>
-          }
+          fallback={label || <code>{remoteFile.byEnvironmentId ? remoteFile.path : href}</code>}
         />
       );
     }
@@ -1927,16 +1935,32 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const start = node?.position?.start.offset;
     const end = node?.position?.end.offset;
     const source = start !== undefined && end !== undefined ? text.slice(start, end) : "";
+    const wikilinkTarget = (props as Record<string, unknown>)["data-wikilink"];
+    const hasWikilinkAlias = "data-wikilink-alias" in props;
     const copyMarkdown =
-      source.startsWith("[") && source.includes("](")
-        ? source
-        : `[${(label || fileLinkMeta.basename).replace(/[\\[\]]/g, "\\$&")}](${normalizedHref})`;
+      typeof wikilinkTarget === "string"
+        ? `[[${wikilinkTarget}${hasWikilinkAlias ? `|${label.trim()}` : ""}]]`
+        : source.startsWith("[") && source.includes("](")
+          ? source
+          : `[${(label || fileLinkMeta.basename).replace(/[\\[\]]/g, "\\$&")}](${normalizedHref})`;
     // Media previews resolve the parsed host path; they do not understand the sandbox: scheme.
-    return fileLinkChip(
+    const chip = fileLinkChip(
       fileLinkMeta,
       copyMarkdown,
       parseMarkdownSandboxFileLink(normalizedHref) ? undefined : normalizedHref,
       isMarkdownFileLinkLabel(label, normalizedHref) ? undefined : label.trim(),
+    );
+    if (typeof wikilinkTarget !== "string" || noteLinks === null) return chip;
+    return (
+      <MarkdownWikilink
+        target={wikilinkTarget}
+        written={label.trim()}
+        hasAlias={hasWikilinkAlias}
+        fallback={chip}
+        copyMarkdown={copyMarkdown}
+        threadRef={threadRef}
+        theme={resolvedTheme}
+      />
     );
   },
   code: MarkdownCode,

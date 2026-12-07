@@ -258,7 +258,13 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
     // Spaces typed at the start of a user's line (keepLeadingWhitespace).
     span: [...(defaultSchema.attributes?.span ?? []), "dataLeadingWhitespace"],
     div: [...(defaultSchema.attributes?.div ?? []), ...CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES],
-    a: [...(defaultSchema.attributes?.a ?? []), "dataPullRequestAutolink"],
+    // dataWikilink: the target a note's `[[wikilink]]` names, set where the note's text is linked.
+    a: [
+      ...(defaultSchema.attributes?.a ?? []),
+      "dataPullRequestAutolink",
+      "dataWikilink",
+      "dataWikilinkAlias",
+    ],
     img: [
       ...(defaultSchema.attributes?.img ?? []),
       "dataDarkSrc",
