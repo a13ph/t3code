@@ -6,6 +6,7 @@ import {
   isThreadWorking,
   sortInboxThreadsByReturn,
 } from "./threadInbox.ts";
+import { resolveThreadListV2Status } from "./threadListV2.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -185,5 +186,22 @@ describe("resolveThreadListStatus", () => {
         runtime: { ...runtime, status: "idle" as const, lastError: "persisted" },
       }),
     ).toBe("waiting");
+  });
+
+  it("reads a finished turn whose last reply asks as input, and a running one as working", () => {
+    for (const resolve of [resolveThreadListStatus, resolveThreadListV2Status]) {
+      const shell = (status: "running" | "idle" | "completed" | "failed") => ({
+        ...idle,
+        pendingBackgroundTasks: [],
+        latestReplyAsks: true,
+        runtime: { ...runtime, status },
+      });
+      expect(resolve({ ...shell("idle"), latestReplyAsks: false })).toBe("waiting");
+      expect(resolve({ ...shell("completed"), latestReplyAsks: false })).toBe("ready");
+      expect(resolve(shell("idle"))).toBe("input");
+      expect(resolve(shell("completed"))).toBe("input");
+      expect(resolve(shell("running"))).toBe("working");
+      expect(resolve(shell("failed"))).toBe("failed");
+    }
   });
 });

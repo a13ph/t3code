@@ -240,6 +240,49 @@ describe("resolveThreadStatusPill", () => {
     expect(resolveThreadListStatus(blocked)).toBe("waiting");
     expect(resolveThreadStatusPill({ thread: blocked })).toMatchObject({ label: "Waiting" });
   });
+
+  it("shows input when the last reply asks, ahead of waiting and completed, behind working", () => {
+    const completed = {
+      ...baseThread,
+      interactionMode: "default" as const,
+      latestRun: makeLatestRun(),
+      lastVisitedAt: "2026-03-09T10:04:00.000Z",
+      runtime: { ...baseThread.runtime, status: "completed" as const, activeRunId: null },
+    };
+    const waiting = {
+      ...completed,
+      runtime: { ...completed.runtime, status: "idle" as const },
+      pendingBackgroundTasks: [
+        {
+          taskId: "build",
+          description: "Watch build",
+          kind: "monitor" as const,
+          awaited: true as const,
+        },
+      ],
+    };
+    expect(resolveThreadListStatus(completed)).toBe("ready");
+    expect(resolveThreadStatusPill({ thread: completed })).toMatchObject({ label: "Completed" });
+    expect(resolveThreadListStatus(waiting)).toBe("waiting");
+    expect(resolveThreadStatusPill({ thread: waiting })).toMatchObject({ label: "Waiting" });
+    for (const thread of [completed, waiting]) {
+      const asking = { ...thread, latestReplyAsks: true };
+      expect(resolveThreadListStatus(asking)).toBe("input");
+      expect(resolveThreadStatusPill({ thread: asking })).toMatchObject({
+        label: "Awaiting Input",
+        pulse: false,
+      });
+      expect(isSidebarThreadWorking(asking)).toBe(false);
+    }
+
+    const running = { ...baseThread, interactionMode: "default" as const, latestReplyAsks: true };
+    expect(resolveThreadListStatus(running)).toBe("working");
+    expect(resolveThreadStatusPill({ thread: running })).toMatchObject({
+      label: "Working",
+      pulse: true,
+    });
+    expect(isSidebarThreadWorking(running)).toBe(true);
+  });
 });
 
 function makeThread(overrides: ThreadFixtureOverrides = {}): Thread {
