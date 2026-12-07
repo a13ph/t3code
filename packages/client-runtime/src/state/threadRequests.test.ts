@@ -271,6 +271,31 @@ describe("pending v2 questions", () => {
   });
 });
 
+it("dates a restored answer by when its request resolved", () => {
+  const project = createQuestionHistoryProjector();
+  const item = { ...projection.turnItems[0]!, completedAt: null };
+  const row = {
+    item,
+    position: 0,
+    sourceItemId: item.id,
+    sourceThreadId: item.threadId,
+    visibility: "local" as const,
+  };
+  const resolvedAt = projection.runtimeRequests[0]!.createdAt;
+  const result = project({
+    visibleTurnItems: [row],
+    runtimeRequests: [
+      {
+        ...projection.runtimeRequests[0]!,
+        status: "resolved" as const,
+        answers: { next: "Continue" },
+        resolvedAt,
+      },
+    ],
+  });
+  expect(result[0]?.item.completedAt).toBe(resolvedAt);
+});
+
 type QuestionItem = Extract<
   OrchestrationV2ThreadProjection["turnItems"][number],
   { readonly type: "user_input_request" }
