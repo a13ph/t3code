@@ -36,7 +36,7 @@ export function useNoteLinks(): NoteLinks | null {
 }
 
 /** The server's label and whether it resolves wikilinks, read from its announced config. */
-export function useNoteServer(environmentId: EnvironmentId): {
+export function useNoteServer(environmentId: EnvironmentId | null): {
   readonly label: string;
   readonly resolvesWikilinks: boolean;
 } {
