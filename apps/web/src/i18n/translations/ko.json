@@ -21595,5 +21595,11 @@
   "29fad142e213f865": ["No connected server is named ", ["server"]],
   "9faef1e4e1ffa120": ["No connected server knows ", ["href"]],
   "c20e9d1a30fdbfda": ["Looking up ", ["href"]],
-  "bd11fcdc29149813": ["on ", ["server"]]
+  "bd11fcdc29149813": ["on ", ["server"]],
+  "15ce96f35b79cc76": "Back (Alt+Left)",
+  "2dc6182a94a3737a": "Forward (Alt+Right)",
+  "e1b27d9483cc5e78": ["Properties (", ["count"], "), linked from ", ["linkedCount"]],
+  "1d6ab6fd10b36b4d": ["Properties (", ["count"], ")"],
+  "931c969ce71acd22": "linked from",
+  "d530dbf2f3a56a2a": "Read-only: editing a file outside the project needs file write and terminal access on this server."
 }
