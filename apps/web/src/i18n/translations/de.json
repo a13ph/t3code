@@ -22814,5 +22814,7 @@
   "8e0599bf47cad68c": "Keep the jump shortcut on the first nine sidebar threads, so you can jump without holding the modifier first.",
   "abf01849dde34072": "Reset thread numbers to default",
   "a5b1ce432f247b10": "Always show thread numbers",
-  "21582ad28aa8276d": "jump hints shortcut keyboard sidebar badge pinned 1-9 modifier"
+  "21582ad28aa8276d": "jump hints shortcut keyboard sidebar badge pinned 1-9 modifier",
+  "2d6fe75bb175ff5d": [["path"], " is not an absolute path."],
+  "497dc08dbcca81c0": "The desktop app refused the link."
 }

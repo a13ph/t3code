@@ -16,6 +16,7 @@ import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextM
 import { readLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
 import { shouldOpenMarkdownFileLinkInEditor } from "../../markdown-links";
+import { chipOpenTargetLabel, type ChipOpenTarget } from "../../openInApps";
 import type { markdownFileCopyPaths } from "../../markdownFileHostPath";
 import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
@@ -53,6 +54,16 @@ interface MarkdownFileLinkProps {
   onReveal?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
   revealLabel?: string | undefined;
   onDownload?: (() => void) | undefined;
+  /** "Open in <app>" context-menu targets (Neovim, Obsidian, VSCodium). */
+  openTargets?: ReadonlyArray<ChipOpenTarget> | undefined;
+  onOpenTarget?:
+    | ((
+        target: ChipOpenTarget,
+        filePath: string,
+        targetPath: string,
+        line: number | undefined,
+      ) => void)
+    | undefined;
 }
 
 const MARKDOWN_FILE_LINK_CLASS_NAME = "chat-markdown-file-link";
@@ -78,6 +89,8 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   onReveal,
   revealLabel,
   onDownload,
+  openTargets,
+  onOpenTarget,
   resolveCopyPaths,
   resolveDragPath,
 }: MarkdownFileLinkProps) {
@@ -262,6 +275,12 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         [
           ...(onOpenMedia ? ([{ id: "preview-media", label: gt`Preview media` }] as const) : []),
           ...(onOpen ? ([{ id: "open", label: openInEditorMenuLabel }] as const) : []),
+          ...(onOpenTarget
+            ? (openTargets ?? []).map((target) => ({
+                id: `open-target:${target}` as const,
+                label: gt`Open in ${{ editor: chipOpenTargetLabel(target) }}`,
+              }))
+            : []),
           ...(onOpenInBrowser
             ? ([{ id: "open-in-browser", label: gt`Open in integrated browser` }] as const)
             : []),
@@ -283,6 +302,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       }
       if (clicked === "open") {
         handleOpenInEditor();
+        return;
+      }
+      if (clicked?.startsWith("open-target:")) {
+        const target = openTargets?.find((candidate) => clicked === `open-target:${candidate}`);
+        if (target !== undefined) onOpenTarget?.(target, iconPath, targetPath, line);
         return;
       }
       if (clicked === "open-in-browser") {
@@ -451,7 +475,9 @@ function areMarkdownFileLinkPropsEqual(
     previous.resolveCopyPaths === next.resolveCopyPaths &&
     previous.resolveDragPath === next.resolveDragPath &&
     previous.revealLabel === next.revealLabel &&
-    previous.onDownload === next.onDownload
+    previous.onDownload === next.onDownload &&
+    previous.openTargets === next.openTargets &&
+    previous.onOpenTarget === next.onOpenTarget
   );
 }
 
