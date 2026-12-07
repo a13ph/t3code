@@ -239,7 +239,7 @@ import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalW
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
-import { linkBacklinks, resolveLink } from "./linkResolver/LinkResolver.ts";
+import { linkBacklinks, linkThreadContext, resolveLink } from "./linkResolver/LinkResolver.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
@@ -3423,6 +3423,8 @@ export const layerWsRpc = (
           Effect.promise(() => resolveLink(config.linkResolvers, input)),
         [WS_METHODS.linksBacklinks]: (input) =>
           Effect.promise(() => linkBacklinks(config.linkResolvers, input)),
+        [WS_METHODS.linksThread]: (input) =>
+          Effect.promise(() => linkThreadContext(config.linkResolvers, input)),
         [WS_METHODS.filesystemBrowse]: (input) =>
           workspaceEntries.browse(input).pipe(
             Effect.mapError(

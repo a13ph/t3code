@@ -1,16 +1,19 @@
 // @effect-diagnostics nodeBuiltinImport:off -- runs real resolver programs as child processes.
 import * as NodeChildProcess from "node:child_process";
 
-import type { LinkResolveResult } from "@t3tools/contracts";
+import type { LinkResolveResult, LinkThreadResult } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
   asciiJson,
   LINK_RESOLVER_UNAVAILABLE,
+  linkBacklinks,
   LinkResolverProcess,
   linkResolverEnv,
   linkResolverFor,
+  linkThreadContext,
   normalizeResolvedLink,
+  normalizeThreadContext,
   resolveLink,
   startLinkResolvers,
 } from "./LinkResolver.ts";
@@ -34,6 +37,21 @@ if (mode === "grandchild") {
 }
 const rl = require("node:readline").createInterface({ input: process.stdin });
 const mark = String.fromCodePoint(0x25e7);
+const note = (name, extra) => Object.assign({ path: "/n/" + name + ".md", label: name }, extra);
+// A thread's note, its tooltip the line asked, and a chain with entries to drop and past the caps.
+const threadContext = (id, raw) => {
+  const next = [
+    { label: "no path" },
+    "x",
+    note("c0", { thread: "thread-c0", environment: "env-b" }),
+    note("c1", { thread: "", environment: "env-b" }),
+    note("c2", { thread: "t".repeat(600) }),
+    note("c3", { thread: "thread:c3:x", environment: 7 }),
+  ];
+  for (let n = 4; n < 30; n += 1) next.push(note("c" + n, { thread: "thread-c" + n }));
+  const prev = [{ label: "no path" }, note("p", { thread: "thread-p", environment: 7 }), note("p2")];
+  return Object.assign(note("note", { label: "note:" + id, mark: "o", tone: "muted", tooltip: raw }), { prev, next });
+};
 let seen = 0;
 let hung = false;
 rl.on("line", (raw) => {
@@ -41,6 +59,10 @@ rl.on("line", (raw) => {
   const { id, from, kind, scheme } = JSON.parse(raw);
   const reply = (link) => out({ id, link });
   if (id === "busy") return out({ id, kind, unavailable: true });
+  // A program on an older protocol answers a thread line as a plain lookup.
+  if (kind === "thread" && id === "thread-old") return reply(null);
+  if (kind === "thread" && id === "thread-none") return out({ id, kind, link: null });
+  if (kind === "thread") return out({ id, kind, scheme, link: threadContext(id, raw) });
   // A program on the first protocol answers a backlinks line as a plain lookup.
   if (kind === "backlinks" && id === "old") return reply(null);
   if (kind === "backlinks" && id === "slow") {
@@ -139,6 +161,16 @@ function makeResolver({ modes = [], now, ...options }: MakeOptions = {}) {
 /** The label of an answer, or the answer itself when it is null or unavailable. */
 function labelOf(answer: LinkResolveResult) {
   return answer !== null && "label" in answer ? answer.label : answer;
+}
+
+/** A thread context answer, or null when the answer is none or unavailable. */
+function contextOf(answer: LinkThreadResult) {
+  return answer !== null && "prev" in answer ? answer : null;
+}
+
+/** A chain entry as normalized, with no thread. */
+function plainEntry(name: string) {
+  return { path: `/n/${name}.md`, label: name, mark: "", tone: "normal", tooltip: "" };
 }
 
 /** Asks for `id`, and once more after the program's ready line if it was not ready yet. */
@@ -545,6 +577,68 @@ describe("LinkResolverProcess", () => {
       resolver.close();
     }
   });
+
+  it("sends a thread line and keeps what a thread context may hold", async () => {
+    const { resolver } = await readyResolver();
+    try {
+      const context = contextOf(await resolver.threadContext("thread-a"));
+      expect(context).toMatchObject({
+        path: "/n/note.md",
+        label: "note:thread-a",
+        mark: "o",
+        tone: "muted",
+      });
+      expect(JSON.parse(context?.tooltip ?? "null")).toEqual({
+        id: "thread-a",
+        scheme: "thread",
+        kind: "thread",
+      });
+      // Entries without a path are dropped, and only the first left is kept.
+      expect(context?.prev).toEqual([{ ...plainEntry("p"), thread: "thread-p" }]);
+      expect(context?.next).toHaveLength(20);
+      expect(context?.next.slice(0, 4)).toEqual([
+        { ...plainEntry("c0"), thread: "thread-c0", environment: "env-b" },
+        // A blank thread is none, and an environment without a thread names nothing to open.
+        plainEntry("c1"),
+        // A thread id past the length cap is not one.
+        plainEntry("c2"),
+        // Thread ids may hold colons; an environment that is not a string is dropped.
+        { ...plainEntry("c3"), thread: "thread:c3:x" },
+      ]);
+      expect(context?.next.at(-1)?.label).toBe("c19");
+    } finally {
+      resolver.close();
+    }
+  });
+
+  it("answers null for a thread the program knows no note for, unavailable when it is busy", async () => {
+    const { resolver } = await readyResolver();
+    try {
+      expect(await resolver.threadContext("thread-none")).toBeNull();
+      expect(await resolver.threadContext("busy")).toEqual(LINK_RESOLVER_UNAVAILABLE);
+    } finally {
+      resolver.close();
+    }
+  });
+
+  it("takes a plain answer to a thread line as no context, and stops asking", async () => {
+    const { resolver, logs } = await readyResolver();
+    try {
+      // The same id asked as a link first: the plain answers go to the lookup of their kind.
+      const [link, context] = await Promise.all([
+        resolver.resolve("thread-old"),
+        resolver.threadContext("thread-old"),
+      ]);
+      expect(labelOf(link)).toBe("thread-old");
+      expect(context).toBeNull();
+      expect(logs.some((line) => line.includes("answers no thread lines"))).toBe(true);
+      expect(await resolver.threadContext("thread-a")).toBeNull();
+      // warmup, the two above, then this one: the second thread line was never sent.
+      expect(labelOf(await resolver.resolve("count-after"))).toBe("4");
+    } finally {
+      resolver.close();
+    }
+  });
 });
 
 describe("linkResolverFor", () => {
@@ -553,6 +647,7 @@ describe("linkResolverFor", () => {
     const notes = linkResolverFor("notes", argv);
     try {
       expect(linkResolverFor("wikilink", argv)).toBe(notes);
+      expect(linkResolverFor("thread", argv)).toBe(notes);
       expect(linkResolverFor("notes", [...argv, "other"])).not.toBe(notes);
     } finally {
       notes.close();
@@ -629,6 +724,63 @@ describe("resolveLink", () => {
     expect(asked).toEqual([]);
     expect(await resolveLink(resolvers, { scheme: "notes", id: "a" }, resolverFor)).toBeNull();
     expect(asked).toEqual(["notes"]);
+  });
+
+  it("answers null for the thread key, which names no kind of link", async () => {
+    const asked: string[] = [];
+    const resolverFor = ((scheme: string) => {
+      asked.push(scheme);
+      return { resolve: async () => null, backlinks: async () => null };
+    }) as unknown as Parameters<typeof resolveLink>[2];
+    const resolvers = { thread: ["prog"] };
+    expect(await resolveLink(resolvers, { scheme: "thread", id: "a" }, resolverFor)).toBeNull();
+    expect(
+      await linkBacklinks(resolvers, { scheme: "thread", path: "/n/a.md" }, resolverFor),
+    ).toBeNull();
+    expect(asked).toEqual([]);
+  });
+});
+
+describe("linkThreadContext", () => {
+  it("asks the program set for thread, and answers null without one", async () => {
+    const asked: string[] = [];
+    const resolverFor = ((scheme: string, argv: ReadonlyArray<string>) => {
+      asked.push(`${scheme}:${argv.join(" ")}`);
+      return {
+        threadContext: async (threadId: string) => ({
+          ...plainEntry("note"),
+          label: threadId,
+          prev: [],
+          next: [],
+        }),
+      };
+    }) as unknown as Parameters<typeof linkThreadContext>[2];
+    const input = { threadId: "thread:a" };
+    expect(await linkThreadContext(undefined, input, resolverFor)).toBeNull();
+    expect(
+      await linkThreadContext({ notes: ["prog"], wikilink: ["prog"] }, input, resolverFor),
+    ).toBeNull();
+    expect(asked).toEqual([]);
+    const answer = await linkThreadContext(
+      { notes: ["prog"], thread: ["threads", "--chain"] },
+      input,
+      resolverFor,
+    );
+    expect(contextOf(answer)?.label).toBe("thread:a");
+    expect(asked).toEqual(["thread:threads --chain"]);
+  });
+});
+
+describe("normalizeThreadContext", () => {
+  it("refuses what is not a note, and reads a missing chain as empty", () => {
+    expect(normalizeThreadContext(null)).toBeNull();
+    expect(normalizeThreadContext({ label: "no path", prev: [], next: [] })).toBeNull();
+    expect(normalizeThreadContext({ path: "/n/a.md", prev: "x" })).toEqual({
+      ...plainEntry("a"),
+      label: "",
+      prev: [],
+      next: [],
+    });
   });
 });
 

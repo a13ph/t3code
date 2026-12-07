@@ -68,6 +68,8 @@ import {
   LinkBacklinksResult,
   LinkResolveInput,
   LinkResolveResult,
+  LinkThreadInput,
+  LinkThreadResult,
 } from "./linkResolver.ts";
 import {
   ProviderAuthCancelInput,
@@ -544,6 +546,7 @@ export const WS_METHODS = {
   filesystemGetMetadata: "filesystem.getMetadata",
   linksResolve: "links.resolve",
   linksBacklinks: "links.backlinks",
+  linksThread: "links.thread",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
   assetsCreateUrl: "assets.createUrl",
@@ -1855,6 +1858,12 @@ const WsLinksBacklinksRpc = Rpc.make(WS_METHODS.linksBacklinks, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsLinksThreadRpc = Rpc.make(WS_METHODS.linksThread, {
+  payload: LinkThreadInput,
+  success: LinkThreadResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
   payload: FilesystemBrowseInput,
   success: FilesystemBrowseResult,
@@ -2867,6 +2876,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsFilesystemGetMetadataRpc,
   WsLinksResolveRpc,
   WsLinksBacklinksRpc,
+  WsLinksThreadRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
   WsAssetsCreateUrlRpc,
