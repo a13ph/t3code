@@ -1751,9 +1751,9 @@ function ReplacedReplyHeader(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt("Replaced reply: {summary}", { summary })}
+      accessibilityLabel={gt`Replaced reply: ${{ summary }}`}
       accessibilityHint={
-        props.expanded ? gt("Double tap to hide the reply.") : gt("Double tap to show the reply.")
+        props.expanded ? gt`Double tap to hide the reply.` : gt`Double tap to show the reply.`
       }
       accessibilityState={{ expanded: props.expanded }}
       hitSlop={4}
@@ -1771,7 +1771,7 @@ function ReplacedReplyHeader(props: {
         type="monochrome"
       />
       <Text numberOfLines={1} className="shrink-0 font-t3-medium text-sm text-foreground-muted">
-        {gt("Replaced reply")}
+        {gt`Replaced reply`}
       </Text>
       <Text numberOfLines={1} className="min-w-0 shrink text-sm text-foreground-muted">
         {summary}
