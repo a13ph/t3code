@@ -15,7 +15,7 @@ import type { NoteLinks } from "./noteLinks";
  * What the note's server says a link names, kept while the server answers unavailable, and
  * refreshed on the shared live-refresh tick. Null until it names something.
  */
-function useKeptAnswer<A>(
+export function useKeptAnswer<A>(
   answer: A | { readonly unavailable: true } | null | undefined,
   liveKey: string | null,
   refresh: () => void,
