@@ -1,19 +1,13 @@
 // @effect-diagnostics globalConsole:off - The SDK calls the spawner outside the Effect runtime.
 /**
- * Spawns the Claude CLI through t3-keeper (`../../t3Keeper/`) when
- * `T3_KEEPER_SOCKET` names its socket. A relative path is taken under
- * `$XDG_RUNTIME_DIR`.
- *
- * The CLI and every command it starts are children of the keeper, not of the
- * server. The CLI leads its own process group there, and what it leaves in
- * the group is killed when it exits, as with `spawnClaudeProcessGroup`.
- *
- * When the keeper cannot be reached for 10 s, the shim spawns the CLI
- * itself, as the SDK would have.
+ * Spawns the Claude CLI through t3-keeper (`../../t3Keeper/`) when `T3_KEEPER_SOCKET` names its
+ * socket (a relative path is taken under `$XDG_RUNTIME_DIR`). The CLI and its commands are the
+ * keeper's children; the CLI leads its own process group there, killed when it exits, as with
+ * `spawnClaudeProcessGroup`. A keeper unreachable for 10 s leaves the spawn to the shim itself.
  */
 import type { SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 // @effect-diagnostics nodeBuiltinImport:off -- the socket path is a host path.
-import { isAbsolute, join } from "node:path";
+import * as NodePath from "node:path";
 
 // @ts-ignore - plain ESM without types
 import { spawnNew } from "../../t3Keeper/shim.mjs";
@@ -21,7 +15,7 @@ import { spawnNew } from "../../t3Keeper/shim.mjs";
 function keeperSocketPath(env: NodeJS.ProcessEnv): string | undefined {
   const raw = env.T3_KEEPER_SOCKET;
   if (!raw) return undefined;
-  if (isAbsolute(raw)) return raw;
+  if (NodePath.isAbsolute(raw)) return raw;
   const runtimeDir = env.XDG_RUNTIME_DIR;
   if (!runtimeDir) {
     console.warn(
@@ -29,7 +23,7 @@ function keeperSocketPath(env: NodeJS.ProcessEnv): string | undefined {
     );
     return undefined;
   }
-  return join(runtimeDir, raw);
+  return NodePath.join(runtimeDir, raw);
 }
 
 /** The SDK's `spawnClaudeCodeProcess` for one thread, or undefined without a keeper socket. */
