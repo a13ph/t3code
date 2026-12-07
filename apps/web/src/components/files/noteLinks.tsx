@@ -98,7 +98,6 @@ export function ResolvedTargetChip(props: {
           : { text: target.mark, label: target.tone, className: TONE_CLASS_NAMES[target.tone] }
       }
       labelClassName={target.tone === "muted" ? "text-muted-foreground" : undefined}
-      hrefIsInternal
     />
   );
 }
