@@ -62,6 +62,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { renderAssistantCitationsAsText } from "@t3tools/shared/assistantCitations";
 import { toolActivityFaviconUrl } from "@t3tools/shared/favicon";
 import { useMarkdownCodeHighlight } from "./markdownCodeHighlightState";
 import { highlightCommand, type HighlightedLines, withTokenStarts } from "../../lib/highlights";
@@ -1490,6 +1491,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                       line
                     ) /* oxlint-enable react/no-array-index-key */,
                 )
+            ) : shownItem.type === "system_notice" ? (
+              props.renderReasoning(renderAssistantCitationsAsText(shownItem.message))
             ) : fullDetail ? (
               <Text selectable className="font-mono text-2xs leading-normal text-foreground-muted">
                 {isJsonToolText(fullDetail) ? (
