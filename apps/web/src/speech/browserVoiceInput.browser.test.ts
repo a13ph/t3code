@@ -1,5 +1,8 @@
 import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
-import { VoiceInputController } from "@t3tools/client-runtime/voice-input";
+import {
+  VoiceInputController,
+  type VoiceInputControllerDependencies,
+} from "@t3tools/client-runtime/voice-input";
 import {
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   EnvironmentId,
@@ -104,6 +107,161 @@ const status = {
   benchmarkTier: "cpu",
 } satisfies EnvironmentSpeechStatus;
 
+type Platform = ReturnType<typeof createBrowserVoiceInputPlatform>;
+
+function control(platform: Platform) {
+  const commitDraft = vi.fn<VoiceInputControllerDependencies["commitDraft"]>();
+  const controller = new VoiceInputController({
+    recorder: platform.recorder,
+    getTranscriber: () => platform.transcriber,
+    requestPermission: async () => ({ granted: true, canAskAgain: true }),
+    configureRecording: async () => {},
+    releaseRecording: async () => platform.cancelRecording(),
+    deleteRecording: platform.deleteRecording,
+    readDraft: () => ({
+      ownerKey: "draft",
+      text: "",
+      selection: { start: 0, end: 0 },
+    }),
+    commitDraft,
+    onStateChange() {},
+  });
+  return { controller, commitDraft, [Symbol.dispose]: () => controller.dispose() };
+}
+
+/** Answers the environment's requests; `transcribe` sees each uploaded recording. */
+function environment(input: {
+  status?: () => Response | Promise<Response>;
+  transcribe: (pcm: number[]) => Response;
+}) {
+  const fetch = globalThis.fetch;
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    const request = new Request(url, init);
+    if (request.url.endsWith("/api/voice/status")) return input.status?.() ?? Response.json(status);
+    if (request.url.includes("/api/auth/websocket-ticket/"))
+      return Response.json({ ticket: "stream-ticket", expiresAt: "2030-01-01T00:00:00.000Z" });
+    if (request.url.endsWith("/api/voice/transcribe")) {
+      const { pcm } = decodeSpeechPcmRequest(new Uint8Array(await request.arrayBuffer()));
+      return input.transcribe([...new Float32Array(pcm.slice().buffer)]);
+    }
+    return fetch(url, init);
+  });
+}
+
+const createPlatform = (
+  overrides: Partial<Parameters<typeof createBrowserVoiceInputPlatform>[0]> = {},
+) =>
+  createBrowserVoiceInputPlatform({
+    getPrepared: () => prepared,
+    hasAudioConsent: () => true,
+    getStreamingEnabled: () => true,
+    getTranscriptionOptions: () => DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+    getMicrophoneId: () => "",
+    onLevel() {},
+    onText() {},
+    onError() {},
+    ...overrides,
+  });
+
+it("uploads the whole take after its live connection closes mid-recording", async () => {
+  using microphone = capture();
+  const sockets: EventTarget[] = [];
+  using _socket = stubGlobal(
+    "WebSocket",
+    class extends EventTarget {
+      constructor() {
+        super();
+        sockets.push(this);
+      }
+      send() {}
+      close() {}
+    },
+  );
+  const uploads: number[][] = [];
+  using _network = environment({
+    transcribe: (pcm) => {
+      uploads.push(pcm);
+      return Response.json({ text: "every word" });
+    },
+  });
+  using take = control(createPlatform());
+  await take.controller.start();
+  microphone.feed(new Float32Array([0.25]));
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  microphone.feed(new Float32Array([0.5]));
+  sockets[0]!.dispatchEvent(new Event("close"));
+  expect(take.controller.currentState.phase).toBe("recording");
+  microphone.feed(new Float32Array([0.75]));
+  await take.controller.stop();
+  expect(uploads).toEqual([[0.25, 0.5, 0.75]]);
+  expect(take.commitDraft.mock.calls[0]?.[0]).toBe("every word");
+  expect(take.controller.currentState.phase).toBe("idle");
+});
+
+it("records through a destination that is offline and sends the take over its new connection", async () => {
+  using microphone = capture();
+  let connection = prepared;
+  const uploads: number[][] = [];
+  using _network = environment({
+    status: () =>
+      connection === prepared
+        ? Promise.reject(new TypeError("Failed to fetch"))
+        : Response.json(status),
+    transcribe: (pcm) => {
+      uploads.push(pcm);
+      return Response.json({ text: "every word" });
+    },
+  });
+  const onError = vi.fn();
+  using take = control(createPlatform({ getPrepared: () => connection, onError }));
+  await take.controller.start();
+  microphone.feed(new Float32Array([0.25]));
+  const stopped = take.controller.stop();
+  await vi.waitFor(() => expect(take.controller.currentState.retrying).toBeDefined());
+  connection = { ...prepared, httpBaseUrl: "https://moved.example.test" };
+  await stopped;
+  expect(uploads).toEqual([[0.25]]);
+  expect(take.commitDraft.mock.calls[0]?.[0]).toBe("every word");
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["the destination refuses the recording", "refused"],
+  ["consent is withdrawn", "revoked"],
+])("stops sending a take once %s, and keeps its audio", async (_, reason) => {
+  using microphone = capture();
+  let consent = true;
+  let uploads = 0;
+  using _network = environment({
+    transcribe: () => {
+      uploads += 1;
+      if (reason === "revoked") consent = false;
+      return reason === "revoked"
+        ? new Response(null, { status: 503 })
+        : Response.json(
+            {
+              _tag: "EnvironmentRequestInvalidError",
+              code: "invalid_request",
+              reason: "invalid_audio",
+              traceId: "trace",
+            },
+            { status: 400 },
+          );
+    },
+  });
+  const platform = createPlatform({
+    hasAudioConsent: () => consent,
+    getStreamingEnabled: () => false,
+  });
+  using take = control(platform);
+  await take.controller.start();
+  microphone.feed(new Float32Array([0.25]));
+  await take.controller.stop();
+  expect(take.controller.currentState).toMatchObject({ phase: "error", recordingKept: true });
+  expect(uploads).toBe(1);
+  expect(platform.recorder.uri).not.toBeNull();
+});
+
 it("retains all PCM until stop, retries batch audio, and captures preferences before status resolves", async () => {
   using microphone = capture();
   let streaming = false;
@@ -129,7 +287,7 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
   });
   const onError = vi.fn();
   const platform = createBrowserVoiceInputPlatform({
-    prepared,
+    getPrepared: () => prepared,
     hasAudioConsent: () => true,
     getStreamingEnabled: () => streaming,
     getTranscriptionOptions: () => options,
@@ -138,25 +296,8 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
     onText() {},
     onError,
   });
-  const commitDraft = vi.fn();
-  const controller = new VoiceInputController({
-    recorder: platform.recorder,
-    retryFailedRecording: true,
-    getTranscriber: () => platform.transcriber,
-    requestPermission: async () => ({ granted: true, canAskAgain: true }),
-    configureRecording: async () => {},
-    releaseRecording: async () => platform.cancelRecording(),
-    deleteRecording: platform.deleteRecording,
-    readDraft: () => ({
-      ownerKey: "draft",
-      text: "",
-      selection: { start: 0, end: 0 },
-      revision: 0,
-    }),
-    commitDraft,
-    onStateChange() {},
-  });
-  using _controller = { [Symbol.dispose]: () => controller.dispose() };
+  using take = control(platform);
+  const { controller, commitDraft } = take;
   const start = controller.start();
   await vi.waitFor(() => expect(_network).toHaveBeenCalled());
   streaming = true;
@@ -170,9 +311,6 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
   await vi.waitFor(() => expect(microphone.stopTrack).toHaveBeenCalledOnce());
   resolveStatus(Response.json(status));
   await stop;
-  expect(controller.currentState.phase).toBe("error");
-  expect(platform.recorder.uri).not.toBeNull();
-  await controller.start();
   expect(controller.currentState.phase).toBe("idle");
   expect(commitDraft).toHaveBeenCalledExactlyOnceWith(
     "bonjour",
@@ -235,7 +373,9 @@ it("streams the opening audio in order when the destination becomes ready during
   microphone.feed(continuing);
   await platform.recorder.stop();
   expect(feed.mock.calls).toEqual([[opening], [continuing]]);
-  expect(platform.recorder.uri).toBeNull();
+  // The recording is kept too, in case the stream never answers.
+  const kept = await fetch(platform.recorder.uri!).then((response) => response.arrayBuffer());
+  expect([...new Float32Array(kept)]).toEqual([...opening, ...continuing]);
   await expect(transcription.streaming?.finish({ signal: abort.signal })).resolves.toBe("hello");
 });
 
@@ -276,7 +416,7 @@ it.each([
     });
     const abort = new AbortController();
     const platform = createBrowserVoiceInputPlatform({
-      prepared,
+      getPrepared: () => prepared,
       hasAudioConsent: () => true,
       getStatusListener: () => onStatus,
       getStreamingEnabled: () => enabled,

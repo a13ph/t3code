@@ -34,7 +34,9 @@ export function resolveVoiceComposerPresentation(
       return {
         statusLabel: rawAudio
           ? resolve(msg("Saving…"))
-          : resolve(msg({ context: "voice input status" })`Transcribing`),
+          : state.retrying
+            ? resolve(msg("Retrying…"))
+            : resolve(msg({ context: "voice input status" })`Transcribing`),
       };
   }
 }

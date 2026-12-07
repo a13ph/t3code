@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useCallback, useEffect, useRef } from "react";
 import {
   voiceInputBlocksSubmission,
+  voiceInputHoldsMicrophone,
   type VoiceInputState,
 } from "@t3tools/client-runtime/voice-input";
 
@@ -129,7 +130,9 @@ export function useVoiceInputController(input: {
   const sendPending =
     global.pendingSendOwnerKey !== null && global.pendingSendOwnerKey === input.ownerKey;
   const isAvailable =
-    isBusy || ((global.isAvailable || !!input.recordingHandler) && !global.isBusy);
+    isBusy ||
+    ((global.isAvailable || !!input.recordingHandler) &&
+      (owns ? !global.isBusy : !voiceInputHoldsMicrophone(global.state)));
   const micVisible =
     isAvailable && !isBusy && input.ownerKey !== null && !input.hidden && !input.recordingHandler;
   const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);

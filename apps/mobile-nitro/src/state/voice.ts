@@ -206,8 +206,10 @@ export function runSpeech<A, E>(
   );
 }
 
+/** `getConnection` is read for every attempt, so a take outlives the connection it began on. */
 function makeEnvironmentTranscriber(
   prepared: PreparedConnection,
+  getConnection: () => PreparedConnection | null,
   canSend: () => boolean,
   cloud?: CloudVoiceDestination,
 ) {
@@ -215,14 +217,22 @@ function makeEnvironmentTranscriber(
   const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
   const mode = voiceM4aMode(prepared.descriptor?.capabilities);
   const useM4a = mode === "decode" || (mode === "passthrough" && provider !== undefined);
+  const connected = () => {
+    const connection = getConnection();
+    if (connection) return connection;
+    throw new VoiceTranscriptionError({
+      code: "transcription-failed",
+      ...translatableMessage(msg("Environment offline")),
+    });
+  };
   return createEnvironmentTranscriber({
     canSend,
     prepare: async (signal) => {
       if (provider) {
-        await runSpeech(requireCloudSpeechKey(prepared, provider), signal, canSend);
+        await runSpeech(requireCloudSpeechKey(connected(), provider), signal, canSend);
         return "auto";
       }
-      const status = await runSpeech(getEnvironmentSpeechStatus(prepared), signal, canSend);
+      const status = await runSpeech(getEnvironmentSpeechStatus(connected()), signal, canSend);
       if (!status.supported) {
         throw new VoiceTranscriptionError({ code: "unavailable", message: status.reason });
       }
@@ -255,7 +265,7 @@ function makeEnvironmentTranscriber(
         await runSpeech(
           provider
             ? transcribeCloudPcm(
-                prepared,
+                connected(),
                 provider,
                 pcm,
                 DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
@@ -263,7 +273,7 @@ function makeEnvironmentTranscriber(
                 model,
               )
             : transcribeEnvironmentPcm(
-                prepared,
+                connected(),
                 pcm,
                 DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
                 canSend,
@@ -290,7 +300,8 @@ export const voiceRouteAtom = Atom.make((get) => {
       connection &&
       makeEnvironmentTranscriber(
         connection,
-        () => registry.get(voiceGrantAtom) === grant && registry.get(connectionAtom) === connection,
+        () => registry.get(connectionAtom),
+        () => registry.get(voiceGrantAtom) === grant,
         cloud,
       ),
   };

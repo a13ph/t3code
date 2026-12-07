@@ -5,6 +5,8 @@ import {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
   voiceInputBlocksSubmission,
+  voiceInputHoldsMicrophone,
+  voiceRetryReleasesSend,
   type PreparedVoiceTranscription,
   type VoiceDraftSnapshot,
   type VoiceRecordingHandler,
@@ -25,7 +27,12 @@ import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { onFirstThreadRowsLoaded } from "../../platform/startupTrace.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { dictationEnabledAtom, getNativeVoice, voiceRouteAtom } from "../../state/voice.ts";
+import {
+  dictationEnabledAtom,
+  getNativeVoice,
+  voiceGrantAtom,
+  voiceRouteAtom,
+} from "../../state/voice.ts";
 import {
   type MicrophoneEntry,
   microphoneOrder,
@@ -94,7 +101,9 @@ const appleTranscriber: VoiceTranscriber = {
     }
     // The model downloads while recording; transcription waits for it.
     let locale = "auto";
-    const model = prepareAppleLocale(signal).then((supported) => (locale = supported));
+    const prepareModel = (signal: AbortSignal) =>
+      prepareAppleLocale(signal).then((supported) => (locale = supported));
+    let model = prepareModel(signal);
     void model.catch(() => {});
     return {
       get locale() {
@@ -105,7 +114,12 @@ const appleTranscriber: VoiceTranscriber = {
         return null;
       },
       transcribe: async (path, { signal: transcribeSignal }) => {
-        const resolved = await model;
+        // A failed download is tried again by each attempt.
+        const resolved = await model.catch(() => {
+          throwIfVoiceTranscriptionAborted(transcribeSignal);
+          model = prepareModel(transcribeSignal);
+          return model;
+        });
         try {
           const text = await voice.transcribeWithAppleSpeech(path, resolved);
           throwIfVoiceTranscriptionAborted(transcribeSignal);
@@ -180,6 +194,7 @@ class GlobalVoiceSession {
   private meteringTimer: ReturnType<typeof setInterval> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubscribeRoute: (() => void) | null = null;
+  private unsubscribeGrant: (() => void) | null = null;
   private unsubscribeRawAudio: (() => void) | null = null;
   private unsubscribeDictation: (() => void) | null = null;
   private unsubscribeAppState: (() => void) | null = null;
@@ -218,7 +233,10 @@ class GlobalVoiceSession {
     const rawAudio = target.recordingHandler !== null;
     if (!canStartVoice(rawAudio)) return Promise.resolve();
     const controller = this.ensureController();
-    if (voiceInputBlocksSubmission(controller.currentState)) return Promise.resolve();
+    const { currentState } = controller;
+    if (voiceInputBlocksSubmission(currentState)) return Promise.resolve();
+    if (voiceInputHoldsMicrophone(currentState) && this.target?.ownerKey !== target.ownerKey)
+      return Promise.resolve();
     this.target = target;
     this.setPendingSend(null);
     this.publish({ ...this.snapshot, rawAudio });
@@ -281,8 +299,12 @@ class GlobalVoiceSession {
 
   private ensureController(): VoiceInputController {
     if (this.controller !== null) return this.controller;
-    this.unsubscribeRoute = appAtomRegistry.subscribe(voiceRouteAtom, () => {
+    // A reconnect changes the route, never the destination the person chose for this take.
+    this.unsubscribeGrant = appAtomRegistry.subscribe(voiceGrantAtom, () => {
       if (!this.snapshot.rawAudio) this.controller?.cancel();
+    });
+    this.unsubscribeRoute = appAtomRegistry.subscribe(voiceRouteAtom, (route) => {
+      if (route?.transcriber) this.controller?.connectionChanged();
     });
     this.unsubscribeRawAudio = appAtomRegistry.subscribe(rawAudioEnabledAtom, (enabled) => {
       const { rawAudio, state } = this.snapshot;
@@ -362,7 +384,8 @@ class GlobalVoiceSession {
     }
     const pendingSend =
       this.snapshot.pendingSend !== null &&
-      resolvePendingVoiceSend(state.phase, this.snapshot.pendingSend.committed) === "clear"
+      (voiceRetryReleasesSend(state) ||
+        resolvePendingVoiceSend(state.phase, this.snapshot.pendingSend.committed) === "clear")
         ? null
         : this.snapshot.pendingSend;
     this.publish({
@@ -437,6 +460,8 @@ class GlobalVoiceSession {
     this.silenceTimer = null;
     this.unsubscribeRoute?.();
     this.unsubscribeRoute = null;
+    this.unsubscribeGrant?.();
+    this.unsubscribeGrant = null;
     this.unsubscribeRawAudio?.();
     this.unsubscribeRawAudio = null;
     this.unsubscribeDictation?.();

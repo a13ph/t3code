@@ -4,6 +4,7 @@ import { page } from "vite-plus/test/browser";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
 import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
@@ -15,7 +16,7 @@ import {
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 
-import { act, render, stubGlobal } from "../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
 import type { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
@@ -200,16 +201,18 @@ vi.mock("./appleSpeech", () => ({
 }));
 vi.mock("./browserVoiceInput", () => ({
   createAppleSpeechVoiceInputPlatform: (
-    input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
-  ) => mockPlatform("apple-speech", input),
+    input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "getPrepared">,
+  ) => mockPlatform(() => "apple-speech", input),
   createBrowserVoiceInputPlatform: (input: Parameters<typeof createBrowserVoiceInputPlatform>[0]) =>
-    mockPlatform(input.prepared.environmentId, input),
+    mockPlatform(() => input.getPrepared().label, input),
 }));
 
+/** `connection` names the connection in use when it is read, which a reconnect replaces. */
 function mockPlatform(
-  environmentId: string,
-  input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
+  connection: () => string,
+  input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "getPrepared">,
 ) {
+  const environmentId = connection();
   mocks.platforms.push(environmentId);
   mocks.onLevel = input.onLevel;
   return {
@@ -229,8 +232,8 @@ function mockPlatform(
           transcribe: async () => {
             mocks.transcribeCalls.push(
               input.cloudProvider
-                ? `${[input.cloudProvider, (input as { cloudModel?: string }).cloudModel].filter(Boolean).join(":")} via ${environmentId}`
-                : environmentId,
+                ? `${[input.cloudProvider, (input as { cloudModel?: string }).cloudModel].filter(Boolean).join(":")} via ${connection()}`
+                : connection(),
             );
             const next = mocks.transcripts.shift() ?? "dictated";
             if (next instanceof Error) throw next;
@@ -296,6 +299,8 @@ function Probe(props: {
   readonly ownerKey?: string;
   readonly persistent?: boolean;
   readonly acceptsAudio?: boolean;
+  readonly disabled?: boolean;
+  readonly allowDraftEdits?: boolean;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -303,6 +308,8 @@ function Probe(props: {
     projectName: props.projectName,
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
+    disabled: props.disabled,
+    allowDraftEdits: props.allowDraftEdits === true,
     acceptsAudio: props.acceptsAudio === true,
     attachAudio: mocks.committed,
     persistentDraft: props.persistent
@@ -734,6 +741,107 @@ it("keeps a raw recording when the transcription connection changes", async () =
   }
 });
 
+it("keeps a dictation through a reconnect and sends it over the new connection", async () => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  mocks.connected.delete("env-a");
+  await screen.rerender(<Probe />);
+  expect(mocks.voice.state.phase).toBe("recording");
+  // The mic stays, so the recording can still be stopped.
+  expect(mocks.voice.available).toBe(true);
+  mocks.connected.add("env-a");
+  mocks.prepared.set("env-a", { environmentId: "env-a", label: "env-a again" });
+  await screen.rerender(<Probe />);
+  expect(mocks.voice.state.phase).toBe("recording");
+  await act(() => mocks.voice.stop());
+  expect(mocks.transcribeCalls).toEqual(["env-a again"]);
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+  expect(mocks.voice.state.phase).toBe("idle");
+});
+
+it("retries a dictation by itself while its destination is offline", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [new Error("Offline"), "recovered"];
+  await using screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  mocks.connected.delete("env-a");
+  await screen.rerender(<Probe />);
+  await act(async () => void mocks.voice.stop());
+  await vi.waitFor(() => expect(mocks.voice.state.retrying).toBeDefined());
+  await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce(), 5_000);
+  expect(mocks.committed).toHaveBeenCalledWith("recovered", expect.anything());
+  expect(mocks.microphoneRequests).toHaveLength(1);
+});
+
+it("keeps a failed take when another draft asks for the microphone", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [
+    new VoiceTranscriptionError({
+      code: "transcription-failed",
+      message: "No model",
+      retryable: false,
+    }),
+    "recovered",
+  ];
+  await using screen = await render(<Probe ownerKey="thread-a" persistent />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.voice.state.recordingKept).toBe(true);
+  await screen.rerender(<Probe ownerKey="thread-b" persistent />);
+  expect(mocks.voice.busyElsewhere).toBe(true);
+  await act(() => mocks.voice.start());
+  expect(mocks.microphoneRequests).toHaveLength(1);
+  await screen.rerender(<Probe ownerKey="thread-a" persistent />);
+  await act(() => mocks.voice.start());
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("recovered", expect.anything());
+});
+
+it("gives a queued send back when retries go on, so the draft can be edited", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = Array.from({ length: 9 }, () => new Error("Offline"));
+  const submit = vi.fn();
+  await using _screen = await render(<Probe allowDraftEdits />);
+  await act(() => mocks.voice.start());
+  using _timers = fakeTimers();
+  await act(async () => {
+    mocks.voice.submitAfterDictation(submit);
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  expect(mocks.voice.freezesEditor).toBe(true);
+  await act(() => vi.advanceTimersByTimeAsync(20_000));
+  expect(mocks.voice.state.retrying).toBeDefined();
+  expect(mocks.voice.freezesEditor).toBe(false);
+  await act(() => mocks.voice.cancel());
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("records again after its only editor was replaced mid-recording", async () => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe key="before" />);
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+  await screen.rerender(<Probe key="after" />);
+  expect(mocks.voice.state.phase).toBe("idle");
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+});
+
+it.each([true, false])(
+  "when the editor is disabled mid-recording, a stored draft (%s) still takes the text",
+  async (persistent) => {
+    setup({ destination: "env-a" });
+    mocks.storedDraft = "Earlier text";
+    await using screen = await render(<Probe persistent={persistent} />);
+    await act(() => mocks.voice.start());
+    await screen.rerender(<Probe persistent={persistent} disabled />);
+    expect(mocks.voice.state.phase).toBe(persistent ? "recording" : "idle");
+    await act(() => mocks.voice.stop());
+    expect(mocks.committed).not.toHaveBeenCalled();
+    expect(mocks.storedDraft).toBe(persistent ? "Earlier text dictated" : "Earlier text");
+  },
+);
+
 it("does not re-render the recording editor for microphone levels", async () => {
   setup({ destination: THREAD_ENV });
   await using _screen = await render(<Probe />);
@@ -749,7 +857,14 @@ it("does not re-render the recording editor for microphone levels", async () => 
 
 it("retries the saved dictation after switching to an audio model", async () => {
   setup({ destination: "env-a" });
-  mocks.transcripts = [new Error("Offline"), "recovered"];
+  mocks.transcripts = [
+    new VoiceTranscriptionError({
+      code: "transcription-failed",
+      message: "No model",
+      retryable: false,
+    }),
+    "recovered",
+  ];
   const key = "t3code:voice-raw-audio:v1";
   localStorage.setItem(key, "true");
   try {

@@ -869,7 +869,9 @@ export const layer = Layer.effect(
                   ? "rejected-key"
                   : response.status === 404 && provider === "openrouter"
                     ? "model-unavailable"
-                    : "unavailable",
+                    : [400, 413, 415, 422].includes(response.status)
+                      ? "rejected-audio"
+                      : "unavailable",
           } as const;
         const { text } = yield* HttpClientResponse.schemaBodyJson(
           EnvironmentSpeechTranscriptionResult,

@@ -1,4 +1,5 @@
 import {
+  isRetryableTranscriptionError,
   VoiceTranscriptionError,
   type PreparedVoiceTranscription,
   type VoiceRecorder,
@@ -150,8 +151,9 @@ export function createBrowserPcmCapture(
             input.onLevel(data);
             return;
           }
-          if (feed) feed(data);
-          else chunks.push(data);
+          // Kept beside the stream, so the take outlives the connection it streams over.
+          chunks.push(data);
+          feed?.(data);
         };
         node.onprocessorerror = () => {
           const error = translatableError(msg("Microphone processing failed."));
@@ -199,12 +201,12 @@ export function createBrowserPcmCapture(
       worklet.port.postMessage("stop");
       try {
         await pending;
-        if (!feed && chunks.length) {
+      } finally {
+        clearTimeout(timeout);
+        if (chunks.length && !signal?.aborted) {
           const blob = new Blob(chunks, { type: "application/octet-stream" });
           recordingUri = URL.createObjectURL(blob);
         }
-      } finally {
-        clearTimeout(timeout);
         cleanupCapture();
       }
     },
@@ -238,7 +240,6 @@ export function createBrowserPcmCapture(
               streaming = prepared.streaming;
               feed = prepared.streaming.feed;
               for (const chunk of chunks) feed(chunk);
-              chunks = [];
             }
             return prepared;
           })
@@ -250,7 +251,9 @@ export function createBrowserPcmCapture(
                 : translatableMessage(msg("Could not prepare voice transcription."))),
               cause,
             });
-            if (canStream()) input.onError(messageFromError(error));
+            // Audio that already flows is kept, and `transcribe` prepares again.
+            if (canStream() && recordingStarted && !isRetryableTranscriptionError(cause))
+              input.onError(messageFromError(error));
             throw error;
           });
         void pending.catch(() => {});
@@ -262,7 +265,10 @@ export function createBrowserPcmCapture(
             return streaming;
           },
           async transcribe(uri, transcriptionOptions) {
-            const prepared = await pending;
+            const prepared =
+              (await pending.catch(() => destination)) ??
+              (await prepare(transcriptionOptions, () => false, Promise.resolve()));
+            destination = prepared;
             return prepared.transcribe(uri, transcriptionOptions);
           },
         };

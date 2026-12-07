@@ -1,5 +1,6 @@
 import {
   voiceInputBlocksSubmission,
+  voiceInputHoldsMicrophone,
   type VoiceInputState,
 } from "@t3tools/client-runtime/voice-input";
 import { useAtomValue } from "@effect/atom-react";
@@ -55,7 +56,10 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
 
   const isOwner = global.ownerKey === draft.ownerKey;
   const state = isOwner ? global.state : IDLE_STATE;
-  const isAvailable = global.isBusy ? isOwner : global.isAvailable || !!draft.recordingHandler;
+  // One microphone: another draft's take holds it until its text lands or it is discarded.
+  const isAvailable = isOwner
+    ? global.isBusy || global.isAvailable || !!draft.recordingHandler
+    : !voiceInputHoldsMicrophone(global.state) && (global.isAvailable || !!draft.recordingHandler);
   const micVisible = global.isAvailable && isFocused && !draft.recordingHandler;
   const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);
   useEffect(() => {

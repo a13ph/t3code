@@ -146,7 +146,11 @@ function EdgeDictationPill() {
               hitSlop={{ top: 6, bottom: 6, left: 6 }}
               onPress={() => voice.session.openDraft()}
             >
-              <CompactVoiceWaveform audioLevels={voice.audioLevels} />
+              {voice.state.retrying ? (
+                <Text className="text-xs text-foreground-muted">{presentation.statusLabel}</Text>
+              ) : (
+                <CompactVoiceWaveform audioLevels={voice.audioLevels} />
+              )}
             </Pressable>
             {phase === "recording" ? (
               <Pressable

@@ -42,6 +42,7 @@ The **Model** line downloads the selected model. To pick another, open **Advance
 - You can keep typing, paste text, or mention files in the chat composer while you dictate. Cancelling dictation keeps your edits.
 - Press the microphone button or `mod+shift+d` to start (`Esc` discards; max recording length: **5 minutes**). While you record, the microphone becomes **Stop**: press it or the shortcut again to put the transcript in your draft without sending.
 - Configure tap vs. hold behavior in **Settings → Voice → Advanced → Dictation shortcut** (**Auto**, **Hold**, or **Toggle**), or remap the chord in [Keybindings](./keybindings.md).
+- If transcription fails, the recording is kept and sent again by itself until its text arrives, for example while the connection is down or a model is still loading. The composer shows **Retrying…** meanwhile; **Discard recording** gives it up. A Send you pressed is held for the first few retries, then given back so you can edit the draft; the text still lands in it. A problem that waiting cannot fix, such as a missing API key, shows **Retry transcription** once you stop, and the recording waits for you. Until it is transcribed or discarded, the microphone in other drafts waits too. Closing the app or choosing another destination drops it.
 - Pressing **Send** (or Save/Comment/Submit) while recording finishes transcription and submits automatically.
 
 ## Improve recognition and cleanup

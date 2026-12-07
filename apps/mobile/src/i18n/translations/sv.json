@@ -5428,7 +5428,6 @@
   "350ec8605ea56527": "Rösttranskribering på enheten är inte tillgänglig för enhetens språk.",
   "8089a2d787dd6276": "Inte tillräckligt med lagring för diktering på enheten. Frigör lagringsutrymme och försök igen.",
   "fcac5dbd74aa519c": "Kvoten för tal på enheten har nåtts. Låt enheten vila eller ladda den och försök sedan igen.",
-  "0645eef229b535b3": "Inget tal upptäcktes. Prata igen och försök diktera igen.",
   "e23b66ef9bf17fd7": "Tal på enheten är upptaget. Vänta tills det är klart och försök sedan diktera igen.",
   "13088a28b16e51e8": ["Uppdatera ", ["platform"], " och dess taltjänster på enheten och försök sedan diktera igen."],
   "8a19f6f0c1001fca": "Nedladdningen av talmodellen misslyckades. Kontrollera nätverksanslutningen och försök igen.",
@@ -7362,5 +7361,6 @@
   "c2bb15a03621b272": "Ja",
   "b412e795b6e7bee2": "Nej",
   "8c82d49bab8ce65c": "Förklara",
-  "64491d01a5e109b8": "Senare"
+  "64491d01a5e109b8": "Senare",
+  "c78dc0538d1b2375": "Kasta inspelningen"
 }

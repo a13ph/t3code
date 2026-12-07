@@ -14,6 +14,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { resolveSpeechPresentation, StopGlyph, useQuietNoSpeech } from "./ComposerSpeechButton";
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
+import { VoiceInputRetryPill } from "./VoiceInputRetryPill";
 import { VOICE_LEVEL_PILL_METER, VOICE_LEVEL_PILL_SURFACE } from "./VoiceInputPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
 
@@ -99,9 +100,12 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
               target.attachRecording && state.errorAction === "retry" ? null : state.errorAction
             }
             errorCode={state.errorCode}
+            recordingKept={state.recordingKept}
             onRetry={() => void session.start(target)}
             onDismiss={() => session.cancel()}
           />
+        ) : state.retrying ? (
+          <VoiceInputRetryPill reason={state.retrying.message} onDiscard={() => session.cancel()} />
         ) : recording ? (
           <SharedTooltipTrigger
             render={

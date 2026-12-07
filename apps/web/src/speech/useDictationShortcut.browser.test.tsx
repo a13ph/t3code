@@ -155,6 +155,20 @@ const recording = () => ({
   state: { phase: "recording" as const, error: null, errorAction: null },
 });
 
+it("leaves a retrying take alone on Escape", async () => {
+  const speech = actions(true);
+  const state = {
+    ...speech.state,
+    phase: "transcribing" as const,
+    retrying: { message: "Live transcription stopped responding.", failures: 1 },
+  };
+  await using _screen = await render(<Probe speech={{ ...speech, state }} />);
+  const event = escape();
+  window.dispatchEvent(event);
+  expect(speech.cancel).not.toHaveBeenCalled();
+  expect(event.defaultPrevented).toBe(false);
+});
+
 it("cancels the recording on Escape outside other shown dictation editors", async () => {
   const speech = recording();
   const reviewRef = createRef<HTMLTextAreaElement>();

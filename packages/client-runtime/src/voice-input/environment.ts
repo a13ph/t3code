@@ -203,6 +203,13 @@ const uploadableAudio = (prepared: PreparedConnection, pcm: SpeechUpload) =>
     ? speechPcm16ToFloat32(pcm.s16le)
     : pcm;
 
+/** The others need a key, a permission or another model first. */
+const PASSING_CLOUD_FAILURES: ReadonlySet<CloudSpeechError["reason"]> = new Set([
+  "key-changed",
+  "rate-limit",
+  "unavailable",
+]);
+
 export const transcribeCloudPcm = (
   prepared: PreparedConnection,
   provider: CloudSpeechProvider,
@@ -232,6 +239,7 @@ export const transcribeCloudPcm = (
         ? new VoiceTranscriptionError({
             code: "transcription-failed",
             message: error.cause.message,
+            retryable: PASSING_CLOUD_FAILURES.has(error.cause.reason),
           })
         : error,
     ),

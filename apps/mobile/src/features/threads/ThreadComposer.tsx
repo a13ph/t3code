@@ -661,12 +661,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     composerMenu.trigger !== undefined &&
     (composerMenu.items.length > 0 || composerMenu.trigger.kind === "pull-request");
   const dictationError =
-    voiceInput.state.phase === "error" &&
-    (!showsCommandMenu || voiceInput.state.errorCode !== "no-speech") ? (
+    voiceInput.state.retrying ||
+    (voiceInput.state.phase === "error" &&
+      (!showsCommandMenu || voiceInput.state.errorCode !== "no-speech")) ? (
       <ComposerDictationError
         floating={!showsCommandMenu}
         error={voiceInput.state.error}
         code={voiceInput.state.errorCode}
+        retrying={voiceInput.state.retrying}
         onDismiss={voiceInput.cancel}
       />
     ) : null;

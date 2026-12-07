@@ -341,6 +341,38 @@ it.effect("keeps what the provider said on a failed transcription, for the serve
   }),
 );
 
+it.effect("tells refused audio apart from a passing provider failure", () =>
+  Effect.gen(function* () {
+    const upstream = vi.fn<typeof fetch>();
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(SecretResolverLayer.layer),
+          Layer.provide(NodeCrypto.layerSecureRandom),
+          Layer.provide(NodeServices.layer),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+        ),
+      ),
+    );
+    yield* service.setKey("openai", Redacted.make("openai-key"));
+    const failure = Effect.flip(
+      service
+        .transcribe("openai", new Uint8Array(new Float32Array([0, 0.5]).buffer), {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "en",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
+    );
+    for (const status of [400, 413, 415, 422]) {
+      upstream.mockResolvedValueOnce(new Response("refused", { status }));
+      expect(yield* failure).toMatchObject({ _tag: "CloudSpeechError", reason: "rejected-audio" });
+    }
+    upstream.mockResolvedValueOnce(new Response("upstream overloaded", { status: 503 }));
+    expect(yield* failure).toMatchObject({ _tag: "CloudSpeechError", reason: "unavailable" });
+  }),
+);
+
 it.effect("keeps the status-specific reason when the provider's error body stalls", () =>
   Effect.gen(function* () {
     let bodyRead!: () => void;

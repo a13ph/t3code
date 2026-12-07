@@ -5176,7 +5176,6 @@
   "350ec8605ea56527": "On-device voice transcription is not available for this device language.",
   "8089a2d787dd6276": "Not enough storage for on-device dictation. Free device storage and retry.",
   "fcac5dbd74aa519c": "On-device speech quota reached. Let the device rest or charge it, then retry.",
-  "0645eef229b535b3": "No speech was detected. Speak again and retry dictation.",
   "e23b66ef9bf17fd7": "On-device speech is busy. Wait for it to finish, then retry dictation.",
   "13088a28b16e51e8": ["Update ", ["platform"], " and its on-device speech services, then retry dictation."],
   "8a19f6f0c1001fca": "Speech model download failed. Check your network connection and retry.",
@@ -7110,5 +7109,6 @@
   "c2bb15a03621b272": "Yes",
   "b412e795b6e7bee2": "No",
   "8c82d49bab8ce65c": "Explain",
-  "64491d01a5e109b8": "Later"
+  "64491d01a5e109b8": "Later",
+  "c78dc0538d1b2375": "Discard recording"
 }

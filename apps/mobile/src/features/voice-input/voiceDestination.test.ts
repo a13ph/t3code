@@ -1,7 +1,9 @@
 import { EnvironmentId } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentSession } from "../../state/session";
 import { chooseVoiceDestination, voiceGrantAtom, voiceRouteAtom } from "./voiceDestination";
 import { readVoiceGrant } from "./voiceGrantStorage";
 
@@ -227,6 +229,55 @@ it("keeps local as the default and never reuses consent for an offline or resele
     await expect(current!.prepare(options)).rejects.toThrow("Your transcription choice changed.");
   } finally {
     unmount();
+    appAtomRegistry.reset();
+  }
+});
+
+it("sends a take over the connection that is up at each attempt", async () => {
+  const unmount = appAtomRegistry.mount(voiceRouteAtom);
+  mocks.fetch.mockReset();
+  const host = EnvironmentId.make("roaming");
+  // The mock's atom is writable; the real one is derived.
+  const connection = environmentSession.preparedConnectionValueAtom(
+    host,
+  ) as unknown as Atom.Writable<Option.Option<object>>;
+  const connect = (httpBaseUrl: string) =>
+    Option.some({
+      environmentId: host,
+      httpBaseUrl,
+      httpAuthorization: { _tag: "Bearer", token: "fixture" },
+    });
+  try {
+    chooseVoiceDestination(host, "openai");
+    const options = { signal: new AbortController().signal };
+    mocks.fetch.mockRejectedValue(new TypeError("Network request failed"));
+    const recording = await appAtomRegistry.get(voiceRouteAtom)!.transcriber!.prepare(options);
+    const attempt = () => recording.transcribe("file:///voice.wav", options);
+    await expect(attempt()).rejects.not.toMatchObject({ retryable: false });
+
+    appAtomRegistry.set(connection, Option.none());
+    mocks.fetch.mockClear();
+    await expect(attempt()).rejects.toMatchObject({
+      code: "transcription-failed",
+      message: "Environment offline",
+    });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+
+    appAtomRegistry.set(connection, connect("https://elsewhere.test"));
+    mocks.fetch
+      .mockResolvedValueOnce(Response.json({ openai: true, xai: true }))
+      .mockResolvedValueOnce(Response.json({ text: "hello" }));
+    await expect(attempt()).resolves.toBe("hello");
+    expect(mocks.fetch.mock.calls.map(([url]) => new URL(String(url)).host)).toEqual([
+      "elsewhere.test",
+      "elsewhere.test",
+    ]);
+
+    chooseVoiceDestination(null);
+    await expect(attempt()).rejects.toMatchObject({ code: "cancelled" });
+  } finally {
+    unmount();
+    mocks.fetch.mockReset();
     appAtomRegistry.reset();
   }
 });
