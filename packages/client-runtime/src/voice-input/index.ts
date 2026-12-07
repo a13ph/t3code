@@ -34,6 +34,7 @@ export {
   removeEnvironmentSpeechModel,
   selectEnvironmentSpeechModel,
   prewarmEnvironmentSpeech,
+  isSpeechRefusedError,
   unloadEnvironmentSpeechModel,
   transcribeEnvironmentPcm,
   updateEnvironmentSpeechAcceleration,
@@ -50,6 +51,7 @@ export {
 } from "./destination.ts";
 export { openSpeechStream } from "./stream.ts";
 export {
+  isRetryableTranscriptionError,
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
   type PreparedVoiceTranscription,

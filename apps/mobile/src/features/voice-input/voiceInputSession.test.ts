@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { PreparedVoiceTranscription } from "@t3tools/client-runtime/voice-input";
+import {
+  VoiceTranscriptionError,
+  type PreparedVoiceTranscription,
+} from "@t3tools/client-runtime/voice-input";
 import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-runtime/src/voice-input/controller";
 import {
   acquireAudioSession,
@@ -26,6 +29,7 @@ import {
   type VoiceRecordingSample,
 } from "./voiceInputSession";
 import { isComposerDictating } from "../../state/composer-busy";
+import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
 function createSession(
   overrides?: Partial<
@@ -292,16 +296,16 @@ describe("global voice input", () => {
   });
 
   it.each([false, true])(
-    "can stop while disabled but only records again after re-enabling dictation (raw audio %s)",
+    "can stop while disabled but only starts again after re-enabling dictation (raw audio %s)",
     async (rawAudio) => {
       let enabled = true;
       const { session, recorder, prepare } = createSession({ canStart: () => enabled });
-      prepare.mockResolvedValueOnce({
-        locale: "en-US",
-        transcribe: async () => {
-          throw new Error("Transcription failed");
-        },
-      });
+      const transcribe = vi
+        .fn(async () => "spoken text")
+        .mockRejectedValueOnce(
+          new VoiceTranscriptionError({ code: "unavailable", message: "Add an API key." }),
+        );
+      prepare.mockResolvedValueOnce({ locale: "en-US", transcribe });
       const target = {
         ...createVoiceInputTarget("first", () => "", vi.fn(), { start: 0, end: 0 }),
         recordingHandler: rawAudio
@@ -323,14 +327,52 @@ describe("global voice input", () => {
 
       enabled = true;
       await session.retry();
+      expect(recorder.record).toHaveBeenCalledOnce();
       if (rawAudio) {
-        expect(recorder.record).toHaveBeenCalledOnce();
         await session.start(target);
+        expect(recorder.record).toHaveBeenCalledTimes(2);
+      } else {
+        // The kept recording is transcribed again, so nothing is said twice.
+        expect(transcribe).toHaveBeenCalledTimes(2);
+        expect(session.getSnapshot().state.phase).toBe("idle");
       }
-      expect(recorder.record).toHaveBeenCalledTimes(2);
       session.cancel("first");
     },
   );
+
+  it("sends a failed take again by itself and holds a queued send until its text lands", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, recorder, prepare } = createSession();
+      const transcribe = vi
+        .fn(async () => "spoken text")
+        .mockRejectedValueOnce(new Error("Connection reset"));
+      prepare.mockResolvedValueOnce({ locale: "en-US", transcribe });
+      let draft = "";
+      const send = vi.fn(() => draft);
+      await session.start(
+        createVoiceInputTarget(
+          "first",
+          () => draft,
+          (text) => {
+            draft = text;
+          },
+          { start: 0, end: 0 },
+        ),
+      );
+      expect(session.queueSend("first", send)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const { state } = session.getSnapshot();
+      expect(resolveVoiceComposerPresentation(state).statusLabel).toBe("Retrying…");
+      expect(send).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(send).toHaveReturnedWith("spoken text");
+      expect(recorder.record).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("finishes the original draft at the recording limit while it is off screen", async () => {
     const { session, recorder } = createSession();

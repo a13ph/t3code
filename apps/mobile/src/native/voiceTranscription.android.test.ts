@@ -93,3 +93,35 @@ it.each([
   expect(controller.currentState.error).toMatch(expected);
   expect(prepareToRecordAsync).toHaveBeenCalledTimes(phase === "preparation" ? 0 : 1);
 });
+
+it("reports silence as an empty transcript, so there is no failed take to send again", async () => {
+  vi.resetAllMocks();
+  mocks.checkAvailability.mockResolvedValue(true);
+  mocks.prepare.mockResolvedValue({ locale: "en-US", mode: 0 });
+  mocks.cancel.mockResolvedValue(undefined);
+  mocks.transcribe.mockRejectedValue(Object.assign(new Error("Silence"), { code: "no-speech" }));
+  const options = { signal: new AbortController().signal };
+  const transcription = await (await getLocalVoiceTranscriber())!.prepare(options);
+  await expect(transcription.transcribe("file:///voice.pcm", options)).resolves.toBe("");
+});
+
+it.each([
+  ["storage", false],
+  ["needs-update", false],
+  ["busy", undefined],
+  ["quota", undefined],
+  ["download-failed", undefined],
+] as const)("says whether waiting can fix a native failure: %s", async (code, retryable) => {
+  vi.resetAllMocks();
+  mocks.checkAvailability.mockResolvedValue(true);
+  mocks.prepare.mockResolvedValue({ locale: "en-US", mode: 0 });
+  mocks.cancel.mockResolvedValue(undefined);
+  mocks.transcribe.mockRejectedValue(Object.assign(new Error(code), { code }));
+  const options = { signal: new AbortController().signal };
+  const transcription = await (await getLocalVoiceTranscriber())!.prepare(options);
+  const failure = await transcription
+    .transcribe("file:///voice.pcm", options)
+    .catch((error: { retryable?: boolean }) => error);
+  expect(failure).toMatchObject({ code: "transcription-failed" });
+  expect((failure as { retryable?: boolean }).retryable).toBe(retryable);
+});

@@ -16,6 +16,7 @@ import {
   requireCloudSpeechKey,
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
+  isSpeechRefusedError,
   prewarmEnvironmentSpeech,
   transcribeEnvironmentPcm,
   VoiceTranscriptionError,
@@ -167,8 +168,10 @@ export function prewarmVoiceDestination(prepared: PreparedConnection, canStart: 
   );
 }
 
+/** `getConnection` is read for every attempt, so a take outlives the connection it began on. */
 function environmentTranscriber(
   prepared: PreparedConnection,
+  getConnection: () => PreparedConnection | null,
   canSend: () => boolean,
   cloud?: CloudDestination,
 ) {
@@ -176,14 +179,22 @@ function environmentTranscriber(
   const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
   const mode = voiceM4aMode(prepared.descriptor?.capabilities);
   const useM4a = mode === "decode" || (mode === "passthrough" && provider !== undefined);
+  const connected = () => {
+    const connection = getConnection();
+    if (connection) return connection;
+    throw new VoiceTranscriptionError({
+      code: "transcription-failed",
+      ...translatableMessage(msg("Environment offline")),
+    });
+  };
   return createEnvironmentTranscriber({
     canSend,
     prepare: async (signal) => {
       if (provider) {
-        await runSpeech(requireCloudSpeechKey(prepared, provider), signal, canSend);
+        await runSpeech(requireCloudSpeechKey(connected(), provider), signal, canSend);
         return "auto";
       }
-      const status = await runSpeech(getEnvironmentSpeechStatus(prepared), signal, canSend);
+      const status = await runSpeech(getEnvironmentSpeechStatus(connected()), signal, canSend);
       if (!status.supported)
         throw new VoiceTranscriptionError({ code: "unavailable", message: status.reason });
       if (status.state === "missing-model")
@@ -212,7 +223,7 @@ function environmentTranscriber(
         await runSpeech(
           provider
             ? transcribeCloudPcm(
-                prepared,
+                connected(),
                 provider,
                 pcm,
                 DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
@@ -220,14 +231,22 @@ function environmentTranscriber(
                 model,
               )
             : transcribeEnvironmentPcm(
-                prepared,
+                connected(),
                 pcm,
                 DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
                 canSend,
               ),
           signal,
           canSend,
-        )
+        ).catch((cause: unknown) => {
+          if (!isSpeechRefusedError(cause)) throw cause;
+          throw new VoiceTranscriptionError({
+            code: "transcription-failed",
+            retryable: false,
+            ...translatableMessage(msg("Voice transcription failed.")),
+            cause,
+          });
+        })
       ).text,
   });
 }
@@ -285,7 +304,8 @@ export const voiceRouteAtom = Atom.make((get) => {
       connection &&
       environmentTranscriber(
         connection,
-        () => registry.get(voiceGrantAtom) === grant && registry.get(connectionAtom) === connection,
+        () => registry.get(connectionAtom),
+        () => registry.get(voiceGrantAtom) === grant,
         cloud,
       ),
   };

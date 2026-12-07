@@ -217,12 +217,14 @@ function VoiceActionButton(props: {
 }
 
 /**
- * What a failed dictation has to say. Silence is not a failure: it is a quiet note that clears
- * itself. `floating` gives the row its own surface for use above the composer, so it adds no height.
+ * What a failed dictation has to say, or one being `retrying`, whose button gives the take up.
+ * Silence is not a failure: it is a quiet note that clears itself. `floating` gives the row its
+ * own surface for use above the composer, so it adds no height.
  */
 export function ComposerDictationError(props: {
   readonly error: string | null;
   readonly code?: VoiceInputErrorCode | undefined;
+  readonly retrying?: VoiceInputState["retrying"];
   readonly floating?: boolean;
   readonly onDismiss: () => void;
 }) {
@@ -236,7 +238,9 @@ export function ComposerDictationError(props: {
     // Live regions reach TalkBack; VoiceOver needs an explicit announcement.
     if (Platform.OS === "ios") AccessibilityInfo.announceForAccessibility(note);
   }, [note, session]);
-  if (!props.error) return null;
+  const message = props.retrying ? props.retrying.message : props.error;
+  if (!message) return null;
+  const quiet = heardNothing || props.retrying !== undefined;
   return (
     <View
       className={cn(
@@ -246,17 +250,20 @@ export function ComposerDictationError(props: {
     >
       <Text
         accessibilityLiveRegion="polite"
-        accessibilityRole={heardNothing ? undefined : "alert"}
+        accessibilityRole={quiet ? undefined : "alert"}
         className={cn(
           "min-w-0 flex-1 text-sm",
-          heardNothing ? "text-foreground-muted" : "text-danger-foreground",
+          quiet ? "text-foreground-muted" : "text-danger-foreground",
         )}
       >
-        {props.error}
+        {props.retrying ? `${gt`Retrying…`} ` : null}
+        {message}
       </Text>
       {heardNothing ? null : (
         <Pressable
-          accessibilityLabel={gt`Dismiss voice input error`}
+          accessibilityLabel={
+            props.retrying ? gt`Discard recording` : gt`Dismiss voice input error`
+          }
           accessibilityRole="button"
           className="size-7 items-center justify-center active:opacity-70"
           hitSlop={8}
@@ -322,7 +329,9 @@ export function ComposerDictationButton(props: {
               ? gt`Open microphone settings`
               : props.rawAudio
                 ? gt`Raw audio`
-                : gt`Start dictation`
+                : props.state.recordingKept
+                  ? gt`Retry dictation`
+                  : gt`Start dictation`
       }
       disabled={busy || (!recording && props.disabled)}
       icon={recording ? "stop.fill" : "mic"}

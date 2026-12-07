@@ -1,4 +1,5 @@
 import { translatableMessage } from "@t3tools/client-runtime/errors";
+import * as Schema from "effect/Schema";
 import { msg } from "gt-react-native";
 
 import {
@@ -7,6 +8,16 @@ import {
   type VoiceTranscriber,
 } from "@t3tools/client-runtime/voice-input";
 import type { SpeechUpload } from "@t3tools/shared/speech";
+
+const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
+
+const unreadableRecording = (cause?: unknown) =>
+  new VoiceTranscriptionError({
+    code: "transcription-failed",
+    retryable: false,
+    ...translatableMessage(msg("This recording couldn’t be read. Try recording again.")),
+    cause,
+  });
 
 export function createEnvironmentTranscriber(input: {
   readonly canSend: () => boolean;
@@ -28,10 +39,12 @@ export function createEnvironmentTranscriber(input: {
     async prepare({ signal }) {
       check(signal);
       let locale = "auto";
-      const ready = input.prepare(signal).then((resolved) => {
+      const resolveLocale = async (signal: AbortSignal) => {
+        const resolved = await input.prepare(signal);
         check(signal);
         locale = resolved;
-      });
+      };
+      let ready = resolveLocale(signal);
       void ready.catch(() => {});
       return {
         get locale() {
@@ -43,17 +56,19 @@ export function createEnvironmentTranscriber(input: {
           return null;
         },
         async transcribe(uri, { signal }) {
-          await ready;
+          // The destination may have been away until now, so each attempt may prepare it.
+          await ready.catch(() => {
+            check(signal);
+            ready = resolveLocale(signal);
+            return ready;
+          });
           check(signal);
           const m4a = uri.endsWith(".m4a") ? input.readM4a : undefined;
-          const decoded = await (m4a ?? input.decode)(uri);
+          const decoded = await (m4a ?? input.decode)(uri).catch((cause: unknown) => {
+            throw isVoiceTranscriptionError(cause) ? cause : unreadableRecording(cause);
+          });
           check(signal);
-          if (!decoded.length || (!m4a && decoded.length % 2)) {
-            throw new VoiceTranscriptionError({
-              code: "transcription-failed",
-              ...translatableMessage(msg("This recording couldn’t be read. Try recording again.")),
-            });
-          }
+          if (!decoded.length || (!m4a && decoded.length % 2)) throw unreadableRecording();
           const text = await input.upload(m4a ? { m4a: decoded } : { s16le: decoded }, signal);
           check(signal);
           return text;

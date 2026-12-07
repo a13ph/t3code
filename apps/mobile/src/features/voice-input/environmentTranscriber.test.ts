@@ -76,3 +76,49 @@ it("uploads an odd-length M4A intact and rechecks the grant after reading it", a
   expect(upload).toHaveBeenCalledTimes(1);
   expect(decode).not.toHaveBeenCalled();
 });
+
+it("prepares again when the first preparation failed", async () => {
+  const upload = vi.fn(async () => "hello");
+  const prepare = vi
+    .fn<(signal: AbortSignal) => Promise<string>>()
+    .mockRejectedValueOnce(new Error("Connection reset"))
+    .mockRejectedValueOnce(new Error("Connection refused"))
+    .mockResolvedValue("en");
+  const transcriber = createEnvironmentTranscriber({
+    canSend: () => true,
+    prepare,
+    decode: async () => new Uint8Array([0, 128]),
+    upload,
+  });
+  const options = { signal: new AbortController().signal };
+  const recording = await transcriber.prepare(options);
+  const attempt = () => recording.transcribe("file:///voice.wav", options);
+  await expect(attempt()).rejects.toThrow("Connection refused");
+  await expect(attempt()).resolves.toBe("hello");
+  expect(recording.locale).toBe("en");
+  await expect(attempt()).resolves.toBe("hello");
+  expect(prepare).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  ["empty", async () => new Uint8Array()],
+  [
+    "damaged",
+    async () => {
+      throw new Error("Unsupported format");
+    },
+  ],
+] as const)("does not ask to send an %s recording again by itself", async (_, decode) => {
+  const transcriber = createEnvironmentTranscriber({
+    canSend: () => true,
+    prepare: async () => "en",
+    decode,
+    upload: async () => "hello",
+  });
+  const options = { signal: new AbortController().signal };
+  const recording = await transcriber.prepare(options);
+  await expect(recording.transcribe("file:///voice.wav", options)).rejects.toMatchObject({
+    code: "transcription-failed",
+    retryable: false,
+  });
+});

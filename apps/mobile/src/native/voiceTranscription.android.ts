@@ -28,7 +28,6 @@ const nativeErrorMessages: Readonly<Record<string, string | Msg>> = {
   unavailable: msg("On-device voice transcription is not available for this device language."),
   storage: msg("Not enough storage for on-device dictation. Free device storage and retry."),
   quota: msg("On-device speech quota reached. Let the device rest or charge it, then retry."),
-  "no-speech": msg("No speech was detected. Speak again and retry dictation."),
   busy: msg("On-device speech is busy. Wait for it to finish, then retry dictation."),
   "needs-update": msg`Update ${{ platform: "Android" }} and its on-device speech services, then retry dictation.`,
   "download-failed": msg("Speech model download failed. Check your network connection and retry."),
@@ -39,6 +38,9 @@ const nativeErrorMessages: Readonly<Record<string, string | Msg>> = {
     "Speech recognition could not process the complete recording. No text was added. Retry dictation.",
   ),
 };
+
+/** The device needs a change by its owner first. */
+const LASTING_ERRORS: ReadonlySet<unknown> = new Set(["storage", "needs-update"]);
 
 let nextOperationId = 0;
 
@@ -62,19 +64,35 @@ export async function getLocalVoiceTranscriber(): Promise<VoiceTranscriber | nul
         ...(module.LiveVoiceRecorder && startLive
           ? {
               start: (uri: string, { signal }: { signal: AbortSignal }) =>
-                runOperation(module, signal, "transcription-failed", (id) =>
+                recognize(module, signal, (id) =>
                   startLive(id, uri, prepared.locale, prepared.mode),
                 ),
             }
           : {}),
         transcribe: (uri, { signal }) =>
-          runOperation(module, signal, "transcription-failed", (id) =>
+          recognize(module, signal, (id) =>
             module.transcribe(id, uri, prepared.locale, prepared.mode),
           ),
       };
     },
   };
 }
+
+/** Silence is an empty transcript, not a failure whose recording is worth sending again. */
+const recognize = (
+  module: GoogleTranscriptionModule,
+  signal: AbortSignal,
+  operation: (id: number) => Promise<string>,
+) =>
+  runOperation(module, signal, "transcription-failed", (id) =>
+    operation(id).catch((error: unknown) => {
+      if (nativeErrorCode(error) === "no-speech") return "";
+      throw error;
+    }),
+  );
+
+const nativeErrorCode = (error: unknown) =>
+  typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 
 async function runOperation<T>(
   module: GoogleTranscriptionModule,
@@ -95,10 +113,10 @@ async function runOperation<T>(
     return result;
   } catch (error) {
     throwIfVoiceTranscriptionAborted(signal);
-    const code =
-      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    const code = nativeErrorCode(error);
     throw new VoiceTranscriptionError({
       code: code === "unavailable" || code === "unsupported-locale" ? code : fallbackCode,
+      ...(LASTING_ERRORS.has(code) ? { retryable: false } : {}),
       ...translatableMessage(
         (typeof code === "string" ? nativeErrorMessages[code] : undefined) ??
           (fallbackCode === "preparation-failed"

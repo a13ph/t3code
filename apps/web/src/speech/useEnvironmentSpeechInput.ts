@@ -152,9 +152,9 @@ type HookInput = {
 
 /**
  * Dictation audio leaves this device only for the environment the person chose, and the
- * recording is abandoned the moment that choice changes or its connection drops. Apple Speech
- * ("device") and `localDefaultEnvironmentId`, the environment on this same machine, keep audio
- * on the device; the latter becomes a grant only on a mic press.
+ * recording is abandoned the moment that choice changes. A dropped connection only delays its
+ * text. Apple Speech ("device") and `localDefaultEnvironmentId`, the environment on this same
+ * machine, keep audio on the device; the latter becomes a grant only on a mic press.
  */
 export function useVoiceTranscriptionDestination() {
   const gt = useGT();
@@ -280,10 +280,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     selectLevel,
   );
   const state = owns ? snapshot.state : IDLE_VOICE_STATE;
-  const retryingDictation =
-    state.phase === "error" &&
-    state.errorCode === "transcription-failed" &&
-    !snapshot.target?.attachRecording;
+  const retryingDictation = state.phase === "error" && state.recordingKept === true;
   const rawAudio = voiceInputBlocksSubmission(state)
     ? Boolean(snapshot.target?.attachRecording)
     : !retryingDictation && rawAudioChoice === true && input.acceptsAudio === true;
@@ -383,6 +380,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   }, [prepared, setup.downloading, setup.inline, setup.open, setupModelId]);
 
   const previousOwnerRef = useRef(input.ownerKey);
+  // A disabled editor cannot take the text, so only a stored draft keeps its recording.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- abandons a recording that cannot outlive its editor when the draft's owner changes
   useEffect(() => {
     const previous = previousOwnerRef.current;
@@ -390,7 +388,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     previousOwnerRef.current = input.ownerKey;
     startRequestRef.current += 1;
     if (previous !== input.ownerKey) session?.ownerChanged(previous);
-    else if (session?.ownerKey === input.ownerKey) session.cancel();
+    else if (
+      session?.ownerKey === input.ownerKey &&
+      (session.state.phase === "preparing" || !session.getSnapshot().target?.persistent)
+    )
+      session.cancel();
   }, [input.ownerKey, input.disabled, session]);
 
   const submitAfterDictation = useStableCallback((submit: (text: string) => void) => {
@@ -424,6 +426,9 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     const persistent = latestRef.current.input.persistentDraft ?? null;
     // While this editor shows the owner, the live editor is the draft; otherwise the stored one.
     const live = () => mountedRef.current && latestRef.current.input.ownerKey === owner;
+    // A disabled editor shows something else, such as an approval, and takes no text.
+    const editable = () =>
+      live() && !(persistent !== null && latestRef.current.input.disabled === true);
     return {
       ownerKey: owner,
       attachRecording: rawAudio
@@ -446,14 +451,14 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       open: persistent?.open ?? null,
       waitForSubmission: latestRef.current.input.waitForSubmission,
       waitForDraft: (signal) =>
-        live() ? latestRef.current.input.waitForDraft?.(signal) : undefined,
+        editable() ? latestRef.current.input.waitForDraft?.(signal) : undefined,
       readDraft: () => {
-        if (live()) return latestRef.current.input.readDraft();
+        if (editable()) return latestRef.current.input.readDraft();
         const text = persistent?.readStoredText();
         return text == null ? null : { text, selection: { start: text.length, end: text.length } };
       },
       commitDraft: (text, selection) => {
-        if (!live()) {
+        if (!editable()) {
           persistent?.commitStoredText(text);
           return;
         }
@@ -601,7 +606,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const start = useStableCallback(async () => {
     if (latestRef.current.input.disabled || (session && voiceInputBlocksSubmission(session.state)))
       return;
-    if (session !== destinationSession && session?.state.phase === "error") session.cancel();
+    if (session && session !== destinationSession) {
+      if (retryingDictation) return session.start(createTarget());
+      if (session.state.phase === "error") session.cancel();
+    }
     if (rawAudio) {
       if (destinationSession) await destinationSession.start(createTarget());
       return;
@@ -661,15 +669,18 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     const handleStatus = async (latestStatus: EnvironmentSpeechStatus) => {
       if (!stillCurrent()) return;
       setStatus({ prepared, value: latestStatus });
+      // Setup takes the microphone's place, but a kept recording waits for the model.
+      if (!destinationSession.state.recordingKept) {
+        if (!latestStatus.supported || latestStatus.state === "missing-model")
+          destinationSession.cancel();
+      }
       if (!latestStatus.supported) {
-        destinationSession.cancel();
         toastManager.add({
           type: "error",
           title: m(msg("Voice input is not available")),
           description: latestStatus.reason,
         });
       } else if (latestStatus.state === "missing-model") {
-        destinationSession.cancel();
         await loadSetupCatalog(prepared, latestStatus.modelId, latestStatus.benchmarkTier, request);
       }
     };
@@ -737,7 +748,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const { inline: inlineSetup, ...setupState } = setup;
   return {
     available:
-      (rawAudio || destinationReady) &&
+      (rawAudio ||
+        destinationReady ||
+        // A take in progress keeps its controls while its destination is offline.
+        voiceInputBlocksSubmission(state) ||
+        retryingDictation) &&
       !busyElsewhere &&
       typeof navigator !== "undefined" &&
       Boolean(navigator.mediaDevices?.getUserMedia) &&

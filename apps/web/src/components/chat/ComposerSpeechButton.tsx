@@ -5,6 +5,7 @@ import { MicIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, type PointerEvent } from "react";
 
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
+import { VoiceInputRetryPill } from "./VoiceInputRetryPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
 import { VOICE_LEVEL_PILL_METER, VOICE_LEVEL_PILL_SURFACE, VoiceInputPill } from "./VoiceInputPill";
 import type { MessageResolver } from "~/i18n/messages";
@@ -55,7 +56,10 @@ export function resolveSpeechPresentation(
         active: true,
       };
     case "transcribing":
-      return { status: resolve(msg("Transcribing…")), active: true };
+      return {
+        status: resolve(state.retrying ? msg("Retrying…") : msg("Transcribing…")),
+        active: true,
+      };
     case "post-processing":
       return { status: resolve(msg("Cleaning up…")), active: true };
   }
@@ -110,9 +114,8 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
   const recording = phase === "recording";
   // With its notice floating, a failed dictation leaves the mic ready to record again.
   const idle = (phase === "idle" || phase === "error") && download === null;
-  // A failed transcription keeps its audio, so the next press retries it instead of recording.
-  const retries =
-    !props.rawAudio && phase === "error" && props.state.errorCode === "transcription-failed";
+  // While the audio of a failed take is kept, the next press transcribes it again.
+  const retries = !props.rawAudio && phase === "error" && props.state.recordingKept;
   const label = idle
     ? retries
       ? gt`Retry transcription`
@@ -194,10 +197,20 @@ export function ComposerSpeechControls(
         error={props.state.error}
         errorAction={props.state.errorAction}
         errorCode={props.state.errorCode}
+        recordingKept={props.state.recordingKept}
         disabled={props.disabled ?? false}
         cancelShortcutLabel="Esc"
         onRetry={props.onStart}
         onDismiss={props.onCancel}
+      />
+    );
+  }
+  if (props.state.retrying) {
+    return (
+      <VoiceInputRetryPill
+        size={props.size}
+        reason={props.state.retrying.message}
+        onDiscard={props.onCancel}
       />
     );
   }
@@ -322,8 +335,9 @@ export function useQuietNoSpeech(state: VoiceInputState, onDismiss: () => void):
 }
 
 /**
- * What dictation has to say while its control stays put: a failure and how to recover, a model
- * download with its cancel, or transcript cleanup with Skip. Null when there is nothing to say.
+ * What dictation has to say while its control stays put: a failure and how to recover, a kept
+ * take being retried, a model download with its cancel, or transcript cleanup with Skip. Null when
+ * there is nothing to say.
  */
 export function ComposerSpeechNotice(props: {
   state: VoiceInputState;
@@ -353,11 +367,14 @@ export function ComposerSpeechNotice(props: {
         error={props.state.error}
         errorAction={props.state.errorAction}
         errorCode={props.state.errorCode}
+        recordingKept={props.state.recordingKept}
         disabled={props.disabled ?? false}
         cancelShortcutLabel="Esc"
         onRetry={props.onStart}
         onDismiss={props.onCancel}
       />
+    ) : props.state.retrying ? (
+      <VoiceInputRetryPill reason={props.state.retrying.message} onDiscard={props.onCancel} />
     ) : phase === "post-processing" ? (
       <VoiceInputPill>
         <div role="status" className="flex min-w-0 items-center gap-2 ps-3">

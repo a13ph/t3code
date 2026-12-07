@@ -16,11 +16,14 @@ export type PreparedVoiceTranscription = {
   /**
    * Runs alongside capture once recording starts. Resolves with the transcript when it
    * transcribed live, or null when `transcribe` still runs after the recording stops.
-   * A rejection stops the recording.
+   * After a rejection the recording runs on and `transcribe` gets the whole take.
    */
   readonly start?: (uri: string, options: VoiceTranscriptionOptions) => Promise<string | null>;
   readonly transcribe: (uri: string, options: VoiceTranscriptionOptions) => Promise<string>;
-  /** Present when audio streams during capture; `finish` then replaces `transcribe`. */
+  /**
+   * Present when audio streams during capture; `finish` then replaces `transcribe`,
+   * which is still used when `finish` fails and the recorder has a recording.
+   */
   readonly streaming?: VoiceStreamingSession | undefined;
 };
 
@@ -43,9 +46,22 @@ export class VoiceTranscriptionError extends Schema.TaggedError<VoiceTranscripti
     code: VoiceTranscriptionErrorCode,
     message: Schema.String,
     i18nMessage: Schema.optionalKey(MarkedText),
+    /** False when sending the same recording again cannot help. Unset follows `code`. */
+    retryable: Schema.optionalKey(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}
+
+const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
+
+/** A failure that may pass by itself: a dropped connection, a busy or still loading model. */
+export function isRetryableTranscriptionError(error: unknown): boolean {
+  if (!isVoiceTranscriptionError(error)) return true;
+  return (
+    error.retryable ??
+    (error.code === "transcription-failed" || error.code === "preparation-failed")
+  );
+}
 
 export function throwIfVoiceTranscriptionAborted(signal: AbortSignal): void {
   if (signal.aborted) {
