@@ -68,6 +68,9 @@ jobs:
 
       - name: Changed-files checks
         if: ${{ inputs.web_tests == '' && inputs.server_tests == '' }}
+        # Two typechecks side by side run the runner out of memory (exit 137) with the fork's server code.
+        env:
+          CHECK_CHANGED_CONCURRENCY: "1"
         run: vp run check:changed "$UPSTREAM_BASE"
 
       - name: Typecheck details after a failure
