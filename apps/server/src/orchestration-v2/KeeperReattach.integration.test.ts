@@ -223,7 +223,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
                 (event) =>
                   event.type === "run.updated" &&
                   event.payload.id === runId &&
-                  event.payload.status === "waiting",
+                  event.payload.status === "completed",
               );
               yield* worker.drain();
               assert.deepEqual(
@@ -381,7 +381,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
                 (event) =>
                   event.type === "run.updated" &&
                   event.payload.id === runId &&
-                  event.payload.status === "waiting",
+                  event.payload.status === "completed",
               );
               yield* worker.drain();
               assert.deepEqual(
