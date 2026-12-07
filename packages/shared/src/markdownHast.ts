@@ -171,6 +171,43 @@ export function rehypePreserveImageSourceMeta() {
 }
 
 const IMAGE_SRC_PROTOCOLS = [...(defaultSchema.protocols?.src ?? []), "file", "t3-context"];
+/**
+ * Links of a scheme a connected server resolves are carried through the sanitizer under this
+ * protocol, as `t3-resolved:<scheme>://<id>`, so the sanitizer never allows a scheme a server
+ * names: a server could otherwise name an OS handler and make chat keep links to it.
+ */
+const RESOLVED_LINK_PROTOCOL = "t3-resolved";
+const RESOLVED_LINK_PREFIX = `${RESOLVED_LINK_PROTOCOL}:`;
+const SCHEME_OF_LINK = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//;
+
+/** The href a `t3-resolved:` link carries, as written, or null for any other href. */
+export function unwrapResolvedLinkHref(href: string): string | null {
+  return href.startsWith(RESOLVED_LINK_PREFIX) ? href.slice(RESOLVED_LINK_PREFIX.length) : null;
+}
+
+/**
+ * Rewrites `<scheme>://<id>` links of `schemes`, the lower-case schemes connected servers resolve,
+ * to `t3-resolved:` links before `sanitizeChatHast`. A scheme's other forms, such as `x:/a`, stay
+ * plain links, which the sanitizer strips.
+ */
+export function wrapResolvedLinks(
+  tree: MarkdownImageHastNode,
+  schemes: ReadonlySet<string>,
+): void {
+  const visit = (node: MarkdownImageHastNode) => {
+    const href = node.properties?.href;
+    if (node.type === "element" && node.tagName === "a" && typeof href === "string") {
+      const written = href.trim();
+      const scheme = SCHEME_OF_LINK.exec(written)?.[1]?.toLowerCase();
+      if (scheme !== undefined && schemes.has(scheme)) {
+        node.properties = { ...node.properties, href: `${RESOLVED_LINK_PREFIX}${written}` };
+      }
+    }
+    node.children?.forEach(visit);
+  };
+  if (schemes.size > 0) visit(tree);
+}
+
 const NORMALIZED_HREF_SCHEMES = new Set([...(defaultSchema.protocols?.href ?? []), "file"]);
 
 // The sanitizer compares schemes case-sensitively, so lowercase accepted link schemes first.
@@ -248,6 +285,7 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
       // REMOTE_FILE_LINK_PROTOCOL in apps/web/src/remoteFileLinks.ts. Without it the
       // sanitizer drops the href and the link renders as a dead anchor.
       "remote-file",
+      RESOLVED_LINK_PROTOCOL,
     ],
     src: IMAGE_SRC_PROTOCOLS,
     dataDarkSrc: IMAGE_SRC_PROTOCOLS,
@@ -258,34 +296,6 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
 /** Sanitizes one tree with the chat's schema, as the last rehype plugin does. */
 export const sanitizeChatHast = (tree: Root): Root =>
   sanitize(tree, CHAT_MARKDOWN_SANITIZE_SCHEMA) as Root;
-
-const SAFE_EXTRA_PROTOCOL = /^[a-z][a-z0-9+.-]*$/;
-const UNSAFE_PROTOCOLS = new Set(["javascript", "vbscript", "data", "blob"]);
-const sanitizersByProtocols = new Map<string, (tree: Root) => Root>();
-
-/**
- * `sanitizeChatHast` with `extraHrefProtocols` also kept on links, such as the schemes connected
- * servers resolve. Script and data schemes are never added. One function per set of protocols.
- */
-export function chatHastSanitizer(extraHrefProtocols: Iterable<string>): (tree: Root) => Root {
-  const extra = [...new Set(extraHrefProtocols)]
-    .filter((protocol) => SAFE_EXTRA_PROTOCOL.test(protocol) && !UNSAFE_PROTOCOLS.has(protocol))
-    .sort();
-  if (extra.length === 0) return sanitizeChatHast;
-  const key = extra.join(",");
-  const cached = sanitizersByProtocols.get(key);
-  if (cached) return cached;
-  const schema = {
-    ...CHAT_MARKDOWN_SANITIZE_SCHEMA,
-    protocols: {
-      ...CHAT_MARKDOWN_SANITIZE_SCHEMA.protocols,
-      href: [...CHAT_MARKDOWN_SANITIZE_SCHEMA.protocols.href, ...extra],
-    },
-  } satisfies Schema;
-  const sanitizer = (tree: Root): Root => sanitize(tree, schema) as Root;
-  sanitizersByProtocols.set(key, sanitizer);
-  return sanitizer;
-}
 
 export type ChatMarkdownImageProperties = {
   readonly src?: unknown;

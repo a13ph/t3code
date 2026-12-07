@@ -16,9 +16,10 @@ import { expandIndentedCodeTabs } from "@t3tools/shared/markdownListIndentation"
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { absoluteFilePathMatches } from "@t3tools/shared/markdownLinks";
 import {
-  chatHastSanitizer,
   rehypeNormalizeLocalFileLinks,
   rehypePreserveImageSourceMeta,
+  sanitizeChatHast,
+  wrapResolvedLinks,
 } from "@t3tools/shared/markdownHast";
 
 import { rehypeChipPunctuation } from "../components/chat/markdownChipPunctuation";
@@ -64,7 +65,7 @@ export interface WordsHastOptions {
   /** `★ Insight ───` blocks render as insight callouts. */
   readonly insights: boolean;
   readonly extensions: MarkdownExtensions;
-  /** Link schemes connected servers resolve, which links keep through the sanitizer. */
+  /** Lower-case link schemes connected servers resolve; their links pass the sanitizer. */
   readonly resolvedLinkSchemes?: ReadonlySet<string>;
 }
 
@@ -1383,7 +1384,8 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
   transform(tree, walk, false, false);
   preserveImageSourceMeta(tree as never);
   normalizeLocalFileLinks(tree as never);
-  const hast = chatHastSanitizer(options.resolvedLinkSchemes ?? [])(tree);
+  if (options.resolvedLinkSchemes) wrapResolvedLinks(tree as never, options.resolvedLinkSchemes);
+  const hast = sanitizeChatHast(tree);
   if (walk.math.size > 0) restoreMath(hast, walk.math);
   if (insights) restorePositions(hast, insights.toOriginal);
   if (extensions.footnotes) applyFootnoteMode(hast, extensions.footnotes);

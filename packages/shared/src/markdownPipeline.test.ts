@@ -12,7 +12,7 @@ import {
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
   remarkAssistantInsights,
 } from "./markdownPipeline.ts";
-import { chatHastSanitizer, sanitizeChatHast } from "./markdownHast.ts";
+import { sanitizeChatHast, unwrapResolvedLinkHref, wrapResolvedLinks } from "./markdownHast.ts";
 
 it.each([["default", CHAT_MARKDOWN_REMARK_PLUGINS]] as const)(
   "preserves bare URL boundaries (%s)",
@@ -240,11 +240,14 @@ it("groups streaming bodies and several insights without losing code or headings
   });
 });
 
-const hrefsAfterSanitizing = (markdown: string, sanitize: typeof sanitizeChatHast) => {
+const hrefsAfterSanitizing = (markdown: string, resolvedSchemes: ReadonlyArray<string>) => {
   const processor = unified()
     .use(remarkParse)
     .use(CHAT_MARKDOWN_REMARK_PLUGINS)
-    .use(remarkRehype, { allowDangerousHtml: true });
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(rehypeRaw);
+  const tree = processor.runSync(processor.parse(markdown));
+  wrapResolvedLinks(tree as never, new Set(resolvedSchemes));
   const hrefs: unknown[] = [];
   const visit = (node: {
     tagName?: string;
@@ -254,35 +257,39 @@ const hrefsAfterSanitizing = (markdown: string, sanitize: typeof sanitizeChatHas
     if (node.tagName === "a") hrefs.push(node.properties?.href);
     for (const child of node.children ?? []) visit(child as typeof node);
   };
-  visit(sanitize(processor.runSync(processor.parse(markdown)) as never) as never);
+  visit(sanitizeChatHast(tree as never) as never);
   return hrefs;
 };
 
-it("keeps links of the extra protocols a caller passes, and only those", () => {
-  const markdown = "[a](notes://n1) <notes://n2> [b](wiki://w1) [c](javascript:alert(1))";
-  expect(hrefsAfterSanitizing(markdown, sanitizeChatHast)).toEqual([
+it("keeps links of the resolved schemes a caller passes as t3-resolved links, and only those", () => {
+  const markdown =
+    '[a](notes://n1) <NOTES://n2> [b](wiki://w1) [c](javascript:alert(1)) <a href="notes://n3">d</a>';
+  expect(hrefsAfterSanitizing(markdown, [])).toEqual([
     undefined,
     undefined,
     undefined,
-    undefined,
-  ]);
-  expect(hrefsAfterSanitizing(markdown, chatHastSanitizer(["notes"]))).toEqual([
-    "notes://n1",
-    "notes://n2",
     undefined,
     undefined,
   ]);
-  // Script and data schemes stay out even when a caller passes them.
-  expect(
-    hrefsAfterSanitizing(markdown, chatHastSanitizer(["javascript", "data", "Bad Name"])),
-  ).toEqual([undefined, undefined, undefined, undefined]);
+  expect(hrefsAfterSanitizing(markdown, ["notes"])).toEqual([
+    "t3-resolved:notes://n1",
+    "t3-resolved:NOTES://n2",
+    undefined,
+    undefined,
+    "t3-resolved:notes://n3",
+  ]);
+  expect(unwrapResolvedLinkHref("t3-resolved:notes://n1")).toBe("notes://n1");
+  expect(unwrapResolvedLinkHref("notes://n1")).toBeNull();
 });
 
-it("returns one sanitizer per set of extra protocols", () => {
-  expect(chatHastSanitizer([])).toBe(sanitizeChatHast);
-  expect(chatHastSanitizer(["javascript"])).toBe(sanitizeChatHast);
-  expect(chatHastSanitizer(["b", "a"])).toBe(chatHastSanitizer(["a", "b", "a"]));
-  expect(chatHastSanitizer(["a"])).not.toBe(chatHastSanitizer(["b"]));
+it("never lets a resolved scheme's other link forms through the sanitizer", () => {
+  // A server naming an OS handler as its scheme does not make chat keep links to that handler.
+  const markdown = '[a](ms-msdt:/id) [b](ms-msdt://id) <a href="ms-msdt:id">c</a>';
+  expect(hrefsAfterSanitizing(markdown, ["ms-msdt"])).toEqual([
+    undefined,
+    "t3-resolved:ms-msdt://id",
+    undefined,
+  ]);
 });
 
 it("preserves in-app thread links through the shared Markdown sanitizer", () => {
