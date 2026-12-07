@@ -542,7 +542,11 @@ export function useRetainedVoiceInputSession(input: {
   const [rawAudio] = useRawAudioChoice();
   const recording = useSyncExternalStore(subscribeRegistry, () => activeRecording(input.grantId));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retain a recording independently of its destination's connection
-  useEffect(() => (recording ? retainVoiceInputSession(recording) : undefined), [recording]);
+  useEffect(() => {
+    // An editor replaced in this same commit may have disposed it since the render.
+    if (!recording || !sessions.has(recording)) return;
+    return retainVoiceInputSession(recording);
+  }, [recording]);
   const { cloudProvider, cloudModel } = input;
   const prepared = input.onDevice ? null : input.prepared;
   const grantId = input.onDevice || prepared ? input.grantId : null;

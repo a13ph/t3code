@@ -772,6 +772,17 @@ it("retries a dictation by itself while its destination is offline", async () =>
   expect(mocks.microphoneRequests).toHaveLength(1);
 });
 
+it("records again after its only editor was replaced mid-recording", async () => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe key="before" />);
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+  await screen.rerender(<Probe key="after" />);
+  expect(mocks.voice.state.phase).toBe("idle");
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+});
+
 it.each([true, false])(
   "when the editor is disabled mid-recording, a stored draft (%s) still takes the text",
   async (persistent) => {
