@@ -558,7 +558,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Working section`]
       : []),
     ...(settings.sidebarAlwaysShowJumpHints !== DEFAULT_UNIFIED_SETTINGS.sidebarAlwaysShowJumpHints
-      ? [gt("Thread numbers")]
+      ? [gt`Thread numbers`]
       : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
@@ -1011,14 +1011,12 @@ export function GeneralSettingsPanel() {
         />
         <SettingsRow
           {...setting("always-show-jump-numbers")}
-          description={gt(
-            "Keep the jump shortcut on the first nine sidebar threads, so you can jump without holding the modifier first.",
-          )}
+          description={gt`Keep the jump shortcut on the first nine sidebar threads, so you can jump without holding the modifier first.`}
           resetAction={
             settings.sidebarAlwaysShowJumpHints !==
             DEFAULT_UNIFIED_SETTINGS.sidebarAlwaysShowJumpHints ? (
               <SettingResetButton
-                ariaLabel={gt("Reset thread numbers to default")}
+                ariaLabel={gt`Reset thread numbers to default`}
                 onClick={() =>
                   updateSettings({
                     sidebarAlwaysShowJumpHints: DEFAULT_UNIFIED_SETTINGS.sidebarAlwaysShowJumpHints,
@@ -1033,7 +1031,7 @@ export function GeneralSettingsPanel() {
               onCheckedChange={(checked) =>
                 updateSettings({ sidebarAlwaysShowJumpHints: Boolean(checked) })
               }
-              aria-label={gt("Always show thread numbers")}
+              aria-label={gt`Always show thread numbers`}
             />
           }
         />

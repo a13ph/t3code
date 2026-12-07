@@ -1579,7 +1579,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   })();
   const alwaysShowJumpHints = useClientSettings((s) => s.sidebarAlwaysShowJumpHints);
   const jumpNumberByKey = buildThreadJumpNumbers(
-    alwaysShowJumpHints ? orderedThreadKeys : [],
+    alwaysShowJumpHints ? orderedRowKeys : [],
     jumpLabelByKey,
   );
   // The cards waiting on the user, top to bottom; the last-chat shortcuts

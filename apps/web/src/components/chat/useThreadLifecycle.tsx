@@ -767,7 +767,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       });
     },
     "thread.snooze": ({ event }) => {
-      if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
+      if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
+      if (!threadTriagePermitted(environmentId)) return false;
       if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
       // Snoozed: the same key wakes it, as the thread menu's Wake item does.
       if (activeThreadSnoozed) {
