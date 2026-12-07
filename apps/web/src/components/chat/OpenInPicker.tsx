@@ -21,6 +21,13 @@ import {
   useRemoteOpenHint,
   useRemoteOpenState,
 } from "../../remoteOpen";
+import {
+  buildOpenInAppUrl,
+  canOfferOpenInApps,
+  isOpenInAppId,
+  OPEN_IN_APP_IDS,
+  type OpenInTargetId,
+} from "../../openInApps";
 import { useEnvironment } from "../../state/environments";
 import { ChevronDownIcon, SquareArrowOutUpRightIcon } from "lucide-react";
 
@@ -38,6 +45,7 @@ import {
 } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { type EditorIconOption, editorIconOptions } from "../editorIcons";
+import type { Icon } from "../Icons";
 import { announce } from "~/lib/announce";
 import { cn } from "~/lib/utils";
 import { shellEnvironment } from "~/state/shell";
@@ -52,15 +60,48 @@ import {
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useComposerMenuState } from "./useComposerMenuState";
 
-type OpenInOption = EditorIconOption & { label: string };
+type OpenInOption = Omit<EditorIconOption, "value"> & {
+  value: OpenInTargetId;
+  label: string;
+};
+
+const letterIcon =
+  (letter: string, fill: string): Icon =>
+  (props) => (
+    <svg viewBox="0 0 24 24" fill="none" {...props}>
+      <rect x="2" y="2" width="20" height="20" rx="5" fill={fill} />
+      <text
+        x="12"
+        y="16.5"
+        textAnchor="middle"
+        fontSize="13"
+        fontWeight="700"
+        fontFamily="system-ui, sans-serif"
+        fill="var(--color-zinc-25)"
+      >
+        {letter}
+      </text>
+    </svg>
+  );
+
+const NeovimIcon = letterIcon("N", "#3E9B4F");
+const ObsidianIcon = letterIcon("O", "#7C3AED");
 
 const resolveOpenInOptions = (
   platform: string,
-  availableEditors: ReadonlyArray<EditorId>,
+  availableEditors: ReadonlyArray<OpenInTargetId>,
   resolve: MessageResolver,
 ): ReadonlyArray<OpenInOption> => {
+  const appOptions: ReadonlyArray<Omit<OpenInOption, "label">> = [
+    { Icon: NeovimIcon, value: "nvim", kind: "brand" },
+    { Icon: ObsidianIcon, value: "obsidian", kind: "brand" },
+  ];
+  const options = editorIconOptions(platform).flatMap(
+    (option): ReadonlyArray<Omit<OpenInOption, "label">> =>
+      option.value === "file-manager" ? [...appOptions, option] : [option],
+  );
   const availableEditorSet = new Set(availableEditors);
-  return editorIconOptions(platform)
+  return options
     .filter((option) => availableEditorSet.has(option.value))
     .map((option) => ({
       ...option,
@@ -83,12 +124,15 @@ export const OpenInPicker = memo(function OpenInPicker({
   enableShortcut = true,
   displayMode = "toolbar",
   fileManagerAction = "open",
+  threadId = null,
 }: {
   environmentId: EnvironmentId;
   keybindings: ResolvedKeybindingsConfig;
   availableEditors: ReadonlyArray<EditorId>;
   openInCwd: string | null;
   openInCwdIsFile?: boolean;
+  /** Sent as `thread=` on Neovim and Obsidian links. */
+  threadId?: string | null;
   presentation?: "toolbar" | "menu";
   compact?: boolean;
   enableShortcut?: boolean;
@@ -110,16 +154,32 @@ export const OpenInPicker = memo(function OpenInPicker({
   const [remoteHintSeen, markRemoteHintSeen] = useRemoteOpenHint();
   const environmentLabel = useEnvironment(environmentId)?.label ?? null;
   // Remote editors run on the viewing machine; only desktop can probe that PATH.
-  const effectiveEditors = remote.mode === "local-exec" ? availableEditors : remoteCapableEditors;
+  const probedEditors = remote.mode === "local-exec" ? availableEditors : remoteCapableEditors;
+  // The link-only apps open through the desktop shell on this machine, so the
+  // desktop offers them whatever either probe found; a browser cannot.
+  const effectiveEditors: ReadonlyArray<OpenInTargetId> = canOfferOpenInApps()
+    ? [...probedEditors, ...OPEN_IN_APP_IDS]
+    : probedEditors;
   const [preferredEditor, setPreferredEditor] = usePreferredEditor(effectiveEditors);
-  const isEditorUnavailable = (editor: EditorId | null) =>
+  const isEditorUnavailable = (editor: OpenInTargetId | null) =>
     editor === "file-manager" && fileManagerAction === "unavailable";
 
-  const openInEditor = async (editorId: EditorId | null): Promise<boolean> => {
+  const openInEditor = async (editorId: OpenInTargetId | null): Promise<boolean> => {
     if (!openInCwd) return false;
     const editor = editorId ?? preferredEditor;
     if (!editor || isEditorUnavailable(editor)) return false;
     if (remote.mode === "remote-unavailable") return false;
+    if (isOpenInAppId(editor)) {
+      const url = buildOpenInAppUrl({
+        app: editor,
+        host: remote.mode === "remote-links" ? remote.host.host : null,
+        absolutePath: openInCwd,
+        threadId,
+      });
+      if (!(await openRemoteEditorUrl(url))) return false;
+      setPreferredEditor(editor);
+      return true;
+    }
     if (remote.mode === "remote-links") {
       const url = buildRemoteOpenUrl({
         editor,
