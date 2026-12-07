@@ -6110,6 +6110,8 @@ const ClaudeKeeperSubagent = Schema.Struct({
   childRootNodeId: Schema.String,
   turnItemId: Schema.String,
   turnItemOrdinal: Schema.Number,
+  // Absent in a state recorded by an older server; the reattached turn stands in for it.
+  providerTurnId: Schema.optional(Schema.String),
   runToolUseId: Schema.NullOr(Schema.String),
   effort: Schema.optional(Schema.String),
   nextChildItemOrdinal: Schema.Number,
@@ -7232,6 +7234,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               childRootNodeId: subagent.childRootNodeId,
               turnItemId: subagent.turnItemId,
               turnItemOrdinal: subagent.turnItemOrdinal,
+              providerTurnId: subagent.providerTurnId,
               runToolUseId: subagent.runToolUseId,
               ...(subagent.effort === undefined ? {} : { effort: subagent.effort }),
               nextChildItemOrdinal: subagent.nextChildItemOrdinal,
@@ -7284,6 +7287,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 childRootNodeId: entry.childRootNodeId as OrchestrationV2ExecutionNode["id"],
                 turnItemId: entry.turnItemId as OrchestrationV2TurnItem["id"],
                 turnItemOrdinal: entry.turnItemOrdinal,
+                providerTurnId:
+                  (entry.providerTurnId as OrchestrationV2ProviderTurn["id"] | undefined) ??
+                  turn.providerTurnId,
                 runToolUseId: entry.runToolUseId,
                 effort: entry.effort,
                 nextChildItemOrdinal: entry.nextChildItemOrdinal,

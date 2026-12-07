@@ -2975,8 +2975,11 @@ async function reattachToKeptTurn(input: {
           Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
           IdAllocator.layer,
           Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+          Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
+          Layer.mock(ThreadWorktreeRestore)({}),
           FileSystem.layerNoop({}),
           layerWorktreeLocation(),
+          layerNoTaskFolders,
           Layer.mock(GitWorkflow.GitWorkflowService)({}),
           Layer.mock(ProjectService.ProjectService)({}),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({

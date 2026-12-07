@@ -129,7 +129,7 @@ const layerShutdownRecovery = (databaseLayer: ReturnType<typeof sqliteAt>) => {
     CommandReceiptStore.layer,
     EffectOutbox.layer,
     TurnItemPositionStore.layer,
-  ).pipe(Layer.provide(databaseLayer));
+  ).pipe(Layer.provide(Layer.merge(databaseLayer, NodeCrypto.layer)));
   const layerEventSink = EventSink.layerFromStores.pipe(
     Layer.provide(Layer.mergeAll(layerStores, databaseLayer, ThreadViewers.layer)),
   );
