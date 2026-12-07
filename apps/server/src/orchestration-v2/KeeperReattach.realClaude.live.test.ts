@@ -234,16 +234,18 @@ const mcpStub = Effect.acquireRelease(
 // MCP configuration off and clears the slot when a session starts, so the
 // adapter gets a slot of its own that always holds the stub's credential.
 let mcpCredential: McpProviderSessionConfig | undefined;
-const layerFixedMcpSession = Layer.succeed(
+const layerFixedMcpSession = Layer.effect(
   McpProviderSessions.McpProviderSessions,
-  McpProviderSessions.McpProviderSessions.of({
-    set: () => Effect.void,
-    read: (id) => Effect.sync(() => (id === threadId ? mcpCredential : undefined)),
-    clear: () => Effect.void,
-    recordHtmlRender: () => Effect.void,
-    takeHtmlRender: () => Effect.undefined,
+  Effect.gen(function* () {
+    const sessions = yield* McpProviderSessions.McpProviderSessions;
+    return McpProviderSessions.McpProviderSessions.of({
+      ...sessions,
+      set: () => Effect.void,
+      read: (id) => Effect.sync(() => (id === threadId ? mcpCredential : undefined)),
+      clear: () => Effect.void,
+    });
   }),
-);
+).pipe(Layer.provide(McpProviderSessions.layer));
 
 type KeeperHandle = {
   readonly handle: string;
