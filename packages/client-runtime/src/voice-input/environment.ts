@@ -576,10 +576,6 @@ export const prepareSpeechSynthesis = (prepared: PreparedConnection, model: stri
     run: ({ client, headers }) => client.prepareSynthesisModel({ headers, payload: { model } }),
   });
 
-/** The environment refused the recording, or cannot transcribe at all: sending it again is no use. */
-export const isSpeechRefusedError = (error: unknown) =>
-  isEnvironmentRequestInvalidError(error) && error.reason !== "speech_busy";
-
 /** The environment refused because another model's download, link or removal is running. */
 export const isSpeechModelBusyError = (error: unknown) =>
   isEnvironmentRequestInvalidError(error) && error.reason === "speech_busy";

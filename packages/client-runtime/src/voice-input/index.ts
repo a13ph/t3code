@@ -3,6 +3,8 @@ export {
   resolveVoiceInputState,
   MICROPHONE_PERMISSION_ERROR,
   voiceInputBlocksSubmission,
+  voiceInputHoldsMicrophone,
+  voiceRetryReleasesSend,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceInputErrorCode,
@@ -34,7 +36,6 @@ export {
   removeEnvironmentSpeechModel,
   selectEnvironmentSpeechModel,
   prewarmEnvironmentSpeech,
-  isSpeechRefusedError,
   unloadEnvironmentSpeechModel,
   transcribeEnvironmentPcm,
   updateEnvironmentSpeechAcceleration,
@@ -52,6 +53,7 @@ export {
 export { openSpeechStream } from "./stream.ts";
 export {
   isRetryableTranscriptionError,
+  isSpeechRefusedError,
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
   type PreparedVoiceTranscription,

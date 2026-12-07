@@ -20,6 +20,14 @@ internal suspend fun <T> withRecordedPcm(
   uri: String,
   transcribe: suspend (File) -> T
 ): T {
+  // A live recording is already the PCM a decoder would produce, and no extractor opens it.
+  val live = Uri.parse(uri).path?.takeIf { it.endsWith(".pcm") }?.let(::File)
+  if (live != null) {
+    requireCompleteAudio(live.length() > 0 && live.length() % 2 == 0L) {
+      "The recording did not contain complete audio samples."
+    }
+    return transcribe(live)
+  }
   val pcm = File.createTempFile("dictation-", ".pcm", context.cacheDir)
   try {
     try {

@@ -374,6 +374,70 @@ describe("global voice input", () => {
     }
   });
 
+  it("gives a queued send back when retries go on, and still delivers the text", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, prepare } = createSession();
+      const transcribe = vi.fn(async () => "spoken text");
+      for (let failure = 0; failure < 6; failure += 1)
+        transcribe.mockRejectedValueOnce(new Error("Connection reset"));
+      prepare.mockResolvedValueOnce({ locale: "en-US", transcribe });
+      let draft = "";
+      const send = vi.fn();
+      await session.start(
+        createVoiceInputTarget(
+          "first",
+          () => draft,
+          (text) => {
+            draft = text;
+          },
+          { start: 0, end: 0 },
+        ),
+      );
+      session.queueSend("first", send);
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(session.getSnapshot().pendingSendOwnerKey).toBe("first");
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(session.getSnapshot().pendingSendOwnerKey).toBeNull();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(draft).toBe("spoken text");
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a failed take when another draft asks for the microphone", async () => {
+    const { session, recorder, prepare } = createSession();
+    const transcribe = vi
+      .fn(async () => "spoken text")
+      .mockRejectedValueOnce(
+        new VoiceTranscriptionError({
+          code: "transcription-failed",
+          message: "No model",
+          retryable: false,
+        }),
+      );
+    prepare.mockResolvedValueOnce({ locale: "en-US", transcribe });
+    const drafts: Record<string, string> = { first: "", second: "" };
+    const target = (owner: string) =>
+      createVoiceInputTarget(
+        owner,
+        () => drafts[owner]!,
+        (text) => {
+          drafts[owner] = text;
+        },
+        { start: 0, end: 0 },
+      );
+    await session.start(target("first"));
+    await session.controller.stop();
+    expect(session.getSnapshot().state.recordingKept).toBe(true);
+    await session.start(target("second"));
+    expect(recorder.record).toHaveBeenCalledOnce();
+    await session.retry();
+    expect(drafts).toEqual({ first: "spoken text", second: "" });
+  });
+
   it("finishes the original draft at the recording limit while it is off screen", async () => {
     const { session, recorder } = createSession();
     const commit = vi.fn();

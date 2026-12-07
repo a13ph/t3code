@@ -126,6 +126,14 @@ describe("getLocalVoiceTranscriber", () => {
     expect(mocks.transcribe).toHaveBeenCalledWith("file:///voice.m4a", locale);
   });
 
+  it("downloads the speech model again for a take whose first download failed", async () => {
+    mocks.prepare.mockReset();
+    mocks.prepare
+      .mockRejectedValueOnce(Object.assign(new Error("offline"), { code: "Network" }))
+      .mockResolvedValue("sv-SE");
+    expect(await transcribeOnce()).toEqual({ text: "Hej världen.", locale: "sv-SE" });
+  });
+
   it("records while Apple prepares its speech model and transcribes once it is ready", async () => {
     const nativePrepare = Promise.withResolvers<string | null>();
     mocks.prepare.mockReturnValue(nativePrepare.promise);

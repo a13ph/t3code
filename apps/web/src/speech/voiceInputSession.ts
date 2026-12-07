@@ -3,6 +3,8 @@ import {
   VoiceInputController,
   resolveVoiceInputState,
   voiceInputBlocksSubmission,
+  voiceInputHoldsMicrophone,
+  voiceRetryReleasesSend,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceRecordingHandler,
@@ -310,6 +312,7 @@ export class VoiceInputSession {
       },
       onStateChange: (state) => {
         if (this.disposed) return;
+        if (voiceRetryReleasesSend(state)) this.pendingSubmission = null;
         const recordingStartedAt =
           state.phase !== "recording" ? null : (this.snapshot.recordingStartedAt ?? Date.now());
         this.publish({
@@ -335,7 +338,9 @@ export class VoiceInputSession {
   }
 
   connect(prepared: PreparedConnection): void {
+    if (this.prepared === prepared) return;
     this.prepared = prepared;
+    this.controller.connectionChanged();
   }
 
   get state(): VoiceInputState {
@@ -376,7 +381,7 @@ export class VoiceInputSession {
   ): Promise<void> {
     if (this.disposed) return Promise.resolve();
     const busyElsewhere =
-      voiceInputBlocksSubmission(this.controller.currentState) &&
+      voiceInputHoldsMicrophone(this.controller.currentState) &&
       this.target?.ownerKey !== target.ownerKey;
     if (busyElsewhere) return Promise.resolve();
     this.pendingSubmission = null;

@@ -10,6 +10,7 @@ import {
   speechModelDownloadErrorDetail,
   VoiceTranscriptionError,
   voiceInputBlocksSubmission,
+  voiceInputHoldsMicrophone,
 } from "@t3tools/client-runtime/voice-input";
 import type {
   EnvironmentPresentation as BaseEnvironmentPresentation,
@@ -284,8 +285,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const rawAudio = voiceInputBlocksSubmission(state)
     ? Boolean(snapshot.target?.attachRecording)
     : !retryingDictation && rawAudioChoice === true && input.acceptsAudio === true;
-  // One microphone: another draft's recording leaves this editor without voice input until it ends.
-  const busyElsewhere = !owns && voiceInputBlocksSubmission(snapshot.state);
+  // One microphone: another draft's take leaves this editor without voice input until it ends.
+  const busyElsewhere = !owns && voiceInputHoldsMicrophone(snapshot.state);
 
   const startRequestRef = useRef(0);
   const grantedPressRef = useRef<{ readonly owner: string; readonly settle: () => void } | null>(
@@ -604,7 +605,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   );
 
   const start = useStableCallback(async () => {
-    if (latestRef.current.input.disabled || (session && voiceInputBlocksSubmission(session.state)))
+    if (
+      busyElsewhere ||
+      latestRef.current.input.disabled ||
+      (session && voiceInputBlocksSubmission(session.state))
+    )
       return;
     if (session && session !== destinationSession) {
       if (retryingDictation) return session.start(createTarget());

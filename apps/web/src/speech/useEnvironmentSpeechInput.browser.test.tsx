@@ -16,7 +16,7 @@ import {
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 
-import { act, render, stubGlobal } from "../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
 import type { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
@@ -300,6 +300,7 @@ function Probe(props: {
   readonly persistent?: boolean;
   readonly acceptsAudio?: boolean;
   readonly disabled?: boolean;
+  readonly allowDraftEdits?: boolean;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -308,6 +309,7 @@ function Probe(props: {
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
     disabled: props.disabled,
+    allowDraftEdits: props.allowDraftEdits === true,
     acceptsAudio: props.acceptsAudio === true,
     attachAudio: mocks.committed,
     persistentDraft: props.persistent
@@ -770,6 +772,48 @@ it("retries a dictation by itself while its destination is offline", async () =>
   await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce(), 5_000);
   expect(mocks.committed).toHaveBeenCalledWith("recovered", expect.anything());
   expect(mocks.microphoneRequests).toHaveLength(1);
+});
+
+it("keeps a failed take when another draft asks for the microphone", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [
+    new VoiceTranscriptionError({
+      code: "transcription-failed",
+      message: "No model",
+      retryable: false,
+    }),
+    "recovered",
+  ];
+  await using screen = await render(<Probe ownerKey="thread-a" persistent />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.voice.state.recordingKept).toBe(true);
+  await screen.rerender(<Probe ownerKey="thread-b" persistent />);
+  expect(mocks.voice.busyElsewhere).toBe(true);
+  await act(() => mocks.voice.start());
+  expect(mocks.microphoneRequests).toHaveLength(1);
+  await screen.rerender(<Probe ownerKey="thread-a" persistent />);
+  await act(() => mocks.voice.start());
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("recovered", expect.anything());
+});
+
+it("gives a queued send back when retries go on, so the draft can be edited", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = Array.from({ length: 9 }, () => new Error("Offline"));
+  const submit = vi.fn();
+  await using _screen = await render(<Probe allowDraftEdits />);
+  await act(() => mocks.voice.start());
+  using _timers = fakeTimers();
+  await act(async () => {
+    mocks.voice.submitAfterDictation(submit);
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  expect(mocks.voice.freezesEditor).toBe(true);
+  await act(() => vi.advanceTimersByTimeAsync(20_000));
+  expect(mocks.voice.state.retrying).toBeDefined();
+  expect(mocks.voice.freezesEditor).toBe(false);
+  await act(() => mocks.voice.cancel());
+  expect(submit).not.toHaveBeenCalled();
 });
 
 it("records again after its only editor was replaced mid-recording", async () => {

@@ -63,6 +63,7 @@ export async function getLocalVoiceTranscriber(): Promise<VoiceTranscriber | nul
         locale: prepared.locale,
         ...(module.LiveVoiceRecorder && startLive
           ? {
+              liveFailureStopsRecording: true as const,
               start: (uri: string, { signal }: { signal: AbortSignal }) =>
                 recognize(module, signal, (id) =>
                   startLive(id, uri, prepared.locale, prepared.mode),

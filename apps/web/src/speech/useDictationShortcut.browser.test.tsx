@@ -160,7 +160,7 @@ it("leaves a retrying take alone on Escape", async () => {
   const state = {
     ...speech.state,
     phase: "transcribing" as const,
-    retrying: { message: "Live transcription stopped responding." },
+    retrying: { message: "Live transcription stopped responding.", failures: 1 },
   };
   await using _screen = await render(<Probe speech={{ ...speech, state }} />);
   const event = escape();

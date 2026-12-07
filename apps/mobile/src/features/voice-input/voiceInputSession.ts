@@ -1,6 +1,8 @@
 import {
   VoiceInputController,
   voiceInputBlocksSubmission,
+  voiceInputHoldsMicrophone,
+  voiceRetryReleasesSend,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceRecordingHandler,
@@ -263,7 +265,10 @@ export class VoiceInputSession {
   start(target: VoiceInputTarget): Promise<void> {
     const rawAudio = Boolean(target.recordingHandler);
     if (!this.dependencies.canStart(rawAudio)) return Promise.resolve();
-    if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();
+    const { currentState } = this.controller;
+    if (voiceInputBlocksSubmission(currentState)) return Promise.resolve();
+    if (voiceInputHoldsMicrophone(currentState) && this.ownerKey !== target.ownerKey)
+      return Promise.resolve();
     this.pendingSend = null;
     this.transcript = null;
     this.target = target;
@@ -301,13 +306,15 @@ export class VoiceInputSession {
       }
     }
     const pendingSend = this.pendingSend;
-    const sendStep = pendingSend
-      ? resolvePendingDictationSend({
-          phase: state.phase,
-          committed: pendingSend.committed,
-          sameOwner: pendingSend.ownerKey === this.ownerKey,
-        })
-      : null;
+    const sendStep = !pendingSend
+      ? null
+      : voiceRetryReleasesSend(state)
+        ? "clear"
+        : resolvePendingDictationSend({
+            phase: state.phase,
+            committed: pendingSend.committed,
+            sameOwner: pendingSend.ownerKey === this.ownerKey,
+          });
     if (sendStep === "send" || sendStep === "clear") this.pendingSend = null;
     if (state.phase === "idle" && this.target?.recordingHandler) this.target = null;
     this.publish({

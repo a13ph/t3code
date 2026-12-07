@@ -111,6 +111,7 @@ export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
       "rejected-key",
       "rate-limit",
       "model-unavailable",
+      "rejected-audio",
       "unavailable",
     ]),
   },
@@ -119,6 +120,8 @@ export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
   override get message() {
     const name = CLOUD_SPEECH_PROVIDER_NAMES[this.provider];
     switch (this.reason) {
+      case "rejected-audio":
+        return `${name} did not accept this recording. It may be too long or too short.`;
       case "missing-key":
         return `Add your ${name} API key in Settings → Voice.`;
       case "key-changed":

@@ -57,9 +57,11 @@ async function prepareVoiceTranscription(
   }
 
   let locale = locales[0]!;
-  const model = prepareLocales(native, locales, signal).then((supported) => {
-    locale = supported;
-  });
+  const prepareModel = (signal: AbortSignal) =>
+    prepareLocales(native, locales, signal).then((supported) => {
+      locale = supported;
+    });
+  let model = prepareModel(signal);
   // Recorder setup can fail before either consumer observes the model.
   void model.catch(() => {});
 
@@ -84,8 +86,16 @@ async function prepareVoiceTranscription(
       await ready(signal);
       return null;
     },
-    transcribe: async (uri, options) =>
-      transcribeVoiceRecording(native, uri, await ready(options.signal), options),
+    transcribe: async (uri, options) => {
+      // A failed download is tried again by each attempt.
+      const resolved = await ready(options.signal).catch(() => {
+        throwIfVoiceTranscriptionAborted(options.signal);
+        model = prepareModel(options.signal);
+        void model.catch(() => {});
+        return ready(options.signal);
+      });
+      return transcribeVoiceRecording(native, uri, resolved, options);
+    },
   };
 }
 

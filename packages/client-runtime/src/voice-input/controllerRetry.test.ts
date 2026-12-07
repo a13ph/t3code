@@ -7,7 +7,13 @@ import {
   type VoiceInputControllerDependencies,
   type VoiceInputState,
 } from "./controller.ts";
-import { VoiceTranscriptionError, type PreparedVoiceTranscription } from "./transcription.ts";
+import { EnvironmentRequestInvalidError, EnvironmentScopeRequiredError } from "@t3tools/contracts";
+import { RemoteEnvironmentAuthUndeclaredStatusError } from "../rpc/http.ts";
+import {
+  isRetryableTranscriptionError,
+  VoiceTranscriptionError,
+  type PreparedVoiceTranscription,
+} from "./transcription.ts";
 
 const TAKE = "file:///take.wav";
 
@@ -149,11 +155,11 @@ describe("a take whose transcription fails", () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(take.controller.currentState.phase).toBe("transcribing");
     expect(take.deleted).toEqual([]);
-    // Waits grow to 30 seconds and stay there, so a long outage is not hammered.
-    expect(transcribe.mock.calls.length).toBeLessThan(30);
+    // Waits grow to 5 minutes and stay there, so a long outage is not hammered.
+    expect(transcribe.mock.calls.length).toBeLessThan(13);
 
     loaded = true;
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
     await stopped;
     expect(take.text()).toBe("every word");
   });
@@ -232,5 +238,127 @@ describe("a take whose transcription fails", () => {
     take.recorder.stop.mockRejectedValue(new Error("already released"));
     await take.controller.stop();
     expect(take.text()).toBe("every word");
+  });
+
+  it("sends a waiting take at once when its destination reconnects", async () => {
+    let online = false;
+    const transcribe = vi.fn(async () => {
+      if (!online) throw failed("Environment offline");
+      return "every word";
+    });
+    const take = setup({ transcribe });
+    await take.controller.start();
+    const stopped = take.controller.stop();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    online = true;
+    take.controller.connectionChanged();
+    await settle();
+    await stopped;
+    expect(take.text()).toBe("every word");
+  });
+
+  it("ends an attempt that a reconnect left behind and sends the take again", async () => {
+    const transcribe = vi
+      .fn<PreparedVoiceTranscription["transcribe"]>()
+      .mockImplementationOnce(
+        (_uri, { signal }) =>
+          new Promise((_resolve, reject) =>
+            signal.addEventListener("abort", () => reject(new Error("aborted"))),
+          ),
+      )
+      .mockResolvedValueOnce("every word");
+    const take = setup({ transcribe });
+    await take.controller.start();
+    const stopped = take.controller.stop();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    take.controller.connectionChanged();
+    await vi.advanceTimersByTimeAsync(30_000);
+    // It may still answer over a request of its own.
+    expect(transcribe).toHaveBeenCalledOnce();
+    take.controller.connectionChanged();
+    await vi.advanceTimersByTimeAsync(31_000);
+    await stopped;
+    expect(transcribe).toHaveBeenCalledTimes(2);
+    expect(take.text()).toBe("every word");
+  });
+
+  it("does not offer a take again once its text is in the draft", async () => {
+    const take = setup(
+      { transcribe: async () => "every word" },
+      {
+        onDraftCommitted: () => {
+          throw new Error("The queued message could not be sent.");
+        },
+      },
+    );
+    await take.controller.start();
+    await take.controller.stop();
+    expect(take.text()).toBe("every word");
+    expect(take.controller.currentState.phase).toBe("error");
+    expect(take.controller.currentState.recordingKept).toBeUndefined();
+    expect(take.deleted).toEqual([TAKE]);
+  });
+
+  it("shows a kept take again when its retry is cancelled before it starts", async () => {
+    const released = Promise.withResolvers<undefined>();
+    const take = setup(
+      { transcribe: vi.fn().mockRejectedValueOnce(failed("No model.", false)) },
+      { releaseRecording: async () => Promise.reject(new Error("still in use")) },
+    );
+    await take.controller.start();
+    take.recorder.stop.mockResolvedValueOnce(undefined).mockReturnValueOnce(released.promise);
+    const stopped = take.controller.stop();
+    await settle();
+    expect(take.controller.currentState.phase).toBe("error");
+    const retry = take.controller.start();
+    expect(take.controller.currentState.phase).toBe("preparing");
+    take.controller.cancel();
+    expect(take.controller.currentState).toMatchObject({ phase: "error", recordingKept: true });
+    released.resolve(undefined);
+    await Promise.all([stopped, retry]);
+    expect(take.deleted).toEqual([]);
+    take.controller.cancel();
+    expect(take.controller.currentState.phase).toBe("idle");
+    expect(take.deleted).toEqual([TAKE]);
+  });
+
+  it("finishes the take when its failed live transcription has stopped the microphone", async () => {
+    let failStream!: (error: unknown) => void;
+    const take = setup({
+      liveFailureStopsRecording: true,
+      start: () => new Promise((_resolve, reject) => (failStream = reject)),
+      transcribe: async () => "words so far",
+    });
+    await take.controller.start();
+    failStream(failed("On-device speech is busy."));
+    await settle();
+    expect(take.text()).toBe("words so far");
+    expect(take.controller.currentState).toMatchObject({
+      phase: "error",
+      errorCode: "interrupted",
+    });
+  });
+
+  it("repeats only failures that waiting can fix", () => {
+    const status = (code: number) =>
+      new RemoteEnvironmentAuthUndeclaredStatusError({ requestUrl: "https://host", status: code });
+    const invalid = (reason: "speech_busy" | "invalid_audio") =>
+      new EnvironmentRequestInvalidError({ code: "invalid_request", reason, traceId: "trace" });
+    expect(
+      [new Error("reset"), status(502), status(429), invalid("speech_busy")].map(
+        isRetryableTranscriptionError,
+      ),
+    ).toEqual([true, true, true, true]);
+    expect(
+      [
+        status(413),
+        invalid("invalid_audio"),
+        new EnvironmentScopeRequiredError({
+          code: "insufficient_scope",
+          requiredScope: "orchestration:operate",
+          traceId: "trace",
+        }),
+      ].map(isRetryableTranscriptionError),
+    ).toEqual([false, false, false]);
   });
 });

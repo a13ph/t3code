@@ -8,7 +8,7 @@ const RETRYING: VoiceInputState = {
   phase: "transcribing",
   error: null,
   errorAction: null,
-  retrying: { message: "Live transcription stopped responding." },
+  retrying: { message: "Live transcription stopped responding.", failures: 1 },
 };
 
 function actions() {
