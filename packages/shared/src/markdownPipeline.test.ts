@@ -12,6 +12,7 @@ import {
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
   remarkAssistantInsights,
 } from "./markdownPipeline.ts";
+import { chatHastSanitizer, sanitizeChatHast } from "./markdownHast.ts";
 
 it.each([["default", CHAT_MARKDOWN_REMARK_PLUGINS]] as const)(
   "preserves bare URL boundaries (%s)",
@@ -237,6 +238,51 @@ it("groups streaming bodies and several insights without losing code or headings
       { type: "paragraph", children: [{ type: "text", value: "Still " }, { type: "strong" }] },
     ],
   });
+});
+
+const hrefsAfterSanitizing = (markdown: string, sanitize: typeof sanitizeChatHast) => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true });
+  const hrefs: unknown[] = [];
+  const visit = (node: {
+    tagName?: string;
+    properties?: { href?: unknown };
+    children?: unknown[];
+  }) => {
+    if (node.tagName === "a") hrefs.push(node.properties?.href);
+    for (const child of node.children ?? []) visit(child as typeof node);
+  };
+  visit(sanitize(processor.runSync(processor.parse(markdown)) as never) as never);
+  return hrefs;
+};
+
+it("keeps links of the extra protocols a caller passes, and only those", () => {
+  const markdown = "[a](notes://n1) <notes://n2> [b](wiki://w1) [c](javascript:alert(1))";
+  expect(hrefsAfterSanitizing(markdown, sanitizeChatHast)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(hrefsAfterSanitizing(markdown, chatHastSanitizer(["notes"]))).toEqual([
+    "notes://n1",
+    "notes://n2",
+    undefined,
+    undefined,
+  ]);
+  // Script and data schemes stay out even when a caller passes them.
+  expect(
+    hrefsAfterSanitizing(markdown, chatHastSanitizer(["javascript", "data", "Bad Name"])),
+  ).toEqual([undefined, undefined, undefined, undefined]);
+});
+
+it("returns one sanitizer per set of extra protocols", () => {
+  expect(chatHastSanitizer([])).toBe(sanitizeChatHast);
+  expect(chatHastSanitizer(["javascript"])).toBe(sanitizeChatHast);
+  expect(chatHastSanitizer(["b", "a"])).toBe(chatHastSanitizer(["a", "b", "a"]));
+  expect(chatHastSanitizer(["a"])).not.toBe(chatHastSanitizer(["b"]));
 });
 
 it("preserves in-app thread links through the shared Markdown sanitizer", () => {

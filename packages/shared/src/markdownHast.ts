@@ -259,6 +259,34 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
 export const sanitizeChatHast = (tree: Root): Root =>
   sanitize(tree, CHAT_MARKDOWN_SANITIZE_SCHEMA) as Root;
 
+const SAFE_EXTRA_PROTOCOL = /^[a-z][a-z0-9+.-]*$/;
+const UNSAFE_PROTOCOLS = new Set(["javascript", "vbscript", "data", "blob"]);
+const sanitizersByProtocols = new Map<string, (tree: Root) => Root>();
+
+/**
+ * `sanitizeChatHast` with `extraHrefProtocols` also kept on links, such as the schemes connected
+ * servers resolve. Script and data schemes are never added. One function per set of protocols.
+ */
+export function chatHastSanitizer(extraHrefProtocols: Iterable<string>): (tree: Root) => Root {
+  const extra = [...new Set(extraHrefProtocols)]
+    .filter((protocol) => SAFE_EXTRA_PROTOCOL.test(protocol) && !UNSAFE_PROTOCOLS.has(protocol))
+    .sort();
+  if (extra.length === 0) return sanitizeChatHast;
+  const key = extra.join(",");
+  const cached = sanitizersByProtocols.get(key);
+  if (cached) return cached;
+  const schema = {
+    ...CHAT_MARKDOWN_SANITIZE_SCHEMA,
+    protocols: {
+      ...CHAT_MARKDOWN_SANITIZE_SCHEMA.protocols,
+      href: [...CHAT_MARKDOWN_SANITIZE_SCHEMA.protocols.href, ...extra],
+    },
+  } satisfies Schema;
+  const sanitizer = (tree: Root): Root => sanitize(tree, schema) as Root;
+  sanitizersByProtocols.set(key, sanitizer);
+  return sanitizer;
+}
+
 export type ChatMarkdownImageProperties = {
   readonly src?: unknown;
   readonly dataLocalSrc?: unknown;
