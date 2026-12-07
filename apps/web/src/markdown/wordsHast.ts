@@ -688,7 +688,7 @@ const link = (href: string, label: string, properties: Element["properties"] = {
   children: [{ type: "text", value: label }],
 });
 
-/** A note's wikilinks (remarkWikilinks), each a link carrying its target as written. */
+/** A note's wikilinks, as remarkWikilinks makes them: links carrying the target as written. */
 function wikilinkParts(value: string): Array<string | Element> {
   const parts: Array<string | Element> = [];
   let offset = 0;
@@ -706,7 +706,10 @@ function wikilinkParts(value: string): Array<string | Element> {
   return parts;
 }
 
-/** Links in text: wikilinks, absolute file paths (remarkLinkAbsoluteFilePaths), then a change request's references. */
+/**
+ * Links in text: a note's wikilinks, absolute file paths (remarkLinkAbsoluteFilePaths), then a
+ * change request's references.
+ */
 function linkText(value: string, walk: Walk): ElementContent[] | null {
   let parts: ElementContent[] = [];
   for (const piece of walk.options.extensions.wikilinks ? wikilinkParts(value) : [value]) {

@@ -1305,7 +1305,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               return replaceFileSurface(current, surfaceId, {
                 ...source,
                 revealLine: normalizeRevealLine(line),
-                revealRequestId: source.revealRequestId + 1,
+                revealRequestId: ++lastFileRevealRequestId,
               });
             }
             const back = [...(source.back ?? []), historyEntryOf(source)].slice(-MAX_FILE_HISTORY);
@@ -1313,7 +1313,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               ...(fileSurface(
                 relativePath,
                 normalizeRevealLine(line),
-                1,
+                ++lastFileRevealRequestId,
                 environmentId,
               ) as FileSurface),
               back,

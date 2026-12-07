@@ -98,9 +98,15 @@ describe("rightPanelStore file tab history", () => {
 
   it("reveals a line without new history for a link to the same file", () => {
     const store = useRightPanelStore.getState();
+    const revealRequestId = () => {
+      const surface = state().surfaces[0];
+      return surface?.kind === "file" ? surface.revealRequestId : 0;
+    };
     store.openFile(refA, "a.md");
+    const opened = revealRequestId();
     store.navigateFile(refA, "file:a.md", "a.md", 9);
-    expect(state().surfaces[0]).toMatchObject({ revealLine: 9, revealRequestId: 2 });
+    expect(state().surfaces[0]).toMatchObject({ revealLine: 9 });
+    expect(revealRequestId()).toBeGreaterThan(opened);
     expect(state().surfaces[0]).not.toHaveProperty("back");
   });
 
