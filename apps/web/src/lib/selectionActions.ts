@@ -60,7 +60,8 @@ export function observeSelectionActions({
    * the spot where a following click lands.
    */
   immediateMultiClick?: boolean;
-  onSelection: (pointer: SelectionActionPoint | null) => void;
+  /** `released` is true when a mouse release made the selection, its pointer withheld or not. */
+  onSelection: (pointer: SelectionActionPoint | null, released: boolean) => void;
   onDismiss: (reason: "interaction" | "cancel") => void;
 }) {
   const document = element.ownerDocument;
@@ -70,6 +71,7 @@ export function observeSelectionActions({
   let dismissed = false;
   let restorable = false;
   let pointer: SelectionActionPoint | null = null;
+  let released = false;
   let timer: number | null = null;
   let frame: number | null = null;
 
@@ -83,7 +85,7 @@ export function observeSelectionActions({
   };
   const cancel = () => {
     cancelPending();
-    pointerDown = gestureActive = false;
+    pointerDown = gestureActive = released = false;
     pointer = null;
     dismissed = true;
     restorable = false;
@@ -103,7 +105,7 @@ export function observeSelectionActions({
       timer = null;
       frame = view.requestAnimationFrame(() => {
         frame = null;
-        onSelection(pointer);
+        onSelection(pointer, released);
       });
     }, delay);
   };
@@ -116,7 +118,7 @@ export function observeSelectionActions({
     cancelPending();
     pointerDown = event.button === 0;
     const inside = element.contains(event.target as Node);
-    gestureActive = false;
+    gestureActive = released = false;
     dismissed = true;
     restorable = false;
     pointer = null;
@@ -139,6 +141,7 @@ export function observeSelectionActions({
     pointerDown = false;
     if (!gestureActive) return;
     gestureActive = false;
+    released = true;
     const multiClick = event.detail >= 2;
     pointer = multiClick && immediateMultiClick ? null : { x: event.clientX, y: event.clientY };
     schedule(multiClick && !immediateMultiClick ? SELECTION_MULTI_CLICK_INTERVAL_MS : 0);
@@ -155,7 +158,7 @@ export function observeSelectionActions({
       dismiss();
     } else if (!pointerDown) {
       cancelPending();
-      gestureActive = false;
+      gestureActive = released = false;
       pointer = null;
       dismissed = false;
     }
@@ -169,6 +172,7 @@ export function observeSelectionActions({
     // Autoscroll during a drag must not cancel that gesture's eventual release.
     if (!pointerDown) {
       pointer = null;
+      released = false;
       if (restoreAfterScroll && !dismissed && restorable) schedule(SELECTION_SCROLL_SETTLE_MS);
       else dismissed = true;
     }

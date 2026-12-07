@@ -606,7 +606,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Rich text composer`]
       : []),
     ...(settings.citeOnSelection !== DEFAULT_UNIFIED_SETTINGS.citeOnSelection
-      ? [gt("Cite on selection")]
+      ? [gt`Cite on selection`]
       : []),
     ...(settings.sendShortcut !== DEFAULT_UNIFIED_SETTINGS.sendShortcut ? [gt`Send shortcut`] : []),
     ...(settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior
@@ -1305,7 +1305,7 @@ export function ChatSettingsPanel() {
           resetAction={
             settings.citeOnSelection !== DEFAULT_UNIFIED_SETTINGS.citeOnSelection ? (
               <SettingResetButton
-                ariaLabel={gt("Reset cite on selection to default")}
+                ariaLabel={gt`Reset cite on selection to default`}
                 onClick={() =>
                   updateSettings({ citeOnSelection: DEFAULT_UNIFIED_SETTINGS.citeOnSelection })
                 }
@@ -1316,7 +1316,7 @@ export function ChatSettingsPanel() {
             <Switch
               checked={settings.citeOnSelection}
               onCheckedChange={(checked) => updateSettings({ citeOnSelection: Boolean(checked) })}
-              aria-label={gt("Cite on selection")}
+              aria-label={gt`Cite on selection`}
             />
           }
         />

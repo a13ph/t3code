@@ -61,7 +61,7 @@ export function AssistantSelectionToolbar({
   useEffect(() => {
     if (!viewport) return;
     const clear = () => setSelection(null);
-    const update = (pointer: SelectionActionPoint | null) => {
+    const update = (pointer: SelectionActionPoint | null, released: boolean) => {
       const nativeSelection = window.getSelection();
       const captured = captureAssistantTextSelection(viewport, nativeSelection);
       const messageId = captured?.source.dataset.assistantCitationSource;
@@ -130,7 +130,7 @@ export function AssistantSelectionToolbar({
       };
       // Only a mouse release cites at once. Keyboard and scroll-restored selections keep the
       // button, so extending a selection with Shift+arrows does not cite every step.
-      if (pointer !== null && citeOnRelease(citation, sourceAnchor)) {
+      if (released && citeOnRelease(citation, sourceAnchor)) {
         window.getSelection()?.removeAllRanges();
         actionsRef.current?.cancel();
         clear();
