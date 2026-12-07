@@ -21615,5 +21615,10 @@
   "d530dbf2f3a56a2a": "Read-only: editing a file outside the project needs file write and terminal access on this server.",
   "11973130e4229a8a": "Gaming PC",
   "febf738a3e059f81": "Work PC",
-  "6fa8196e82ab0663": "Home server"
+  "6fa8196e82ab0663": "Home server",
+  "b852693338a22c42": "Previous thread",
+  "6d6433257824d54e": ["Previous: ", ["label"]],
+  "b9064e54c3136ab4": "Next thread",
+  "8211fc9e15072b58": ["Next: ", ["label"]],
+  "6204400d80088898": "Next threads"
 }

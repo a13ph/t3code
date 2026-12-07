@@ -6,6 +6,7 @@ import {
   resolvedLinkHref,
   resolvedLinkPlaceholder,
   resolvedLinkTooltipLines,
+  resolvesThreadContext,
   resolvesWikilinks,
 } from "./resolvedLinks.ts";
 
@@ -107,9 +108,17 @@ describe("resolvesWikilinks", () => {
   });
 });
 
+describe("resolvesThreadContext", () => {
+  it("is true only for a server announcing the thread key", () => {
+    expect(resolvesThreadContext({ linkSchemes: ["notes", " Thread "] })).toBe(true);
+    expect(resolvesThreadContext({ linkSchemes: ["notes", "wikilink"] })).toBe(false);
+    expect(resolvesThreadContext(undefined)).toBe(false);
+  });
+});
+
 describe("linkSchemesOf", () => {
-  it("leaves out the wikilink scheme, which names no chat link", () => {
-    expect(linkSchemesOf([{ linkSchemes: ["notes", "wikilink"] }])).toEqual(["notes"]);
+  it("leaves out the wikilink and thread keys, which name no chat link", () => {
+    expect(linkSchemesOf([{ linkSchemes: ["notes", "wikilink", "thread"] }])).toEqual(["notes"]);
   });
 
   it("joins every server's schemes, lower case and sorted", () => {

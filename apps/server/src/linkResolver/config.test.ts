@@ -16,6 +16,19 @@ describe("decodeLinkResolvers", () => {
     }),
   );
 
+  it.effect("takes the wikilink and thread keys beside the link schemes", () =>
+    Effect.gen(function* () {
+      const resolvers = yield* decodeLinkResolvers(
+        '{"notes": ["prog"], "wikilink": ["prog"], "thread": ["prog", "--threads"]}',
+      );
+      expect(resolvers).toEqual({
+        notes: ["prog"],
+        wikilink: ["prog"],
+        thread: ["prog", "--threads"],
+      });
+    }),
+  );
+
   it.effect("is unset when the variable is unset or blank", () =>
     Effect.gen(function* () {
       expect(yield* decodeLinkResolvers(undefined)).toBeUndefined();
