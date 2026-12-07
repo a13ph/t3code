@@ -61,6 +61,18 @@
             fetcherVersion = 4;
             hash = base.pnpmDepsHash;
           };
+          # The recipe swaps the dev server's "localhost" for 127.0.0.1 in
+          # apps/web/vite.config.ts; v0.1.14 already binds 127.0.0.1, so the
+          # swap only warns here instead of failing the build.
+          postPatch =
+            let
+              patched =
+                lib.replaceStrings
+                  [ "--replace-fail 'const host = explicitHost" ]
+                  [ "--replace-warn 'const host = explicitHost" ]
+                  prev.postPatch;
+            in
+            lib.throwIf (patched == prev.postPatch) "the recipe's postPatch no longer swaps the vite host" patched;
           # node-pty 1.2 ships a linux-x64 prebuild, so its install script
           # skips node-gyp. The prebuild cannot find libstdc++ (the recipe
           # sets dontPatchELF), the server exits at start and the desktop
