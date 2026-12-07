@@ -710,6 +710,43 @@ describe("buildThreadFeed", () => {
     },
   );
 
+  it("keeps the final reply when only a reply inside the fold restates it", () => {
+    const at = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
+    const reply = (id: string, text: string, ordinal: number, final: boolean) => ({
+      ...assistantMessage(at(ordinal)),
+      ...base(id, at(ordinal), ordinal),
+      type: "assistant_message" as const,
+      messageId: MessageId.make(`message-${id}`),
+      text,
+      streaming: false,
+      ...(final ? { phase: "final_answer" as const } : {}),
+    });
+    const stopHook: OrchestrationV2TurnItem = {
+      ...base("stop-hook", at(3), 3),
+      type: "notification",
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: "Stop hook asked Claude to continue",
+    };
+    const feed = buildThreadFeed(
+      [
+        userMessage(at(0)),
+        command(at(1)),
+        reply("first", brief, 2, true),
+        stopHook,
+        reply("restated", brief, 4, false),
+        command(at(5)),
+        reply("done", "Done.", 6, false),
+      ].map((item, index) => projected(item, index)),
+    );
+    const shown = deriveThreadFeedPresentation(feed, null, new Set(), new Set(), null, false);
+    expect(
+      shown.some(
+        (entry) => entry.type === "message" && entry.message.id === MessageId.make("message-first"),
+      ),
+    ).toBe(true);
+  });
+
   describe("a report sent with send_to_user", () => {
     const at = (ordinal: number) => `2026-06-20T00:00:0${ordinal}.000Z`;
     const sent = (id: string, text: string, ordinal: number) =>

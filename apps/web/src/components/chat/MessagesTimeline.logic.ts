@@ -872,7 +872,15 @@ function timelineEntryReplyText(entry: TimelineEntry): string | null {
 
 function timelineEntryFinalAnswerCandidate(entry: TimelineEntry): FinalAnswerCandidate[] {
   if (entry.kind === "sent-message") {
-    return [{ id: entry.id, runId: entry.runId ?? null, text: entry.text, finalAnswer: false }];
+    return [
+      {
+        id: entry.id,
+        runId: entry.runId ?? null,
+        text: entry.text,
+        finalAnswer: false,
+        sent: true,
+      },
+    ];
   }
   if (entry.kind !== "message" || entry.message.role !== "assistant") return [];
   const item = entry.projectedItem?.item;
@@ -882,6 +890,7 @@ function timelineEntryFinalAnswerCandidate(entry: TimelineEntry): FinalAnswerCan
       runId: entry.message.runId ?? null,
       text: entry.message.text,
       finalAnswer: item?.type === "assistant_message" && item.phase === "final_answer",
+      sent: false,
     },
   ];
 }
