@@ -522,7 +522,17 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
           output={outputState.output ?? (outputState.empty ? item.summary : null)}
         />
       ) : null}
-      {item.type === "system_notice" ? <StructuredValue value={item.message} /> : null}
+      {item.type === "system_notice" ? (
+        <ChatMarkdown
+          text={item.message}
+          cwd={props.cwd}
+          threadRef={{
+            environmentId: props.environmentId,
+            threadId: props.projectedItem.sourceThreadId,
+          }}
+          lineBreaks
+        />
+      ) : null}
       {item.type === "error" ? <StructuredValue value={item.failure.message} /> : null}
       {item.type === "todo_list" ? (
         <StructuredValue
