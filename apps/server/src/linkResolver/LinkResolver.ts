@@ -4,16 +4,23 @@
 /**
  * One program per argv: after `{"ready": true}` it answers each `{"id", "scheme", "from"?,
  * "kind"?}` stdin line with one `{"id", "link"}` (or `"links"` for backlinks) line, or
- * `"unavailable": true` for "not now". Wikilink and backlinks lines go only to a wikilink program.
+ * `"unavailable": true` for "not now". Wikilink and backlinks lines go only to a wikilink program,
+ * thread lines (`"kind": "thread"`, the id a thread id) only to the program set for `thread`.
  */
 import * as NodeChildProcess from "node:child_process";
 
-import type {
-  LinkBacklinksResult,
-  LinkResolveResult,
-  LinkResolveUnavailable,
-  ResolvedLink,
-  ResolvedLinkTone,
+import {
+  EnvironmentId,
+  type LinkBacklinksResult,
+  type LinkResolveResult,
+  type LinkResolveUnavailable,
+  type LinkThreadResult,
+  type ResolvedLink,
+  type ResolvedLinkTone,
+  THREAD_CONTEXT_RESOLVER_SCHEME,
+  type ThreadChainEntry,
+  type ThreadContext,
+  ThreadId,
 } from "@t3tools/contracts";
 
 const LINK_RESOLVER_ANSWER_TIMEOUT_MS = 10_000;
@@ -55,9 +62,12 @@ export interface LinkResolverOptions {
   readonly now?: () => number;
 }
 
-type LookupKind = "resolve" | "backlinks";
+type LookupKind = "resolve" | "backlinks" | "thread";
 
-/** One request line: a link to resolve, or a note whose linking notes are wanted. */
+/**
+ * One request line: a link to resolve, a note whose linking notes are wanted, or a thread whose
+ * note and handoff chain are wanted.
+ */
 interface LookupRequest {
   readonly kind: LookupKind;
   readonly id: string;
@@ -102,6 +112,56 @@ function normalizeBacklinks(raw: unknown): ReadonlyArray<ResolvedLink> {
     if (link !== null) links.push(link);
   }
   return links;
+}
+
+// A thread context names at most one thread before its own and a few after it.
+const MAX_CHAIN_PREV = 1;
+const MAX_CHAIN_NEXT = 20;
+// Thread and environment ids are short; anything longer is not one.
+const MAX_CHAIN_ID_LENGTH = 512;
+
+/** A thread or environment id a chain entry carries, or null for anything that is not one. */
+function chainEntryId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const id = raw.trim();
+  return id !== "" && id.length <= MAX_CHAIN_ID_LENGTH && !/[\u0000-\u001f\u007f]/.test(id)
+    ? id
+    : null;
+}
+
+/**
+ * The first `max` entries of a chain that `normalizeResolvedLink` keeps, each with its thread and
+ * environment when they are ids; an environment without a thread names nothing to open.
+ */
+function normalizeChain(raw: unknown, max: number): ReadonlyArray<ThreadChainEntry> {
+  if (!Array.isArray(raw)) return [];
+  const entries: ThreadChainEntry[] = [];
+  for (const item of raw.slice(0, MAX_BACKLINKS)) {
+    if (entries.length >= max) break;
+    const link = normalizeResolvedLink(item);
+    if (link === null) continue;
+    const record = item as Record<string, unknown>;
+    const thread = chainEntryId(record.thread);
+    const environment = thread === null ? null : chainEntryId(record.environment);
+    entries.push({
+      ...link,
+      ...(thread !== null ? { thread: ThreadId.make(thread) } : {}),
+      ...(environment !== null ? { environment: EnvironmentId.make(environment) } : {}),
+    });
+  }
+  return entries;
+}
+
+/** A thread line's answer as the client may show it, or null for anything that is not one. */
+export function normalizeThreadContext(raw: unknown): ThreadContext | null {
+  const link = normalizeResolvedLink(raw);
+  if (link === null) return null;
+  const record = raw as Record<string, unknown>;
+  return {
+    ...link,
+    prev: normalizeChain(record.prev, MAX_CHAIN_PREV),
+    next: normalizeChain(record.next, MAX_CHAIN_NEXT),
+  };
 }
 
 /** The server's environment without its own settings and tokens, which a program has no use for. */
@@ -222,6 +282,8 @@ export class LinkResolverProcess {
   private ready = false;
   // Set when the running program answers a backlinks line as a plain lookup: it predates them.
   private noBacklinks = false;
+  // Set when the running program answers a thread line without its kind: it predates them.
+  private noThreadContext = false;
   private stderrWindowStart = Number.NEGATIVE_INFINITY;
   private stderrLines = 0;
   private closed = false;
@@ -272,6 +334,16 @@ export class LinkResolverProcess {
     return this.lookup({ kind: "backlinks", id: path, scheme }, (record) => ({
       links: normalizeBacklinks(record.links),
     }));
+  }
+
+  /** The note the thread `threadId` belongs to, and the threads before and after it. */
+  threadContext(threadId: string): Promise<LinkThreadResult> {
+    if (this.noThreadContext) return Promise.resolve(null);
+    return this.lookup(
+      { kind: "thread", id: threadId, scheme: THREAD_CONTEXT_RESOLVER_SCHEME },
+      // An answer without the kind is a program that knows no thread lines: no context.
+      (record) => (record.kind === "thread" ? normalizeThreadContext(record.link) : null),
+    );
   }
 
   private lookup<A>(
@@ -365,6 +437,7 @@ export class LinkResolverProcess {
     this.answeredSinceStart = false;
     this.ready = false;
     this.noBacklinks = false;
+    this.noThreadContext = false;
     this.warnedNotReady = false;
     let child: NodeChildProcess.ChildProcessWithoutNullStreams;
     try {
@@ -451,14 +524,24 @@ export class LinkResolverProcess {
         ? this.pending.findIndex((entry) => answers(record, entry.request))
         : -1;
     if (at === -1 && record !== null && record.kind === undefined) {
-      // A plain answer to a backlinks line: the program predates them, so it is not asked again.
+      // A plain answer to a backlinks or thread line: the program predates them, so it is not
+      // asked again. A thread line's answer then says no context; it is matched only to a thread
+      // line, never to another waiting lookup.
       at = this.pending.findIndex(
-        (entry) => entry.request.kind === "backlinks" && entry.request.id === record.id,
+        (entry) => entry.request.kind !== "resolve" && entry.request.id === record.id,
       );
-      if (at !== -1) {
+      const waiting = this.pending[at];
+      if (waiting?.request.kind === "backlinks") {
         this.noBacklinks = true;
         this.log(`link resolver ${this.scheme}: the program answers no backlinks lines`);
         this.settleAt(at, "unavailable");
+        return;
+      }
+      if (waiting?.request.kind === "thread") {
+        this.noThreadContext = true;
+        this.log(`link resolver ${this.scheme}: the program answers no thread lines`);
+        this.answeredSinceStart = true;
+        this.settleAt(at, { record });
         return;
       }
     }
@@ -553,14 +636,18 @@ export class LinkResolverProcess {
 
 /**
  * The `links.resolve` answer: null for a scheme this server has no program for, else what the
- * scheme's program says.
+ * scheme's program says. The thread context key names no kind of link.
  */
 export function resolveLink(
   resolvers: Readonly<Record<string, ReadonlyArray<string>>> | undefined,
   input: { readonly scheme: string; readonly id: string; readonly from?: string | undefined },
   resolverFor: typeof linkResolverFor = linkResolverFor,
 ): Promise<LinkResolveResult> {
-  if (resolvers === undefined || !Object.hasOwn(resolvers, input.scheme)) {
+  if (
+    resolvers === undefined ||
+    input.scheme === THREAD_CONTEXT_RESOLVER_SCHEME ||
+    !Object.hasOwn(resolvers, input.scheme)
+  ) {
     return Promise.resolve(null);
   }
   return resolverFor(input.scheme, resolvers[input.scheme]!).resolve(input.id, {
@@ -578,10 +665,30 @@ export function linkBacklinks(
   input: { readonly scheme: string; readonly path: string },
   resolverFor: typeof linkResolverFor = linkResolverFor,
 ): Promise<LinkBacklinksResult> {
-  if (resolvers === undefined || !Object.hasOwn(resolvers, input.scheme)) {
+  if (
+    resolvers === undefined ||
+    input.scheme === THREAD_CONTEXT_RESOLVER_SCHEME ||
+    !Object.hasOwn(resolvers, input.scheme)
+  ) {
     return Promise.resolve(null);
   }
   return resolverFor(input.scheme, resolvers[input.scheme]!).backlinks(input.path, input.scheme);
+}
+
+/**
+ * The `links.thread` answer: null when this server sets no program for thread context, else the
+ * note and handoff chain that program gives for `threadId`.
+ */
+export function linkThreadContext(
+  resolvers: Readonly<Record<string, ReadonlyArray<string>>> | undefined,
+  input: { readonly threadId: string },
+  resolverFor: typeof linkResolverFor = linkResolverFor,
+): Promise<LinkThreadResult> {
+  if (resolvers === undefined || !Object.hasOwn(resolvers, THREAD_CONTEXT_RESOLVER_SCHEME)) {
+    return Promise.resolve(null);
+  }
+  const argv = resolvers[THREAD_CONTEXT_RESOLVER_SCHEME]!;
+  return resolverFor(THREAD_CONTEXT_RESOLVER_SCHEME, argv).threadContext(input.threadId);
 }
 
 /** Starts every configured scheme's program. */

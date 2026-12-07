@@ -1,6 +1,7 @@
 import {
   isReservedLinkScheme,
   isResolvedLinkId,
+  THREAD_CONTEXT_RESOLVER_SCHEME,
   WIKILINK_RESOLVER_SCHEME,
 } from "@t3tools/contracts";
 import { unwrapResolvedLinkHref } from "@t3tools/shared/markdownHast";
@@ -47,7 +48,8 @@ export function parseResolvedLinkHref(
 
 /**
  * Every link scheme the given servers resolve for chat links, sorted, deduplicated and lower
- * case. The wikilink scheme names a resolver for notes, not a kind of link, so it is left out.
+ * case. The wikilink and thread keys name resolvers for notes and threads, not kinds of link, so
+ * they are left out.
  */
 export function linkSchemesOf(
   configs: Iterable<{ readonly linkSchemes?: ReadonlyArray<string> | undefined } | undefined>,
@@ -59,7 +61,8 @@ export function linkSchemesOf(
       if (
         RESOLVED_LINK_SCHEME.test(scheme) &&
         !isReservedLinkScheme(scheme) &&
-        scheme !== WIKILINK_RESOLVER_SCHEME
+        scheme !== WIKILINK_RESOLVER_SCHEME &&
+        scheme !== THREAD_CONTEXT_RESOLVER_SCHEME
       ) {
         schemes.add(scheme);
       }
@@ -74,6 +77,15 @@ export function resolvesWikilinks(
 ): boolean {
   return (config?.linkSchemes ?? []).some(
     (scheme) => scheme.trim().toLowerCase() === WIKILINK_RESOLVER_SCHEME,
+  );
+}
+
+/** Whether a server answers which note a thread belongs to, and its handoff chain. */
+export function resolvesThreadContext(
+  config: { readonly linkSchemes?: ReadonlyArray<string> | undefined } | null | undefined,
+): boolean {
+  return (config?.linkSchemes ?? []).some(
+    (scheme) => scheme.trim().toLowerCase() === THREAD_CONTEXT_RESOLVER_SCHEME,
   );
 }
 

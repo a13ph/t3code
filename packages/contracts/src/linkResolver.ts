@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { LOCAL_FILE_LINK_SCHEMES } from "./editor.ts";
 
 // A link scheme a server resolves through an external program: lower case, RFC 3986 grammar.
@@ -56,6 +56,13 @@ export function isResolvedLinkId(id: string): boolean {
  */
 export const WIKILINK_RESOLVER_SCHEME = "wikilink";
 
+/**
+ * The key a server's setting names for thread context: its program is asked which note a thread
+ * belongs to, and which threads come before and after it in its handoff chain. Chat never shows
+ * `<this>://` links as chips.
+ */
+export const THREAD_CONTEXT_RESOLVER_SCHEME = "thread";
+
 const LINK_RESOLVER_PATH_MAX_LENGTH = 4_096;
 
 /**
@@ -95,6 +102,12 @@ export const LinkBacklinksInput = Schema.Struct({
 });
 export type LinkBacklinksInput = typeof LinkBacklinksInput.Type;
 
+export const LinkThreadInput = Schema.Struct({
+  // A thread on the server asked.
+  threadId: ThreadId,
+});
+export type LinkThreadInput = typeof LinkThreadInput.Type;
+
 // How the client colours the mark: mapped to theme colours, never to raw colour values.
 export const ResolvedLinkTone = Schema.Literals(["normal", "muted", "warning", "danger"]);
 export type ResolvedLinkTone = typeof ResolvedLinkTone.Type;
@@ -132,3 +145,27 @@ export const LinkBacklinksResult = Schema.Union([
   Schema.Null,
 ]);
 export type LinkBacklinksResult = typeof LinkBacklinksResult.Type;
+
+// A thread before or after another in its handoff chain, named as a resolved link is, by its note.
+export const ThreadChainEntry = Schema.Struct({
+  ...ResolvedLink.fields,
+  // The thread to open; without one, the entry opens its note as a file.
+  thread: Schema.optionalKey(ThreadId),
+  // The environment holding that thread; absent for the server that answered.
+  environment: Schema.optionalKey(EnvironmentId),
+});
+export type ThreadChainEntry = typeof ThreadChainEntry.Type;
+
+// The note a thread belongs to, and its neighbours in the handoff chain.
+export const ThreadContext = Schema.Struct({
+  ...ResolvedLink.fields,
+  // The thread before this one: at most one.
+  prev: Schema.Array(ThreadChainEntry),
+  // The threads after this one, at most 20, in the program's order.
+  next: Schema.Array(ThreadChainEntry),
+});
+export type ThreadContext = typeof ThreadContext.Type;
+
+// Null when this server has no thread context program, or its program knows no note for the thread.
+export const LinkThreadResult = Schema.Union([ThreadContext, LinkResolveUnavailable, Schema.Null]);
+export type LinkThreadResult = typeof LinkThreadResult.Type;
