@@ -13581,5 +13581,8 @@
   "1216f119452a48e4": ["Replaced reply: ", ["summary"]],
   "50858dc27f1edcd3": "Double tap to hide the reply.",
   "580f42cb10fd7bc4": "Double tap to show the reply.",
-  "bd11fcdc29149813": ["on ", ["server"]]
+  "bd11fcdc29149813": ["on ", ["server"]],
+  "11973130e4229a8a": "Gaming PC",
+  "febf738a3e059f81": "Work PC",
+  "6fa8196e82ab0663": "Home server"
 }

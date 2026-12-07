@@ -22624,5 +22624,8 @@
   "e1b27d9483cc5e78": ["Properties (", ["count"], "), linked from ", ["linkedCount"]],
   "1d6ab6fd10b36b4d": ["Properties (", ["count"], ")"],
   "931c969ce71acd22": "linked from",
-  "d530dbf2f3a56a2a": "Read-only: editing a file outside the project needs file write and terminal access on this server."
+  "d530dbf2f3a56a2a": "Read-only: editing a file outside the project needs file write and terminal access on this server.",
+  "11973130e4229a8a": "Gaming PC",
+  "febf738a3e059f81": "Work PC",
+  "6fa8196e82ab0663": "Home server"
 }

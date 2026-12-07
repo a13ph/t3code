@@ -58,6 +58,9 @@ export const MACHINE_SYMBOLS: Record<EnvironmentMachineKind, string> = {
   laptop: "laptopcomputer",
   "mac-mini": "macmini",
   "mac-studio": "macstudio",
+  gamepad: "gamecontroller",
+  briefcase: "briefcase",
+  home: "house",
 };
 
 export function StatusDot(props: {

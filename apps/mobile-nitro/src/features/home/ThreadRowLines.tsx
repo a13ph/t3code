@@ -27,6 +27,9 @@ const MACHINE_SYMBOLS: Record<EnvironmentMachineKind, string> = {
   laptop: "laptopcomputer",
   "mac-mini": "macmini",
   "mac-studio": "macstudio",
+  gamepad: "gamecontroller",
+  briefcase: "briefcase",
+  home: "house",
 };
 
 const ROW_TOP_LAYOUT = {
