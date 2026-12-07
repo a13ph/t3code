@@ -67,6 +67,14 @@ jobs:
       - uses: ./.github/actions/setup-apt-mirrors
       - run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config
       - run: vp run build:desktop
+      # The upload skips hidden folders; release-desktop.yml moves this copy
+      # back to client/.vite/manifest.json, as upstream's release.yml stages it.
+      - name: Stage web asset manifest
+        run: |
+          manifest=apps/server/dist/client/.vite/manifest.json
+          if [[ -f "$manifest" ]]; then
+            cp "$manifest" apps/server/dist/client/vite-manifest.release.json
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: js-bundle
