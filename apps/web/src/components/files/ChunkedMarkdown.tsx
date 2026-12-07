@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { useRef, type MouseEvent as ReactMouseEvent } from "react";
 
@@ -68,11 +68,22 @@ export function ChunkedMarkdown(props: {
   readonly relativePath: string;
   readonly threadRef: ScopedThreadRef;
   readonly workspaceMutationId: string | null;
+  /** The file's server, its absolute path there, and how a followed link stays in the tab. */
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly notePath?: string | null | undefined;
+  readonly onFollowLink?:
+    | ((path: string, line: number | undefined, environmentId: EnvironmentId) => void)
+    | undefined;
   readonly onTaskListChange?:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => void)
     | undefined;
 }) {
   const { chunks, onTaskListChange } = props;
+  const note = {
+    environmentId: props.environmentId,
+    notePath: props.notePath,
+    onFollowLink: props.onFollowLink,
+  };
   const items: ChunkItem[] = [];
   let start = 0;
   let lines = 0;
@@ -162,7 +173,7 @@ export function ChunkedMarkdown(props: {
   };
 
   // Rows re-render only when this changes; a new workspace revision re-mints their images.
-  const extraData = `${props.workspaceMutationId ?? ""}\0${
+  const extraData = `${props.workspaceMutationId ?? ""}\0${props.environmentId ?? ""}\0${props.notePath ?? ""}\0${
     props.footnotes
       ? `${props.definitions}\0${props.footnotes.stubs}\0${props.footnotes.definitions}\0${props.footnotes.chunkRefs.map((refs) => refs.join(",")).join("|")}`
       : props.definitions
@@ -229,6 +240,7 @@ export function ChunkedMarkdown(props: {
             return (
               <div className="pb-5">
                 <FileMarkdownPreview
+                  {...note}
                   text={item.section.text}
                   cwd={props.cwd}
                   relativePath={props.relativePath}
@@ -274,6 +286,7 @@ export function ChunkedMarkdown(props: {
           return (
             <div className="pb-5">
               <FileMarkdownPreview
+                {...note}
                 text={prepared.text}
                 cwd={props.cwd}
                 relativePath={props.relativePath}

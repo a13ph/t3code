@@ -1,8 +1,11 @@
-import { isReservedLinkScheme, isResolvedLinkId } from "@t3tools/contracts";
+import {
+  isReservedLinkScheme,
+  isResolvedLinkId,
+  WIKILINK_RESOLVER_SCHEME,
+} from "@t3tools/contracts";
 import { unwrapResolvedLinkHref } from "@t3tools/shared/markdownHast";
-import { msg } from "gt-react";
-
-import { m } from "./i18n/messages";
+import { mFallback, msg } from "gt-i18n";
+import type { M } from "gt-i18n";
 
 /**
  * A chat link whose scheme a connected server resolves through an external program, such as
@@ -42,7 +45,10 @@ export function parseResolvedLinkHref(
   return isResolvedLinkId(id) ? { scheme, id } : null;
 }
 
-/** Every link scheme the given servers resolve, sorted, deduplicated and lower case. */
+/**
+ * Every link scheme the given servers resolve for chat links, sorted, deduplicated and lower
+ * case. The wikilink scheme names a resolver for notes, not a kind of link, so it is left out.
+ */
 export function linkSchemesOf(
   configs: Iterable<{ readonly linkSchemes?: ReadonlyArray<string> | undefined } | undefined>,
 ): ReadonlyArray<string> {
@@ -50,10 +56,25 @@ export function linkSchemesOf(
   for (const config of configs) {
     for (const raw of config?.linkSchemes ?? []) {
       const scheme = raw.trim().toLowerCase();
-      if (RESOLVED_LINK_SCHEME.test(scheme) && !isReservedLinkScheme(scheme)) schemes.add(scheme);
+      if (
+        RESOLVED_LINK_SCHEME.test(scheme) &&
+        !isReservedLinkScheme(scheme) &&
+        scheme !== WIKILINK_RESOLVER_SCHEME
+      ) {
+        schemes.add(scheme);
+      }
     }
   }
   return [...schemes].sort();
+}
+
+/** Whether a server resolves wikilinks in notes, and answers which notes link to a note. */
+export function resolvesWikilinks(
+  config: { readonly linkSchemes?: ReadonlyArray<string> | undefined } | null | undefined,
+): boolean {
+  return (config?.linkSchemes ?? []).some(
+    (scheme) => scheme.trim().toLowerCase() === WIKILINK_RESOLVER_SCHEME,
+  );
 }
 
 export function resolvedLinkHref(link: ResolvedLinkRef): string {
@@ -65,12 +86,16 @@ export function resolvedLinkTooltipLines(
   target: { readonly tooltip: string; readonly path: string },
   label: string,
   serverLabel: string,
+  resolve: M = mFallback,
 ): ReadonlyArray<string> {
   const own = target.tooltip
     .split("\n")
     .map((line) => line.trimEnd())
     .filter((line) => line !== "");
-  return [...(own.length > 0 ? own : [label, target.path]), m(msg`on ${{ server: serverLabel }}`)];
+  return [
+    ...(own.length > 0 ? own : [label, target.path]),
+    resolve(msg`on ${{ server: serverLabel }}`),
+  ];
 }
 
 /** What the chip shows before an answer arrives, or when no server knows the link. */

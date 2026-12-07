@@ -587,6 +587,10 @@
       "types": "./src/markdownHast.ts",
       "import": "./src/markdownHast.ts"
     },
+    "./wikilinks": {
+      "types": "./src/wikilinks.ts",
+      "import": "./src/wikilinks.ts"
+    },
     "./markdownFrontmatter": {
       "types": "./src/markdownFrontmatter.ts",
       "import": "./src/markdownFrontmatter.ts"
