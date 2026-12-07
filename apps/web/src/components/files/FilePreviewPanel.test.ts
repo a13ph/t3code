@@ -5,6 +5,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { remapFileCommentAnnotations } from "./fileCommentAnnotations";
 import {
+  fileHistoryStepOfKey,
   resolveFilePreviewPath,
   shouldShowFileExplorer,
   workspaceAssetResource,
@@ -476,5 +477,30 @@ describe("document preview contents", () => {
     expect(image.headers.get("Content-Type")).toBe("image/png");
     for (const url of [...first.assets, ...second.assets]) URL.revokeObjectURL(url);
     expect(second.html).not.toMatch(/https:|script|alert/);
+  });
+});
+
+describe("file tab history keys", () => {
+  const key = (key: string, target: unknown = null, extra: object = {}) => ({
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    defaultPrevented: false,
+    key,
+    target,
+    ...extra,
+  });
+  const inside = (match: boolean) => ({ closest: () => (match ? {} : null) });
+
+  it("steps back and forward on Alt+Left and Alt+Right in the preview", () => {
+    expect(fileHistoryStepOfKey(key("ArrowLeft", inside(false)))).toBe(-1);
+    expect(fileHistoryStepOfKey(key("ArrowRight"))).toBe(1);
+    expect(fileHistoryStepOfKey(key("ArrowLeft", null, { shiftKey: true }))).toBeNull();
+  });
+
+  it("leaves the keys to a text field or an editor that took them", () => {
+    expect(fileHistoryStepOfKey(key("ArrowLeft", inside(true)))).toBeNull();
+    expect(fileHistoryStepOfKey(key("ArrowRight", null, { defaultPrevented: true }))).toBeNull();
   });
 });
