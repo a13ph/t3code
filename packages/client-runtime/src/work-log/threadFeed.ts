@@ -14,7 +14,9 @@ import { isLiveSubagentTurnItem, waitingOnSubagentsLabel } from "../state/subage
 import { extractToolActivityPresentation } from "./toolPresentation.ts";
 import {
   replacedReplyIds,
+  restatedFinalAnswerIds,
   workEntryReplyStep,
+  type FinalAnswerCandidate,
   type ReplyTimelineStep,
 } from "@t3tools/client-runtime/work-log/replaced-replies";
 import {
@@ -1271,14 +1273,32 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
     : null;
 }
 
+function feedEntryFinalAnswerCandidate(entry: ThreadFeedEntry): FinalAnswerCandidate[] {
+  if (entry.type === "sent-message") {
+    return [{ id: entry.id, runId: entry.runId, text: entry.text, finalAnswer: false }];
+  }
+  if (entry.type !== "message" || entry.message.role !== "assistant") return [];
+  const item = entry.message.projectedItem?.item;
+  return [
+    {
+      id: entry.id,
+      runId: entry.message.runId,
+      text: entry.message.text,
+      finalAnswer: item?.type === "assistant_message" && item.phase === "final_answer",
+    },
+  ];
+}
+
 function finalAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<MessageId> {
   const ids = new Set<MessageId>();
+  const restated = restatedFinalAnswerIds(feed.flatMap(feedEntryFinalAnswerCandidate));
   for (const entry of feed) {
     if (
       entry.type === "message" &&
       entry.message.role === "assistant" &&
       entry.message.projectedItem?.item.type === "assistant_message" &&
-      entry.message.projectedItem.item.phase === "final_answer"
+      entry.message.projectedItem.item.phase === "final_answer" &&
+      !restated.has(entry.id)
     ) {
       ids.add(entry.message.id);
     }
@@ -1448,7 +1468,10 @@ function deriveThreadFeedRunFolds(
       (entry) => entry.type === "activity-group" && isContextCompactionActivityGroup(entry),
     )?.id;
     const replySteps = group.entries.flatMap(feedEntryReplySteps);
-    const replacedIds = replacedReplyIds(replySteps);
+    const replacedIds = new Set([
+      ...replacedReplyIds(replySteps),
+      ...restatedFinalAnswerIds(group.entries.flatMap(feedEntryFinalAnswerCandidate)),
+    ]);
     // A sent message folds only when the agent sent it again, not for preceding a refused question.
     const resentIds = replacedReplyIds(
       replySteps.map((step): ReplyTimelineStep =>

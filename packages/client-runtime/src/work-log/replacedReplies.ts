@@ -34,6 +34,78 @@ export function firstLine(text: string): string | null {
   return null;
 }
 
+function wordPairs(text: string): ReadonlySet<string> {
+  const words = text
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => word !== "");
+  return new Set(words.slice(1).map((word, index) => `${words[index]} ${word}`));
+}
+
+/** The text without its sentences that end in "?", so a repeated question is no resend. */
+function withoutQuestions(text: string): string {
+  return text
+    .split(/(?<=[.!?])\s+|\n/)
+    .filter((part) => !part.trim().endsWith("?"))
+    .join(" ");
+}
+
+/**
+ * Whether `later` replaces `earlier`: it carries 80% of `earlier`'s adjacent
+ * word pairs outside questions, or, written for the same ask, 10% of them at
+ * half the length or more, as a reworded lead-in after a refused call does.
+ */
+export function replyTextRestates(later: string, earlier: string, sameAsk = false): boolean {
+  let earlierPairs = wordPairs(withoutQuestions(earlier));
+  let laterPairs = wordPairs(withoutQuestions(later));
+  if (earlierPairs.size === 0) {
+    earlierPairs = wordPairs(earlier);
+    laterPairs = wordPairs(later);
+  }
+  if (earlierPairs.size === 0) return later.trim() === earlier.trim();
+  let shared = 0;
+  for (const pair of earlierPairs) if (laterPairs.has(pair)) shared += 1;
+  if (shared * 5 >= earlierPairs.size * 4) return true;
+  return sameAsk && shared * 10 >= earlierPairs.size && later.length * 2 >= earlier.length;
+}
+
+export interface FinalAnswerCandidate {
+  readonly id: string;
+  readonly runId: string | null;
+  readonly text: string;
+  readonly finalAnswer: boolean;
+}
+
+/**
+ * Final answers that a later reply of the same run restates. Claude's reply
+ * is marked final when a Stop hook stops it; a hook that has it send the
+ * reply again with fixes leaves the later copy as the answer.
+ */
+export function restatedFinalAnswerIds(
+  replies: ReadonlyArray<FinalAnswerCandidate>,
+): ReadonlySet<string> {
+  const repliesByRunId = new Map<string, FinalAnswerCandidate[]>();
+  for (const reply of replies) {
+    if (reply.runId === null) continue;
+    const runReplies = repliesByRunId.get(reply.runId);
+    if (runReplies === undefined) repliesByRunId.set(reply.runId, [reply]);
+    else runReplies.push(reply);
+  }
+  const restated = new Set<string>();
+  for (const runReplies of repliesByRunId.values()) {
+    for (const [index, reply] of runReplies.entries()) {
+      if (!reply.finalAnswer) continue;
+      for (let laterIndex = index + 1; laterIndex < runReplies.length; laterIndex += 1) {
+        if (replyTextRestates(runReplies[laterIndex]!.text, reply.text)) {
+          restated.add(reply.id);
+          break;
+        }
+      }
+    }
+  }
+  return restated;
+}
+
 /**
  * Replies of one settled turn that the agent wrote again: the lead-in of a
  * refused question, or a reply a Stop hook made it resend with the same first
