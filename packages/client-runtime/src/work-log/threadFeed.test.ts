@@ -651,6 +651,65 @@ describe("buildThreadFeed", () => {
     expect(replaced(new Set([groupId!]))[0]).toEqual(["Brief. A or B?", true]);
   });
 
+  // Claude's reply is marked final when a Stop hook stops it; the hook then
+  // has it send the reply again with fixes.
+  const brief =
+    "Three fixes, ranked.\n1. The parser accepts tabs\n2. The cache drops stale keys\n3. The tests run in parallel";
+  it.each([
+    ["the same first line", brief, true],
+    ["a fixed first line", brief.replace("ranked.", "ranked by cost."), true],
+    ["different text", "Picked the parser first, since it costs least.", false],
+  ])(
+    "after a Stop hook, a later reply with %s folds the final reply only when it restates it",
+    (_, resent, folds) => {
+      const at = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
+      const reply = (id: string, text: string, ordinal: number, final: boolean) => ({
+        ...assistantMessage(at(ordinal)),
+        ...base(id, at(ordinal), ordinal),
+        type: "assistant_message" as const,
+        messageId: MessageId.make(`message-${id}`),
+        text,
+        streaming: false,
+        ...(final ? { phase: "final_answer" as const } : {}),
+      });
+      const stopHook: OrchestrationV2TurnItem = {
+        ...base("stop-hook", at(3), 3),
+        type: "notification",
+        source: { kind: "system" },
+        outcome: "updated",
+        summary: "Stop hook asked Claude to continue",
+      };
+      const feed = buildThreadFeed(
+        [
+          userMessage(at(0)),
+          command(at(1)),
+          reply("first", brief, 2, true),
+          stopHook,
+          reply("resent", resent, 4, false),
+        ].map((item, index) => projected(item, index)),
+      );
+      const present = (
+        expandedRunIds: ReadonlySet<RunId>,
+        toolCallVisibility?: "zen",
+      ): ReadonlyArray<ThreadFeedEntry> =>
+        deriveThreadFeedPresentation(
+          feed,
+          null,
+          expandedRunIds,
+          new Set(),
+          null,
+          false,
+          undefined,
+          toolCallVisibility ? { toolCallVisibility, revealedMessageId: null } : undefined,
+        );
+      const isFirst = (entry: ThreadFeedEntry) =>
+        entry.type === "message" && entry.message.id === MessageId.make("message-first");
+      expect(present(new Set()).some(isFirst)).toBe(!folds);
+      expect(present(new Set(), "zen").some(isFirst)).toBe(!folds);
+      expect(present(new Set([runId])).find(isFirst)?.replacedReply !== undefined).toBe(folds);
+    },
+  );
+
   describe("a report sent with send_to_user", () => {
     const at = (ordinal: number) => `2026-06-20T00:00:0${ordinal}.000Z`;
     const sent = (id: string, text: string, ordinal: number) =>

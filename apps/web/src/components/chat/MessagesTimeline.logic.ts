@@ -45,7 +45,10 @@ import {
 } from "@t3tools/client-runtime/work-log/presentation";
 import {
   replacedReplyIds,
+  replyTextRestates,
+  restatedFinalAnswerIds,
   workEntryReplyStep,
+  type FinalAnswerCandidate,
   type ReplyTimelineStep,
 } from "@t3tools/client-runtime/work-log/replaced-replies";
 import {
@@ -867,6 +870,22 @@ function timelineEntryReplyText(entry: TimelineEntry): string | null {
   return entry.kind === "message" && entry.message.role === "assistant" ? entry.message.text : null;
 }
 
+function timelineEntryFinalAnswerCandidate(entry: TimelineEntry): FinalAnswerCandidate[] {
+  if (entry.kind === "sent-message") {
+    return [{ id: entry.id, runId: entry.runId ?? null, text: entry.text, finalAnswer: false }];
+  }
+  if (entry.kind !== "message" || entry.message.role !== "assistant") return [];
+  const item = entry.projectedItem?.item;
+  return [
+    {
+      id: entry.id,
+      runId: entry.message.runId ?? null,
+      text: entry.message.text,
+      finalAnswer: item?.type === "assistant_message" && item.phase === "final_answer",
+    },
+  ];
+}
+
 function timelineEntryReplyStep(entry: TimelineEntry): ReplyTimelineStep {
   const text = timelineEntryReplyText(entry);
   if (text !== null) return { kind: "reply", id: entry.id, text };
@@ -891,11 +910,15 @@ function retainedAssistantReplyEntryIds(
 ): ReadonlySet<string> {
   const replyEntryIds = new Set<string>();
   const lastOutputByAttemptId = new Map<RunAttemptId, TimelineEntry>();
+  const restatedFinalIds = restatedFinalAnswerIds(
+    timelineEntries.flatMap(timelineEntryFinalAnswerCandidate),
+  );
   for (const entry of timelineEntries) {
     if (
       entry.kind === "message" &&
       entry.projectedItem?.item.type === "assistant_message" &&
-      entry.projectedItem.item.phase === "final_answer"
+      entry.projectedItem.item.phase === "final_answer" &&
+      !restatedFinalIds.has(entry.id)
     )
       replyEntryIds.add(entry.id);
 
@@ -1196,42 +1219,11 @@ function workEntryIsPendingQuestion(entry: WorkLogEntry): boolean {
   return entry.itemType === "user_input_request" && entry.questionAnswer === undefined;
 }
 
-function messageWordPairs(text: string): ReadonlySet<string> {
-  const words = text
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((word) => word !== "");
-  return new Set(words.slice(1).map((word, index) => `${words[index]} ${word}`));
-}
-
-/** The text without its sentences that end in "?", so a repeated question is no resend. */
-function withoutQuestions(text: string): string {
-  return text
-    .split(/(?<=[.!?])\s+|\n/)
-    .filter((part) => !part.trim().endsWith("?"))
-    .join(" ");
-}
-
-/**
- * Whether `later` replaces `earlier`: it carries 80% of `earlier`'s adjacent
- * word pairs outside questions, or, written for the same ask, 10% of them at
- * half the length or more, as a reworded lead-in after a refused call does.
- */
 function messageRestates(later: TimelineEntry, earlier: TimelineEntry, sameAsk: boolean) {
   const laterText = timelineEntryReplyText(later);
   const earlierText = timelineEntryReplyText(earlier);
   if (laterText === null || earlierText === null) return false;
-  let earlierPairs = messageWordPairs(withoutQuestions(earlierText));
-  let laterPairs = messageWordPairs(withoutQuestions(laterText));
-  if (earlierPairs.size === 0) {
-    earlierPairs = messageWordPairs(earlierText);
-    laterPairs = messageWordPairs(laterText);
-  }
-  if (earlierPairs.size === 0) return laterText.trim() === earlierText.trim();
-  let shared = 0;
-  for (const pair of earlierPairs) if (laterPairs.has(pair)) shared += 1;
-  if (shared * 5 >= earlierPairs.size * 4) return true;
-  return sameAsk && shared * 10 >= earlierPairs.size && laterText.length * 2 >= earlierText.length;
+  return replyTextRestates(laterText, earlierText, sameAsk);
 }
 
 function timelineEntryIsRefusedQuestionCall(entry: TimelineEntry): boolean {
@@ -1632,7 +1624,10 @@ function deriveTurnFolds(input: {
     const refusedLeadInIds = new Set(
       [...refusedLeadIns].flatMap(([id, restated]) => (restated ? [] : [id])),
     );
-    const replacedIds = replacedReplyIds(group.entries.map(timelineEntryReplyStep));
+    const replacedIds = new Set([
+      ...replacedReplyIds(group.entries.map(timelineEntryReplyStep)),
+      ...restatedFinalAnswerIds(group.entries.flatMap(timelineEntryFinalAnswerCandidate)),
+    ]);
     const terminalEntry = group.entries.findLast(
       (entry): entry is Extract<TimelineEntry, { kind: "message" }> =>
         entry.kind === "message" && input.terminalAssistantMessageIds.has(entry.message.id),

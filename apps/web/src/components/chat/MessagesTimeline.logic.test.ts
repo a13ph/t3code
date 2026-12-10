@@ -579,6 +579,60 @@ describe("deriveMessagesTimelineRows", () => {
       ]);
     });
 
+    // Claude's reply is marked final when a Stop hook stops it; the hook then
+    // has it send the reply again with fixes.
+    const brief =
+      "Three fixes, ranked.\n1. The parser accepts tabs\n2. The cache drops stale keys\n3. The tests run in parallel";
+    it.each([
+      ["the same first line", brief, true],
+      ["a fixed first line", brief.replace("ranked.", "ranked by cost."), true],
+      ["different text", "Picked the parser first, since it costs least.", false],
+    ])(
+      "after a Stop hook, a later reply with %s folds the final reply only when it restates it",
+      (_, resent, folds) => {
+        const timelineEntries: TimelineEntry[] = [
+          { ...user, message: { ...user.message, runId: "turn-1" as never } },
+          work("work-1", "2026-01-01T00:00:01Z"),
+          {
+            ...message("assistant-first", brief, "2026-01-01T00:00:02Z"),
+            projectedItem: {
+              item: {
+                type: "assistant_message",
+                phase: "final_answer",
+                status: "completed",
+                completedAt: DateTime.makeUnsafe("2026-01-01T00:00:02Z"),
+              },
+            } as never,
+          },
+          work("stop-hook", "2026-01-01T00:00:03Z", {
+            itemType: "notification",
+            label: "Stop hook asked Claude to continue",
+          }),
+          message("assistant-final", resent, "2026-01-01T00:00:04Z"),
+        ];
+        const rows = (input: { expanded?: boolean; zen?: boolean } = {}) =>
+          deriveMessagesTimelineRows({
+            timelineEntries,
+            isWorking: false,
+            activeTurnStartedAt: null,
+            turnDiffSummaries: [],
+            supportsConversationRollback: false,
+            ...(input.zen ? { toolCallVisibility: "zen" as const } : {}),
+            ...(input.expanded ? { expandedRunIds: new Set([RunId.make("turn-1")]) } : {}),
+          });
+        expect(visibleEntryIds(timelineEntries)).toEqual([
+          "user-entry",
+          "turn-fold:turn-1",
+          ...(folds ? [] : ["assistant-first-entry"]),
+          "stop-hook-entry",
+          "assistant-final-entry",
+        ]);
+        expect(rows({ zen: true }).some((row) => row.id === "assistant-first-entry")).toBe(!folds);
+        const opened = rows({ expanded: true }).find((row) => row.id === "assistant-first-entry");
+        expect(opened?.kind === "message" && opened.replacedReply !== undefined).toBe(folds);
+      },
+    );
+
     it("keeps a refused call's lead-in for the retried question when no new text came", () => {
       const askTool = (id: string, at: string, status?: string) =>
         work(id, at, {
