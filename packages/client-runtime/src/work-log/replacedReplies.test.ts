@@ -40,12 +40,13 @@ describe("replacedReplyIds", () => {
 
 describe("restatedFinalAnswerIds", () => {
   const answer = "The parser broke on line four and two tests fail on the old fixture.";
-  const candidate = (id: string, runId: string, text: string, finalAnswer: boolean) => ({
-    id,
-    runId,
-    text,
-    finalAnswer,
-  });
+  const candidate = (
+    id: string,
+    runId: string,
+    text: string,
+    finalAnswer: boolean,
+    sent = false,
+  ) => ({ id, runId, text, finalAnswer, sent });
 
   it("marks a final answer that a later reply of its run restates", () => {
     expect([
@@ -64,6 +65,31 @@ describe("restatedFinalAnswerIds", () => {
         candidate("c", "run-1", "Fixed the fixture instead.", false),
       ]).size,
     ).toBe(0);
+  });
+
+  it("keeps a final answer whose only restatement folds away before the last reply", () => {
+    expect(
+      restatedFinalAnswerIds([
+        candidate("a", "run-1", answer, true),
+        candidate("b", "run-1", answer, false),
+        candidate("c", "run-1", "Done.", false),
+      ]).size,
+    ).toBe(0);
+  });
+
+  it("marks a final answer restated by a later final answer or a sent report", () => {
+    for (const [final, sent] of [
+      [true, false],
+      [false, true],
+    ] as const) {
+      expect([
+        ...restatedFinalAnswerIds([
+          candidate("a", "run-1", answer, true),
+          candidate("b", "run-1", answer, final, sent),
+          candidate("c", "run-1", "Done.", false),
+        ]),
+      ]).toEqual(["a"]);
+    }
   });
 
   it("marks only final answers", () => {

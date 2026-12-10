@@ -633,6 +633,38 @@ describe("deriveMessagesTimelineRows", () => {
       },
     );
 
+    it("keeps the final reply when only a reply inside the fold restates it", () => {
+      const timelineEntries: TimelineEntry[] = [
+        { ...user, message: { ...user.message, runId: "turn-1" as never } },
+        work("work-1", "2026-01-01T00:00:01Z"),
+        {
+          ...message("assistant-first", brief, "2026-01-01T00:00:02Z"),
+          projectedItem: {
+            item: {
+              type: "assistant_message",
+              phase: "final_answer",
+              status: "completed",
+              completedAt: DateTime.makeUnsafe("2026-01-01T00:00:02Z"),
+            },
+          } as never,
+        },
+        work("stop-hook", "2026-01-01T00:00:03Z", {
+          itemType: "notification",
+          label: "Stop hook asked Claude to continue",
+        }),
+        message("assistant-restated", brief, "2026-01-01T00:00:04Z"),
+        work("work-2", "2026-01-01T00:00:05Z"),
+        message("assistant-final", "Done.", "2026-01-01T00:00:06Z"),
+      ];
+      expect(visibleEntryIds(timelineEntries)).toEqual([
+        "user-entry",
+        "turn-fold:turn-1",
+        "assistant-first-entry",
+        "stop-hook-entry",
+        "assistant-final-entry",
+      ]);
+    });
+
     it("keeps a refused call's lead-in for the retried question when no new text came", () => {
       const askTool = (id: string, at: string, status?: string) =>
         work(id, at, {

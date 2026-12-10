@@ -74,12 +74,15 @@ export interface FinalAnswerCandidate {
   readonly runId: string | null;
   readonly text: string;
   readonly finalAnswer: boolean;
+  /** A report sent with send_to_user, which stays in view when its turn settles. */
+  readonly sent: boolean;
 }
 
 /**
- * Final answers that a later reply of the same run restates. Claude's reply
- * is marked final when a Stop hook stops it; a hook that has it send the
- * reply again with fixes leaves the later copy as the answer.
+ * Final answers that a later reply of the same run restates, as when a Stop
+ * hook has Claude send its final reply again with fixes. Only a copy that
+ * stays in view once the turn settles counts: a final answer, a sent report,
+ * or the run's last reply.
  */
 export function restatedFinalAnswerIds(
   replies: ReadonlyArray<FinalAnswerCandidate>,
@@ -96,7 +99,9 @@ export function restatedFinalAnswerIds(
     for (const [index, reply] of runReplies.entries()) {
       if (!reply.finalAnswer) continue;
       for (let laterIndex = index + 1; laterIndex < runReplies.length; laterIndex += 1) {
-        if (replyTextRestates(runReplies[laterIndex]!.text, reply.text)) {
+        const later = runReplies[laterIndex]!;
+        const inView = later.finalAnswer || later.sent || laterIndex === runReplies.length - 1;
+        if (inView && replyTextRestates(later.text, reply.text)) {
           restated.add(reply.id);
           break;
         }

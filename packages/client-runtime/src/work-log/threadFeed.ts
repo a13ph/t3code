@@ -1275,7 +1275,7 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
 
 function feedEntryFinalAnswerCandidate(entry: ThreadFeedEntry): FinalAnswerCandidate[] {
   if (entry.type === "sent-message") {
-    return [{ id: entry.id, runId: entry.runId, text: entry.text, finalAnswer: false }];
+    return [{ id: entry.id, runId: entry.runId, text: entry.text, finalAnswer: false, sent: true }];
   }
   if (entry.type !== "message" || entry.message.role !== "assistant") return [];
   const item = entry.message.projectedItem?.item;
@@ -1285,6 +1285,7 @@ function feedEntryFinalAnswerCandidate(entry: ThreadFeedEntry): FinalAnswerCandi
       runId: entry.message.runId,
       text: entry.message.text,
       finalAnswer: item?.type === "assistant_message" && item.phase === "final_answer",
+      sent: false,
     },
   ];
 }
