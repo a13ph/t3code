@@ -5262,6 +5262,125 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("emits what follows a Bash result while that call's output file search hangs", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const taskRoot = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-v2-stuck-tasks-",
+      });
+      const searching = yield* Deferred.make<void>();
+      const hangUnderTaskRoot = <A, E>(target: string, effect: Effect.Effect<A, E>) =>
+        target.startsWith(taskRoot)
+          ? Deferred.succeed(searching, undefined).pipe(Effect.andThen(Effect.never))
+          : effect;
+      const harness = yield* makeWakeHarnessWithOptions({
+        environment: { CLAUDE_CODE_TMPDIR: taskRoot },
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          exists: (target) => hangUnderTaskRoot(target, fileSystem.exists(target)),
+          readDirectory: (target, options) =>
+            hangUnderTaskRoot(target, fileSystem.readDirectory(target, options)),
+        }),
+      );
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-stuck-task-output"),
+          text: "Run the tests.",
+          attachments: [],
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "00000000-0000-4000-8000-000000016101",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "msg_stuck_task_output_bash",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu-stuck-task-output",
+                name: "Bash",
+                input: { command: "pnpm test" },
+              },
+            ],
+          },
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "task_started",
+          task_id: "task-stuck-task-output",
+          tool_use_id: "toolu-stuck-task-output",
+          description: "Run the tests",
+          is_backgrounded: false,
+          task_type: "local_bash",
+          uuid: "00000000-0000-4000-8000-000000016102",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Deferred.await(searching);
+
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "user",
+          uuid: "00000000-0000-4000-8000-000000016103",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: "toolu-stuck-task-output", content: "ok" },
+            ],
+          },
+          tool_use_result: { stdout: "ok", stderr: "", interrupted: false, isImage: false },
+        }),
+      );
+      yield* harness.offerAndWait(
+        makeAssistantTextFrame({
+          uuid: "00000000-0000-4000-8000-000000016104",
+          text: "The tests pass.",
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000016105",
+          result: "The tests pass.",
+        }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+
+      assert.isTrue(
+        harness.events.some(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === "The tests pass.",
+        ),
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #23948 Claude holds a steer behind a running foreground tool
   // call and goes silent, so each steer stays pending until Claude starts it.
   it.effect("keeps a steer pending until Claude starts it", () =>
