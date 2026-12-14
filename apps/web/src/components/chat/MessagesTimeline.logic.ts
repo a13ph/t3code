@@ -18,6 +18,11 @@ import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import {
+  questionAnswerItems,
+  userInputRequestQuestions,
+  type QuestionAnswerItem,
+} from "@t3tools/client-runtime/work-log/user-input";
+import {
   IDLE_COMPACTING_LABELS,
   IDLE_COMPACTION_TITLES,
 } from "@t3tools/client-runtime/user-message";
@@ -729,6 +734,14 @@ type MessagesTimelineRowContent =
       continuesSteer?: boolean;
       /** A reply the agent wrote again later in its settled turn; it renders collapsed. */
       replacedReply?: { groupId: string; expanded: boolean };
+    }
+  | {
+      /** An answered question, drawn as the user's own reply so it reads as a turn boundary. */
+      kind: "question-answer";
+      id: string;
+      createdAt: string;
+      entry: WorkLogEntry;
+      answers: ReadonlyArray<QuestionAnswerItem>;
     }
   | {
       kind: "assistant-meta";
@@ -1807,7 +1820,7 @@ function attachTrailingToolGroupsToAssistant(
     let hasTrailingToolGroup = false;
     for (let index = messageIndex + 1; index < rows.length; index += 1) {
       const candidate = rows[index];
-      if (!candidate || candidate.kind === "message") {
+      if (!candidate || candidate.kind === "message" || candidate.kind === "question-answer") {
         break;
       }
       if (candidate.kind === "work-toggle" && candidate.runId === runId) {
@@ -2423,6 +2436,16 @@ export function deriveMessagesTimelineRows(
     );
   };
 
+  // An answer sent after its run ended starts a later run as its own message; that message is
+  // the reply then, and the question keeps its row.
+  const answerMessageIds = new Set<string>(
+    timelineEntries.flatMap((entry) =>
+      entry.kind === "message" && entry.message.id.startsWith("async-answer:")
+        ? [entry.message.id]
+        : [],
+    ),
+  );
+
   for (let index = 0; index < timelineEntries.length; index += 1) {
     const timelineEntry = timelineEntries[index];
     if (!timelineEntry) {
@@ -2561,6 +2584,26 @@ export function deriveMessagesTimelineRows(
     }
 
     if (timelineEntry.kind === "work") {
+      const questionAnswer = timelineEntry.entry.questionAnswer;
+      const answers =
+        questionAnswer === undefined ||
+        answerMessageIds.has(`async-answer:${questionAnswer.requestId}`)
+          ? []
+          : questionAnswerItems(
+              questionAnswer,
+              userInputRequestQuestions(timelineEntry.entry.structuredPayload),
+            );
+      if (answers.length > 0) {
+        nextRows.push({
+          kind: "question-answer",
+          id: timelineEntry.id,
+          historyEndOrdinal: timelineEntryHistoryOrdinal(timelineEntry),
+          createdAt: timelineEntry.createdAt,
+          entry: timelineEntry.entry,
+          answers,
+        });
+        continue;
+      }
       if (
         isPendingApproval(timelineEntry.entry) ||
         (timelineEntry.entry.runId != null && itemizedRunIds.has(timelineEntry.entry.runId)) ||
@@ -3425,6 +3468,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.resourceSummary === (b as typeof a).resourceSummary &&
         Equal.equals(a.subagents, (b as typeof a).subagents)
       );
+
+    case "question-answer": {
+      const bq = b as typeof a;
+      return a.createdAt === bq.createdAt && Equal.equals(a.entry, bq.entry);
+    }
 
     case "work": {
       const bw = b as typeof a;

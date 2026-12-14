@@ -22,10 +22,12 @@ import {
   formatItemFullDetail,
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
+  threadFeedQuestionAnswers,
   type ThreadFeedActivity,
   type ThreadFeedEntry,
   workEntryRowLabel,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import type { QuestionAnswerItem } from "@t3tools/client-runtime/work-log/user-input";
 import {
   resolveWorkEntryToolPresentation,
   type ToolGroupSummaryKind,
@@ -552,6 +554,69 @@ const UserMessage = memo(function UserMessage(props: {
     </View>
   );
 });
+
+/**
+ * An answered question, drawn as the user's own message so the turn reads as split there. Each
+ * question shows as a quote above its answer.
+ */
+function QuestionAnswerBubble(props: { readonly answers: ReadonlyArray<QuestionAnswerItem> }) {
+  const theme = useTheme();
+  const styles = getTimelineThemeStyles(theme);
+  const { threadRef } = useActions();
+  return (
+    <View layout={USER_OUTER_LAYOUT}>
+      <View layout={USER_BUBBLE_LAYOUT} style={styles.userBubble}>
+        {props.answers.map((item) => {
+          const images = item.attachments.filter(isImage);
+          return (
+            <View key={item.questionId} layout={{ gap: 6 }}>
+              {item.question?.trim() ? (
+                <View layout={{ flexDirection: "row", gap: 8 }}>
+                  <View
+                    layout={{ width: 3, alignSelf: "stretch" }}
+                    style={{ background: `${theme.userBubbleForeground}80`, cornerRadius: 2 }}
+                  />
+                  <Text
+                    fontSize={14}
+                    lineHeight={20}
+                    color={`${theme.userBubbleForeground}b3`}
+                    layout={{ flexShrink: 1 }}
+                  >
+                    {item.question.trim()}
+                  </Text>
+                </View>
+              ) : null}
+              {item.answer.trim() ? (
+                <Text fontSize={16} lineHeight={22} color={theme.userBubbleForeground}>
+                  {item.answer}
+                </Text>
+              ) : null}
+              {images.length > 0 ? (
+                <View layout={USER_IMAGES_LAYOUT}>
+                  {images.map((attachment) => (
+                    <AttachmentImage
+                      key={attachment.id}
+                      environmentId={threadRef.environmentId}
+                      attachment={attachment}
+                      gallery={images}
+                      width={96}
+                      height={96}
+                    />
+                  ))}
+                </View>
+              ) : null}
+              {item.attachments
+                .filter((attachment) => !isImage(attachment))
+                .map((attachment) => (
+                  <AttachmentFile key={attachment.id} attachment={attachment} onBubble />
+                ))}
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
 
 const noStreamingText = Atom.make<string | null>(null);
 
@@ -1265,6 +1330,8 @@ const ActivityGroup = memo(function ActivityGroup(props: {
       />
     );
   }
+  const questionAnswers = threadFeedQuestionAnswers(entry);
+  if (questionAnswers !== null) return <QuestionAnswerBubble answers={questionAnswers} />;
   if (item.type === "proposed_plan") return <ProposedPlan markdown={item.markdown} />;
   if (item.type === "subagent") {
     return (
