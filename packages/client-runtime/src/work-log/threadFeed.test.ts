@@ -1,4 +1,5 @@
 import {
+  ChatAttachmentId,
   MessageId,
   RuntimeRequestId,
   NodeId,
@@ -26,6 +27,7 @@ import {
   deriveThreadFeedPresentation,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
+  threadFeedQuestionAnswers,
   type ThreadFeedCache,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -1996,6 +1998,179 @@ describe("buildThreadFeed", () => {
       "wake",
       "thinking:",
     ]);
+  });
+
+  describe("an answered question drawn as the user's reply", () => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const requestId = RuntimeRequestId.make("bubble-question");
+    const screenshot = {
+      type: "image" as const,
+      id: ChatAttachmentId.make("bubble-screenshot"),
+      name: "screen.png",
+      mimeType: "image/png",
+      sizeBytes: 10,
+    };
+    const questions = [
+      {
+        id: "scope",
+        header: "Scope",
+        question: "Which color?",
+        options: [{ label: "Blue", description: "A cool tone", value: "blue" }],
+      },
+      {
+        id: "notes",
+        header: "Notes",
+        question: "Anything else?",
+        options: [{ label: "Nothing", description: "Go ahead" }],
+        allowCustomAnswer: true,
+      },
+      {
+        id: "screen",
+        header: "Screenshot",
+        question: "What does it look like?",
+        options: [{ label: "Skip", description: "No screenshot" }],
+      },
+    ];
+    type Answer = "answered" | "pending" | "empty";
+    const question = (answer: Answer): OrchestrationV2TurnItem => ({
+      ...base("question", at(3), 2),
+      ...(answer === "pending" ? { status: "waiting" as const, completedAt: null } : {}),
+      type: "user_input_request",
+      requestId,
+      questions,
+      ...(answer === "pending"
+        ? {}
+        : {
+            questionAnswer: {
+              requestId,
+              questionTextById: Object.fromEntries(questions.map((q) => [q.id, q.question])),
+              // "Other" is the free text the user typed instead of picking an option.
+              answers: answer === "answered" ? { scope: "blue", notes: "Use a matte finish" } : {},
+              attachmentsByQuestionId: answer === "answered" ? { screen: [screenshot] } : {},
+            },
+          }),
+    });
+    const turn = (answer: Answer) => [
+      userMessage(at(1)),
+      { ...command(at(2)), id: TurnItemId.make("before") },
+      question(answer),
+      ...(answer === "pending"
+        ? []
+        : [
+            { ...command(at(4)), id: TurnItemId.make("after"), ordinal: 3 },
+            { ...assistantMessage(at(5)), ordinal: 4 },
+          ]),
+    ];
+    const rows = (answer: Answer, toolCallVisibility: "showAll" | "hideAll" | "zen") =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed(turn(answer).map((item, index) => projected(item, index))),
+        answer === "pending"
+          ? { runId, status: "running", startedAt: at(1), completedAt: null }
+          : null,
+        new Set(),
+        new Set(),
+        answer === "pending" ? at(1) : null,
+        false,
+        undefined,
+        { toolCallVisibility, revealedMessageId: null },
+      );
+    const bubbles = (feed: ReadonlyArray<ThreadFeedEntry>) =>
+      feed.flatMap((entry) => {
+        const answers = entry.type === "activity-group" ? threadFeedQuestionAnswers(entry) : null;
+        return answers === null ? [] : [answers];
+      });
+
+    it.each(["showAll", "hideAll", "zen"] as const)(
+      "lists each question and answer in one bubble (%s)",
+      (visibility) => {
+        expect(bubbles(rows("answered", visibility))).toEqual([
+          [
+            {
+              questionId: "scope",
+              question: "Which color?",
+              answer: "Blue",
+              attachments: [],
+            },
+            {
+              questionId: "notes",
+              question: "Anything else?",
+              answer: "Use a matte finish",
+              attachments: [],
+            },
+            {
+              questionId: "screen",
+              question: "What does it look like?",
+              answer: "",
+              attachments: [screenshot],
+            },
+          ],
+        ]);
+      },
+    );
+
+    it("stays a bubble after the fold of a settled turn", () => {
+      const feed = rows("answered", "showAll");
+      const fold = feed.findIndex((entry) => entry.type === "run-fold");
+      const bubble = feed.findIndex(
+        (entry) => entry.type === "activity-group" && threadFeedQuestionAnswers(entry) !== null,
+      );
+      expect(fold).toBeGreaterThanOrEqual(0);
+      expect(bubble).toBeGreaterThan(fold);
+    });
+
+    it.each(["showAll", "hideAll", "zen"] as const)(
+      "draws no bubble for a question still waiting (%s)",
+      (visibility) => {
+        expect(bubbles(rows("pending", visibility))).toEqual([]);
+      },
+    );
+
+    it("draws the answer once when it was sent later as its own message", () => {
+      const lateAnswer: OrchestrationV2TurnItem = {
+        ...userMessage(at(9)),
+        id: TurnItemId.make("late-answer"),
+        runId: RunId.make("run-later"),
+        ordinal: 5,
+        messageId: MessageId.make(`async-answer:${requestId}`),
+        text: "> Which color?\n\nBlue",
+      };
+      const items = [...turn("answered"), lateAnswer].map((item, index) => projected(item, index));
+      const feed = buildThreadFeed(items);
+      expect(bubbles(feed)).toEqual([]);
+      expect(
+        feed.filter((entry) => entry.type === "message" && entry.id === lateAnswer.messageId),
+      ).toHaveLength(1);
+      // Without the later message the same question is a bubble.
+      expect(bubbles(buildThreadFeed(items.slice(0, -1)))).toHaveLength(1);
+    });
+
+    it("returns the cached feed for unchanged rows when an answer was sent later", () => {
+      const lateAnswer: OrchestrationV2TurnItem = {
+        ...userMessage(at(9)),
+        id: TurnItemId.make("late-answer"),
+        runId: RunId.make("run-later"),
+        ordinal: 5,
+        messageId: MessageId.make(`async-answer:${requestId}`),
+        text: "> Which color?\n\nBlue",
+      };
+      const items = [...turn("answered"), lateAnswer].map((item, index) => projected(item, index));
+      const cache = createThreadFeedCache();
+      const feed = buildThreadFeed(items, { cache });
+      expect(bubbles(feed)).toEqual([]);
+      expect(buildThreadFeed(items, { cache })).toBe(feed);
+    });
+
+    it("keeps the row for a question closed with no answer", () => {
+      const feed = rows("empty", "showAll");
+      expect(bubbles(feed)).toEqual([]);
+      expect(
+        feed.some(
+          (entry) =>
+            entry.type === "activity-group" &&
+            entry.activities.some((activity) => activity.projectedItem.item.id === "question"),
+        ),
+      ).toBe(true);
+    });
   });
 });
 

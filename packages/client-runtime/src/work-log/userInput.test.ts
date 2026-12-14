@@ -1,6 +1,34 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { getQuestionAnswerPreview, getQuestionAnswerText } from "./userInput.js";
+import {
+  getQuestionAnswerPreview,
+  getQuestionAnswerText,
+  questionAnswerMarkdown,
+} from "./userInput.js";
+
+describe("an answer shown with its question", () => {
+  it("quotes every line of the question above the answer", () => {
+    expect(
+      questionAnswerMarkdown({
+        questionId: "q1",
+        question: "Which branch?\n\nPick one.",
+        answer: "main",
+        attachments: [],
+      }),
+    ).toBe("> Which branch?\n>\n> Pick one.\n\nmain");
+  });
+
+  it("shows only the quote when the answer is an attachment", () => {
+    expect(
+      questionAnswerMarkdown({
+        questionId: "q1",
+        question: "Screenshot?",
+        answer: "",
+        attachments: [],
+      }),
+    ).toBe("> Screenshot?");
+  });
+});
 
 // agy's ask_question submits 1-based option values that differ from the labels shown.
 const numberedQuestion = {

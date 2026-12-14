@@ -1,5 +1,6 @@
 import { ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
 import {
+  ChatAttachmentId,
   CheckpointRef,
   NodeId,
   ProviderDriverKind,
@@ -1116,15 +1117,17 @@ describe("deriveMessagesTimelineRows", () => {
         }).map((row) =>
           row.kind === "turn-fold"
             ? `${row.id} ${row.label}`
-            : row.kind === "work"
-              ? row.groupedEntries.map((entry) => entry.id).join(" + ")
-              : row.id,
+            : row.kind === "question-answer"
+              ? `question-answer:${row.entry.id}`
+              : row.kind === "work"
+                ? row.groupedEntries.map((entry) => entry.id).join(" + ")
+                : row.id,
         );
       expect(rowsFor(false)).toEqual([
         "user-entry",
         "turn-fold:turn-1 Worked for 45s",
         "assistant-report-entry",
-        "ask-1",
+        "question-answer:ask-1",
         "turn-fold:turn-1:answer:ask-1-entry Continued for 41s",
         "assistant-final-entry",
       ]);
@@ -1132,7 +1135,7 @@ describe("deriveMessagesTimelineRows", () => {
         "user-entry",
         "turn-fold:turn-1 Worked for 45s",
         "assistant-report-entry",
-        "ask-1",
+        "question-answer:ask-1",
         "turn-fold:turn-1:answer:ask-1-entry Continued for 41s",
         "work-toggle:work-2-entry",
         "assistant-final-entry",
@@ -1141,9 +1144,9 @@ describe("deriveMessagesTimelineRows", () => {
         "user-entry",
         "turn-fold:turn-1 Worked for 45s",
         "assistant-report-entry",
-        "ask-1",
+        "question-answer:ask-1",
         "assistant-next-entry",
-        "ask-2",
+        "question-answer:ask-2",
         "turn-fold:turn-1:answer:ask-2-entry Continued for 38s",
         "assistant-final-entry",
       ]);
@@ -1174,14 +1177,16 @@ describe("deriveMessagesTimelineRows", () => {
       }).map((row) =>
         row.kind === "turn-fold"
           ? `${row.id} ${row.label}`
-          : row.kind === "work"
-            ? row.groupedEntries.map((entry) => entry.id).join(" + ")
-            : row.id,
+          : row.kind === "question-answer"
+            ? `question-answer:${row.entry.id}`
+            : row.kind === "work"
+              ? row.groupedEntries.map((entry) => entry.id).join(" + ")
+              : row.id,
       );
       expect(rows).toEqual([
         "user-entry",
         "assistant-report-entry",
-        "ask-1",
+        "question-answer:ask-1",
         "turn-fold:turn-1:answer:ask-1-entry Continued for 18s",
         "assistant-final-entry",
       ]);
@@ -1835,15 +1840,17 @@ describe("deriveMessagesTimelineRows", () => {
           ? "fold"
           : row.kind === "message"
             ? `${row.message.role}:${row.message.id}`
-            : row.kind === "work" || row.kind === "work-live"
-              ? `${row.kind}:${row.groupedEntries.map((entry) => entry.id).join(" + ")}`
-              : row.kind,
+            : row.kind === "question-answer"
+              ? `question-answer:${row.entry.id}`
+              : row.kind === "work" || row.kind === "work-live"
+                ? `${row.kind}:${row.groupedEntries.map((entry) => entry.id).join(" + ")}`
+                : row.kind,
       );
 
     expect(shape(rows(true))).toEqual([
       "user:prompt",
       "fold",
-      "work:question",
+      "question-answer:question",
       "fold",
       "assistant:answer",
     ]);
@@ -1851,7 +1858,7 @@ describe("deriveMessagesTimelineRows", () => {
       "user:prompt",
       "fold",
       "work:before",
-      "work:question",
+      "question-answer:question",
       "fold",
       "assistant:answer",
     ]);
@@ -1859,9 +1866,262 @@ describe("deriveMessagesTimelineRows", () => {
       "user:prompt",
       "working",
       "work:before",
-      "work:question",
+      "question-answer:question",
       "work-live:after + running",
     ]);
+  });
+
+  describe("an answered question drawn as your reply", () => {
+    const threadId = ThreadId.make("answer-bubble-thread");
+    const runId = RunId.make("answer-bubble-run");
+    const requestId = RuntimeRequestId.make("answer-bubble-request");
+    const at = (second: number) =>
+      DateTime.makeUnsafe(new Date(Date.UTC(2026, 0, 1, 12, 0, second)).toISOString());
+    const base = (id: string, ordinal: number, second: number) => ({
+      id: TurnItemId.make(id),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed" as const,
+      title: null,
+      startedAt: at(second),
+      completedAt: at(second),
+      updatedAt: at(second),
+    });
+    const command = (id: string, ordinal: number, second: number) => ({
+      ...base(id, ordinal, second),
+      type: "command_execution" as const,
+      input: `cat ${id}`,
+    });
+    const screenshot = {
+      type: "image" as const,
+      id: ChatAttachmentId.make("answer-screenshot"),
+      name: "screen.png",
+      mimeType: "image/png",
+      sizeBytes: 10,
+    };
+    const questions = [
+      {
+        id: "scope",
+        header: "Scope",
+        question: "Which color?",
+        options: [
+          { label: "Blue", description: "A cool tone", value: "blue" },
+          { label: "Green", description: "A fresh tone" },
+        ],
+      },
+      {
+        id: "notes",
+        header: "Notes",
+        question: "Anything else?",
+        options: [{ label: "Nothing", description: "Go ahead" }],
+        allowCustomAnswer: true,
+      },
+      {
+        id: "screen",
+        header: "Screenshot",
+        question: "What does it look like?",
+        options: [{ label: "Skip", description: "No screenshot" }],
+      },
+    ];
+    type Answer = "answered" | "pending" | "empty";
+    const questionAnswer = (answer: Answer) =>
+      answer === "pending"
+        ? {}
+        : {
+            questionAnswer: {
+              requestId,
+              questionTextById: Object.fromEntries(
+                questions.map((question) => [question.id, question.question]),
+              ),
+              // "Other" is the free text the user typed instead of picking an option.
+              answers: answer === "answered" ? { scope: "blue", notes: "Use a matte finish" } : {},
+              attachmentsByQuestionId: answer === "answered" ? { screen: [screenshot] } : {},
+            },
+          };
+    const items = (answer: Answer, settled: boolean) =>
+      [
+        {
+          ...base("prompt", 0, 0),
+          type: "user_message" as const,
+          messageId: MessageId.make("prompt"),
+          text: "Pick a color",
+          attachments: [],
+          inputIntent: "turn_start" as const,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+        },
+        command("before", 1, 1),
+        {
+          ...base("question", 2, 2),
+          ...(answer === "pending" ? { status: "waiting" as const, completedAt: null } : {}),
+          type: "user_input_request" as const,
+          requestId,
+          questions,
+          ...questionAnswer(answer),
+        },
+        ...(answer === "pending" ? [] : [command("after", 3, 3)]),
+        ...(settled
+          ? [
+              {
+                ...base("answer", 4, 5),
+                type: "assistant_message" as const,
+                messageId: MessageId.make("answer"),
+                text: "Done",
+                streaming: false,
+              },
+            ]
+          : []),
+      ].map((item, position) => ({
+        position,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: item.id,
+        item,
+      }));
+    const rows = (
+      answer: Answer,
+      toolCallVisibility: "showAll" | "hideAll" | "zen",
+      settled = answer !== "pending",
+    ) =>
+      deriveMessagesTimelineRows({
+        timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+          visibleTurnItems: items(answer, settled),
+          optimisticMessages: [],
+        }),
+        latestRun: {
+          runId,
+          status: settled ? "completed" : "running",
+          startedAt: DateTime.formatIso(at(0)),
+          completedAt: settled ? DateTime.formatIso(at(5)) : null,
+        },
+        runningRunId: settled ? null : runId,
+        isWorking: !settled,
+        activeTurnStartedAt: settled ? null : DateTime.formatIso(at(0)),
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+        toolCallVisibility,
+      });
+    const shape = (timeline: ReadonlyArray<MessagesTimelineRow>) =>
+      timeline.map((row) =>
+        row.kind === "turn-fold"
+          ? "fold"
+          : row.kind === "message"
+            ? `${row.message.role}:${row.message.id}`
+            : row.kind === "question-answer"
+              ? `question-answer:${row.entry.id}`
+              : row.kind === "work" || row.kind === "work-live"
+                ? `${row.kind}:${row.groupedEntries.map((entry) => entry.id).join(" + ")}`
+                : row.kind,
+      );
+    const bubbles = (timeline: ReadonlyArray<MessagesTimelineRow>) =>
+      timeline.flatMap((row) => (row.kind === "question-answer" ? [row.answers] : []));
+
+    it.each(["showAll", "hideAll", "zen"] as const)(
+      "lists each question and answer in one bubble (%s)",
+      (visibility) => {
+        expect(bubbles(rows("answered", visibility))).toEqual([
+          [
+            {
+              questionId: "scope",
+              question: "Which color?",
+              answer: "Blue",
+              attachments: [],
+            },
+            {
+              questionId: "notes",
+              question: "Anything else?",
+              answer: "Use a matte finish",
+              attachments: [],
+            },
+            {
+              questionId: "screen",
+              question: "What does it look like?",
+              answer: "",
+              attachments: [screenshot],
+            },
+          ],
+        ]);
+      },
+    );
+
+    it("stays a bubble between the folds of a settled turn", () => {
+      expect(shape(rows("answered", "showAll"))).toEqual([
+        "user:prompt",
+        "fold",
+        "question-answer:question",
+        "fold",
+        "assistant:answer",
+      ]);
+      expect(shape(rows("answered", "zen"))).toEqual([
+        "user:prompt",
+        "question-answer:question",
+        "assistant:answer",
+      ]);
+    });
+
+    it.each(["showAll", "hideAll", "zen"] as const)(
+      "draws no bubble for a question still waiting (%s)",
+      (visibility) => {
+        expect(bubbles(rows("pending", visibility))).toEqual([]);
+      },
+    );
+
+    it("draws the answer once when it was sent later as its own message", () => {
+      const lateRunId = RunId.make("answer-bubble-later-run");
+      const answered = items("answered", true);
+      const lateAnswer = {
+        position: answered.length,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make("late-answer"),
+        item: {
+          ...base("late-answer", answered.length, 9),
+          runId: lateRunId,
+          type: "user_message" as const,
+          messageId: MessageId.make(`async-answer:${requestId}`),
+          text: "> Which color?\n\nBlue",
+          attachments: [],
+          inputIntent: "turn_start" as const,
+          createdBy: "user" as const,
+          creationSource: "server" as const,
+        },
+      };
+      const timeline = (
+        visibleTurnItems: Parameters<
+          typeof deriveTimelineEntriesFromVisibleTurnItems
+        >[0]["visibleTurnItems"],
+      ) =>
+        deriveMessagesTimelineRows({
+          timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+            visibleTurnItems,
+            optimisticMessages: [],
+          }),
+          latestRun: null,
+          runningRunId: null,
+          isWorking: false,
+          activeTurnStartedAt: null,
+          turnDiffSummaries: [],
+          supportsConversationRollback: false,
+          toolCallVisibility: "showAll",
+        });
+      const withLate = timeline([...answered, lateAnswer]);
+      expect(bubbles(withLate)).toEqual([]);
+      expect(shape(withLate)).toContain(`user:async-answer:${requestId}`);
+      // Without the later message the same question is a bubble.
+      expect(bubbles(timeline(answered))).toHaveLength(1);
+    });
+
+    it("keeps the work row for a question closed with no answer", () => {
+      const timeline = rows("empty", "showAll", true);
+      expect(bubbles(timeline)).toEqual([]);
+      expect(shape(timeline)).toContain("work:question");
+    });
   });
 
   it("shows images the agent viewed outside their collapsed tool group", () => {

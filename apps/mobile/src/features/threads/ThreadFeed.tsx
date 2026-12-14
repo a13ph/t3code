@@ -266,7 +266,9 @@ import {
   type ThreadFeedLatestRun,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
+  threadFeedQuestionAnswers,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { questionAnswerMarkdown } from "@t3tools/client-runtime/work-log/user-input";
 import {
   historyGapSeamsByRow,
   type ThreadHistoryGapSeam,
@@ -2389,6 +2391,64 @@ function renderFeedEntry(
         active={active}
         failed={item.status === "failed"}
       />
+    );
+  }
+
+  const questionAnswers = entry.type === "activity-group" ? threadFeedQuestionAnswers(entry) : null;
+  if (questionAnswers !== null) {
+    // Drawn as the user's own message so the turn reads as split there. Each question shows as
+    // a quote above its answer.
+    return (
+      <View className="mb-2 items-end">
+        <View
+          className="min-w-0 gap-2 rounded-[20px] px-3.5 py-2.5"
+          style={{
+            backgroundColor: userBubbleColor,
+            maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth,
+          }}
+        >
+          {questionAnswers.map((item) => (
+            <View key={item.questionId} className="gap-1">
+              {questionAnswerMarkdown(item) ? (
+                <MarkdownImageAvailableWidthContext
+                  value={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
+                >
+                  <UserMessageContent
+                    text={questionAnswerMarkdown(item)}
+                    environmentId={props.environmentId}
+                    markdownStyles={markdownStyles.user}
+                    reviewCommentColors={props.reviewCommentColors}
+                    skills={props.skills}
+                    linkHandlers={props.markdownLinkHandlers}
+                    renderImage={props.renderMarkdownImage}
+                  />
+                </MarkdownImageAvailableWidthContext>
+              ) : null}
+              {item.attachments.map((attachment) =>
+                isImageAttachment(attachment) ? (
+                  <MessageAttachmentImage
+                    key={attachment.id}
+                    environmentId={props.environmentId}
+                    attachmentId={attachment.id}
+                    name={attachment.name}
+                    mimeType={attachment.mimeType}
+                    className="h-24 w-24 rounded-[14px] bg-user-bubble-foreground/15"
+                    onPressPreview={props.onPressPreview}
+                  />
+                ) : (
+                  <MessageAttachmentFile
+                    key={attachment.id}
+                    environmentId={props.environmentId}
+                    attachment={attachment}
+                    onPressPreview={props.onPressPreview}
+                    onPlaybackStart={props.onPlaybackStart}
+                  />
+                ),
+              )}
+            </View>
+          ))}
+        </View>
+      </View>
     );
   }
 
@@ -4640,6 +4700,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             getItemType={(entry) => {
               // Same container as the live fold that replaces it.
               if (entry.type === "pending-fold") return "run-fold";
+              if (entry.type === "activity-group" && threadFeedQuestionAnswers(entry) !== null) {
+                return "question-answer";
+              }
               if (entry.type !== "message") return entry.type;
               if (isCompactionCommandFeedEntry(entry)) return "message:compaction";
               if (
