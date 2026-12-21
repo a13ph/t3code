@@ -13,6 +13,7 @@ import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import { sameData } from "./sameData.ts";
 
@@ -188,23 +189,52 @@ const asksParent = (thread: OrchestrationV2ThreadShell) =>
  * environment's threads delegated to linked environments, with what each one, or its
  * own subagents, asks.
  */
+/** A rolled-up request, and when the earliest request rolled into it was made (epoch ms). */
+type RolledUpEntry = { readonly request: RolledUpRequest; readonly atMs: number | null };
+
+type SubagentRollUp = {
+  readonly requests: ReadonlyMap<ThreadId, PendingSubagentRequest>;
+  readonly times: ReadonlyMap<ThreadId, number>;
+};
+
+const EMPTY_SUBAGENT_ROLL_UP: SubagentRollUp = {
+  requests: EMPTY_SUBAGENT_REQUESTS,
+  times: EMPTY_SUBAGENT_REQUESTS,
+};
+
+const requestAtMs = (thread: OrchestrationV2ThreadShell): number | null =>
+  thread.pendingRuntimeRequest == null
+    ? null
+    : DateTime.toEpochMillis(thread.pendingRuntimeRequest.createdAt);
+
+const earlierMs = (left: number | null, right: number | null): number | null =>
+  left === null ? right : right === null ? left : Math.min(left, right);
+
 function pendingSubagentRequestsByThread(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   delegated: ReadonlyArray<{
     readonly parentThreadId: ThreadId;
-    readonly request: RolledUpRequest;
+    readonly entry: RolledUpEntry;
   }> = [],
-): ReadonlyMap<ThreadId, RolledUpRequest> {
-  const requests = new Map<ThreadId, RolledUpRequest>();
+): ReadonlyMap<ThreadId, RolledUpEntry> {
+  const entries = new Map<ThreadId, RolledUpEntry>();
+  // An approval already on the parent outranks what else rolls up; the earliest time stays.
+  const record = (parentId: ThreadId, entry: RolledUpEntry) => {
+    const existing = entries.get(parentId);
+    entries.set(parentId, {
+      request: existing?.request === "approval" ? "approval" : entry.request,
+      atMs: earlierMs(existing?.atMs ?? null, entry.atMs),
+    });
+  };
   let byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> | undefined;
-  const flag = (firstParentId: ThreadId | null, request: RolledUpRequest, seen: Set<ThreadId>) => {
+  const flag = (firstParentId: ThreadId | null, entry: RolledUpEntry, seen: Set<ThreadId>) => {
     // The coordinator answers child questions; approvals and user-only cards need the user.
-    if (request === "user_input") return;
+    if (entry.request === "user_input") return;
     byId ??= new Map(threads.map((thread) => [thread.id, thread] as const));
     let parentId = firstParentId;
     while (parentId !== null && !seen.has(parentId)) {
       seen.add(parentId);
-      if (requests.get(parentId) !== "approval") requests.set(parentId, request);
+      record(parentId, entry);
       const parent = byId.get(parentId);
       parentId =
         parent?.lineage.relationshipToParent === "subagent" || parent?.lineage.sideChat === true
@@ -216,25 +246,37 @@ function pendingSubagentRequestsByThread(
     const parentId = child.lineage.parentThreadId;
     if (child.lineage.sideChat === true) {
       const request = sideChatRequest(child);
-      if (parentId !== null && request !== null && requests.get(parentId) !== "approval") {
-        requests.set(parentId, request);
+      if (parentId !== null && request !== null) {
+        record(parentId, { request, atMs: requestAtMs(child) });
       }
       continue;
     }
     if (child.lineage.relationshipToParent !== "subagent") continue;
     const request = rolledUpRequest(child, subagentRequest(child));
-    if (request !== null) flag(parentId, request, new Set([child.id]));
+    if (request !== null) {
+      flag(parentId, { request, atMs: requestAtMs(child) }, new Set([child.id]));
+    }
   }
-  for (const task of delegated) flag(task.parentThreadId, task.request, new Set());
-  return requests.size === 0 ? EMPTY_SUBAGENT_REQUESTS : requests;
+  for (const task of delegated) flag(task.parentThreadId, task.entry, new Set());
+  return entries.size === 0 ? EMPTY_SUBAGENT_REQUESTS : entries;
 }
 
-const sameRequests = (
-  left: ReadonlyMap<ThreadId, RolledUpRequest>,
-  right: ReadonlyMap<ThreadId, RolledUpRequest>,
+const sameRequests = <V extends string | number>(
+  left: ReadonlyMap<ThreadId, V>,
+  right: ReadonlyMap<ThreadId, V>,
 ) =>
   left.size === right.size &&
   [...right].every(([threadId, request]) => left.get(threadId) === request);
+
+const sameEntries = (
+  left: ReadonlyMap<ThreadId, RolledUpEntry>,
+  right: ReadonlyMap<ThreadId, RolledUpEntry>,
+) =>
+  left.size === right.size &&
+  [...right].every(([threadId, entry]) => {
+    const other = left.get(threadId);
+    return other?.request === entry.request && other.atMs === entry.atMs;
+  });
 
 export function childThreadInputsTitle(
   children: ReadonlyArray<Pick<EnvironmentThreadShell, "hasPendingApprovals" | "lineage">>,
@@ -315,6 +357,7 @@ function sameApartFromStreaming(
     previous.environmentId !== next.environmentId ||
     previous.connectionPhase !== next.connectionPhase ||
     previous.pendingSubagentRequest !== next.pendingSubagentRequest ||
+    previous.pendingSubagentRequestAt !== next.pendingSubagentRequestAt ||
     previous.remoteWorking !== next.remoteWorking ||
     !threadRuntimeIsActive(next.runtime)
   ) {
@@ -360,7 +403,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   const scopedThread = (
     environmentId: EnvironmentId,
     thread: OrchestrationV2ThreadShell,
-    subagentRequests: ReadonlyMap<ThreadId, PendingSubagentRequest>,
+    subagentRequests: SubagentRollUp,
     connectionPhase: EnvironmentConnectionPhase | undefined,
     remoteWork?: ReadonlySet<string>,
   ) => {
@@ -369,12 +412,16 @@ export function createEnvironmentThreadShellAtoms(input: {
       byEnvironment = new Map();
       scopedThreads.set(thread, byEnvironment);
     }
-    const request = subagentRequests.get(thread.id) ?? null;
+    const request = subagentRequests.requests.get(thread.id) ?? null;
+    const requestAt = request === null ? null : (subagentRequests.times.get(thread.id) ?? null);
     const remote = remoteWork?.has(threadKey({ environmentId, threadId: thread.id })) === true;
     const key = `${environmentId}:${request ?? ""}:${connectionPhase ?? ""}:${remote}`;
     let value = byEnvironment.get(key);
-    if (value === undefined) {
-      const shell = presentThreadShell(environmentId, thread, request);
+    // The request time replaces its slot rather than keying a new one, so the cache stays bounded.
+    const cachedAt =
+      value?.pendingSubagentRequestAt == null ? null : Date.parse(value.pendingSubagentRequestAt);
+    if (value === undefined || cachedAt !== requestAt) {
+      const shell = presentThreadShell(environmentId, thread, request, requestAt);
       // Its own run, background wait or failure outranks work it delegated elsewhere.
       const ownState =
         threadRuntimeIsActive(shell.runtime) ||
@@ -452,10 +499,10 @@ export function createEnvironmentThreadShellAtoms(input: {
   // environments run for it, so two environments delegating to each other
   // never read each other's totals.
   const localSubagentRequestsAtom = Atom.family((environmentId: EnvironmentId) => {
-    let previous: ReadonlyMap<ThreadId, RolledUpRequest> = EMPTY_SUBAGENT_REQUESTS;
+    let previous: ReadonlyMap<ThreadId, RolledUpEntry> = EMPTY_SUBAGENT_REQUESTS;
     return Atom.make((get) => {
       const next = pendingSubagentRequestsByThread(get(environmentThreadsAtom(environmentId)));
-      if (sameRequests(previous, next)) return previous;
+      if (sameEntries(previous, next)) return previous;
       previous = next;
       return next;
     }).pipe(Atom.withLabel(`environment-local-subagent-requests:${environmentId}`));
@@ -483,7 +530,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         else tasks.push(task);
       }
     }
-    let flags = new Map<EnvironmentId, ReadonlyMap<ThreadId, RolledUpRequest>>();
+    let flags = new Map<EnvironmentId, ReadonlyMap<ThreadId, RolledUpEntry>>();
     const requestsOf = (environmentId: EnvironmentId) =>
       flags.get(environmentId) ?? get(localSubagentRequestsAtom(environmentId));
     for (let changed = tasksByDelegator.size > 0; changed;) {
@@ -492,16 +539,26 @@ export function createEnvironmentThreadShellAtoms(input: {
       for (const [environmentId, tasks] of tasksByDelegator) {
         const delegated = tasks.flatMap(({ runsIn, thread, parentThreadId }) => {
           const own = rolledUpRequest(thread, subagentRequest(thread));
+          // Only what waits on the user dates the roll-up; the parent thread answers plain questions.
+          const ownAtMs =
+            own === "approval" || own === "user_only_input" ? requestAtMs(thread) : null;
           const nested = requestsOf(runsIn).get(thread.id);
-          const request = own === "approval" ? own : (nested ?? own);
-          return request === null ? [] : [{ parentThreadId, request }];
+          const request = own === "approval" ? own : (nested?.request ?? own);
+          return request === null
+            ? []
+            : [
+                {
+                  parentThreadId,
+                  entry: { request, atMs: earlierMs(ownAtMs, nested?.atMs ?? null) },
+                },
+              ];
         });
         if (delegated.length === 0) continue;
         const requests = pendingSubagentRequestsByThread(
           get(environmentThreadsAtom(environmentId)),
           delegated,
         );
-        if (sameRequests(requestsOf(environmentId), requests)) continue;
+        if (sameEntries(requestsOf(environmentId), requests)) continue;
         next.set(environmentId, requests);
         changed = true;
       }
@@ -510,21 +567,34 @@ export function createEnvironmentThreadShellAtoms(input: {
     return flags;
   }).pipe(Atom.withLabel("environment-delegated-subagent-requests"));
 
-  const pendingSubagentRequestsAtom = Atom.family((environmentId: EnvironmentId) => {
-    let previous: ReadonlyMap<ThreadId, PendingSubagentRequest> = EMPTY_SUBAGENT_REQUESTS;
-    return Atom.make((get) => {
+  // What each thread's subagents, side chats and delegated tasks ask, and since when.
+  const subagentRollUpAtom = Atom.family((environmentId: EnvironmentId) => {
+    let previous: SubagentRollUp = EMPTY_SUBAGENT_ROLL_UP;
+    return Atom.make((get): SubagentRollUp => {
       const rolledUp =
         get(delegatedSubagentRequestsAtom).get(environmentId) ??
         get(localSubagentRequestsAtom(environmentId));
-      const next = new Map<ThreadId, PendingSubagentRequest>();
-      for (const [threadId, request] of rolledUp) {
-        next.set(threadId, request === "user_only_input" ? "user_input" : request);
+      const requests = new Map<ThreadId, PendingSubagentRequest>();
+      const times = new Map<ThreadId, number>();
+      for (const [threadId, entry] of rolledUp) {
+        requests.set(threadId, entry.request === "user_only_input" ? "user_input" : entry.request);
+        if (entry.atMs !== null) times.set(threadId, entry.atMs);
       }
-      if (sameRequests(previous, next)) return previous;
-      previous = next;
-      return next;
-    }).pipe(Atom.withLabel(`environment-pending-subagent-requests:${environmentId}`));
+      const sameTimes = sameRequests(previous.times, times);
+      if (sameRequests(previous.requests, requests) && sameTimes) return previous;
+      previous = {
+        requests: sameRequests(previous.requests, requests) ? previous.requests : requests,
+        times: sameTimes ? previous.times : times,
+      };
+      return previous;
+    }).pipe(Atom.withLabel(`environment-subagent-roll-up:${environmentId}`));
   });
+
+  const pendingSubagentRequestsAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(subagentRollUpAtom(environmentId)).requests).pipe(
+      Atom.withLabel(`environment-pending-subagent-requests:${environmentId}`),
+    ),
+  );
 
   const environmentThreadRefsAtom = Atom.family((environmentId: EnvironmentId) => {
     let previous: ReadonlyArray<ScopedThreadRef> = [];
@@ -602,7 +672,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         : scopedThread(
             ref.environmentId,
             source,
-            get(pendingSubagentRequestsAtom(ref.environmentId)),
+            get(subagentRollUpAtom(ref.environmentId)),
             get(input.connectionPhaseAtom(ref.environmentId)),
             get(remoteWorkAtom),
           );
@@ -681,7 +751,7 @@ export function createEnvironmentThreadShellAtoms(input: {
               scopedThread(
                 environmentId,
                 thread,
-                get(pendingSubagentRequestsAtom(environmentId)),
+                get(subagentRollUpAtom(environmentId)),
                 get(input.connectionPhaseAtom(environmentId)),
               ),
             );
@@ -718,7 +788,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         previous = EMPTY_THREAD_SHELLS;
         return previous;
       }
-      const subagentRequests = get(pendingSubagentRequestsAtom(ref.environmentId));
+      const subagentRequests = get(subagentRollUpAtom(ref.environmentId));
       const next = sideChats.map((thread) =>
         scopedThread(
           ref.environmentId,
@@ -759,7 +829,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           ) ?? EMPTY_SCOPED_THREAD_REFS;
         if (refs.length === 0) continue;
         const threads = get(environmentThreadIndexAtom(projectRef.environmentId));
-        const subagentRequests = get(pendingSubagentRequestsAtom(projectRef.environmentId));
+        const subagentRequests = get(subagentRollUpAtom(projectRef.environmentId));
         const connectionPhase = get(input.connectionPhaseAtom(projectRef.environmentId));
         for (const ref of refs) {
           const key = threadKey(ref);
@@ -801,7 +871,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     const next: EnvironmentThreadShell[] = [];
     const remote = get(remoteWorkAtom);
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-      const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
+      const subagentRequests = get(subagentRollUpAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         next.push(scopedThread(environmentId, thread, subagentRequests, connectionPhase, remote));
@@ -921,7 +991,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     const hidden = get(hiddenThreadKeysAtom);
     const remote = get(remoteWorkAtom);
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-      const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
+      const subagentRequests = get(subagentRollUpAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         if (

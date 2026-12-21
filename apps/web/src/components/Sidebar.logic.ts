@@ -15,6 +15,7 @@ import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
+  resolveThreadWaitingOnUser,
   type ThreadListStatusInput,
 } from "@t3tools/client-runtime/state/thread-status";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -424,6 +425,47 @@ export function resolveSidebarReorderableThreadKeys(input: {
   }
 
   return { draggableThreadKeys, activeReorderableThreadKeys };
+}
+
+const NO_ORDER_WRITABLE_KEYS: ReadonlySet<string> = new Set();
+
+/**
+ * What a drop may write. The waiting-first order is not the stored order, so while it
+ * shows, a drop writes no order keys and Active takes moves as if time-ordered.
+ */
+export function resolveSidebarOrderWritableKeys(input: {
+  readonly waitingFirst: boolean;
+  readonly workingShelfEnabled: boolean;
+  readonly draggableThreadKeys: ReadonlySet<string>;
+  readonly activeReorderableThreadKeys: ReadonlySet<string>;
+}): {
+  readonly pinned: ReadonlySet<string>;
+  readonly active: ReadonlySet<string>;
+  readonly activeTimeOrdered: boolean;
+} {
+  return input.waitingFirst
+    ? { pinned: NO_ORDER_WRITABLE_KEYS, active: NO_ORDER_WRITABLE_KEYS, activeTimeOrdered: true }
+    : {
+        pinned: input.draggableThreadKeys,
+        active: input.activeReorderableThreadKeys,
+        activeTimeOrdered: input.workingShelfEnabled,
+      };
+}
+
+/**
+ * The thread order the jump-to-last shortcuts walk: the list's usual order, so they
+ * land where they would with the waiting-first order off.
+ */
+export function resolveSidebarQueueThreadKeys(input: {
+  readonly waitingFirst: boolean;
+  readonly pinnedKeys: readonly string[];
+  readonly activeKeys: readonly string[];
+  readonly usualPinnedKeys: readonly string[];
+  readonly usualActiveKeys: readonly string[];
+}): string[] {
+  return input.waitingFirst
+    ? [...input.usualPinnedKeys, ...input.usualActiveKeys]
+    : [...input.pinnedKeys, ...input.activeKeys];
 }
 
 export function planSidebarThreadDrop(input: {
@@ -1145,8 +1187,9 @@ export function resolveThreadStatusPill(input: {
   thread: ThreadStatusInput;
 }): ThreadStatusPill | null {
   const { thread } = input;
+  const waitingOnUser = resolveThreadWaitingOnUser(thread);
 
-  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
+  if (waitingOnUser === "approval") {
     return {
       label: msg("Pending Approval"),
       colorClass: "text-amber-600 dark:text-amber-300/90",
@@ -1161,7 +1204,7 @@ export function resolveThreadStatusPill(input: {
     dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
     pulse: false,
   };
-  if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
+  if (waitingOnUser === "input") {
     return awaitingInput;
   }
 

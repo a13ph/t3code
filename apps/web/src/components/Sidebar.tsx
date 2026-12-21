@@ -220,6 +220,8 @@ import {
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
+  resolveSidebarOrderWritableKeys,
+  resolveSidebarQueueThreadKeys,
   resolveSidebarReorderableThreadKeys,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
@@ -374,6 +376,7 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const WAITING_FIRST_KEY = "t3code:sidebar:waiting-first";
 
 const inboxReturns = createInboxReturnTracker();
 
@@ -399,6 +402,8 @@ interface SidebarThreadPartitionInput {
   readonly workingShelfEnabled: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
+  /** Lists threads waiting on the user first in Pinned and Active; the minute tick re-sorts. */
+  readonly waitingFirst: boolean;
   // Snooze wakes, the queued-turn grace and the Working shelf's exit grace depend
   // on the clock, so the minute tick, the precise snooze-wake tick and the inbox
   // tracker's expiry version are inputs: a new key repartitions.
@@ -469,6 +474,7 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
+  readonly waitingFirst: boolean;
 }) {
   const {
     projectScopeKey,
@@ -482,6 +488,7 @@ function useSidebarThreads(input: {
     departingThreadKey,
     folderGroups,
     keepEmptyFolders: keepEmpty,
+    waitingFirst,
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
   // Folders already separate the work, so boring mode has no Working shelf.
@@ -534,6 +541,7 @@ function useSidebarThreads(input: {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend: folderGroups !== null,
+    waitingFirst,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
@@ -683,6 +691,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend,
+    waitingFirst,
   } = input;
   const preciseNow = new Date().toISOString();
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
@@ -696,6 +705,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     settlementEnvironmentIds: serverConfigs,
     workingShelfEnabled,
     sortActiveBySend,
+    waitingFirstAtMs: waitingFirst ? Date.parse(preciseNow) : undefined,
     isWorking: inboxObservation.isWorking,
     inboxReturnAt: inboxObservation.returnedAt,
     overrideThread:
@@ -749,6 +759,8 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
+    usualPinnedThreads: partition.usualPinnedThreads,
+    usualActiveThreads: partition.usualActiveThreads,
     workingThreads: partition.workingThreads,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
@@ -1394,9 +1406,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
 
+  const [waitingFirst, setWaitingFirst] = useLocalStorage(WAITING_FIRST_KEY, false, Schema.Boolean);
   const {
     workingShelfEnabled,
     pinnedThreads,
+    usualPinnedThreads,
+    usualActiveThreads,
     draggableThreadKeys,
     activeReorderableThreadKeys,
     activeThreads,
@@ -1449,6 +1464,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+    waitingFirst,
+  });
+  const {
+    pinned: pinnedOrderWritableKeys,
+    active: activeOrderWritableKeys,
+    activeTimeOrdered,
+  } = resolveSidebarOrderWritableKeys({
+    waitingFirst,
+    workingShelfEnabled,
+    draggableThreadKeys,
+    activeReorderableThreadKeys,
   });
 
   // Ranked across environments as the palette ranks them, so one
@@ -1589,7 +1615,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   // The cards waiting on the user, top to bottom; the last-chat shortcuts
   // open the bottom one.
-  const queueThreadKeys = [...pinnedKeys, ...activeKeys];
+  const queueThreadKeys = resolveSidebarQueueThreadKeys({
+    waitingFirst,
+    pinnedKeys,
+    activeKeys,
+    usualPinnedKeys: usualPinnedThreads.map(threadShellKey),
+    usualActiveKeys: usualActiveThreads.map(threadShellKey),
+  });
   const queueThreadKeysRef = useRef(queueThreadKeys);
 
   const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
@@ -2327,11 +2359,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             target,
             pinnedOrder: pinnedKeys,
             pinnedKeysById,
-            reorderableKeys: draggableThreadKeys,
+            reorderableKeys: pinnedOrderWritableKeys,
             activeOrder: activeKeys,
             activeKeysById,
-            activeReorderableKeys: activeReorderableThreadKeys,
-            activeTimeOrdered: workingShelfEnabled,
+            activeReorderableKeys: activeOrderWritableKeys,
+            activeTimeOrdered,
           }).kind !== "none"
         );
       },
@@ -2361,11 +2393,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       target,
       pinnedOrder: pinnedKeys,
       pinnedKeysById,
-      reorderableKeys: draggableThreadKeys,
+      reorderableKeys: pinnedOrderWritableKeys,
       activeOrder: activeKeys,
       activeKeysById,
-      activeReorderableKeys: activeReorderableThreadKeys,
-      activeTimeOrdered: workingShelfEnabled,
+      activeReorderableKeys: activeOrderWritableKeys,
+      activeTimeOrdered,
     });
     if (plan.kind === "none") return;
     if (plan.kind === "settle" && settlingThreadKeysRef.current.has(activeKey)) return;
@@ -3590,6 +3622,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchResultCount={threadSearchResults.length}
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
+              waitingFirst={waitingFirst}
+              onToggleWaitingFirst={() => setWaitingFirst((value) => !value)}
             />
           </SidebarGroup>
         }

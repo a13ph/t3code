@@ -50,13 +50,30 @@ export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolea
   return completedAtMs > lastVisitedAtMs;
 }
 
-export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadListStatus {
+export type ThreadWaitingOnUserInput = Pick<
+  EnvironmentThreadShell,
+  "hasPendingApprovals" | "hasPendingUserInput" | "pendingSubagentRequest"
+>;
+
+/**
+ * The open request a thread holds for the user, if any: an approval, or a question
+ * or other input. The status pills and the waiting-first list order both read this.
+ */
+export function resolveThreadWaitingOnUser(
+  thread: ThreadWaitingOnUserInput,
+): "approval" | "input" | null {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return "approval";
   }
   if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
     return "input";
   }
+  return null;
+}
+
+export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadListStatus {
+  const waitingOnUser = resolveThreadWaitingOnUser(thread);
+  if (waitingOnUser !== null) return waitingOnUser;
   // A guest is waiting on the owner; the agent's own requests come first.
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
     return "request";

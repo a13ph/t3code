@@ -402,6 +402,59 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  it("dates a parent's rolled-up subagent request by the earliest request behind it", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const child = {
+      ...v2ThreadShell,
+      id: ThreadId.make("review"),
+      creationSource: "mcp" as const,
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: v2ThreadShell.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const grandchild = {
+      ...child,
+      id: ThreadId.make("review-helper"),
+      lineage: { ...child.lineage, parentThreadId: child.id },
+    };
+    const root = { ...v2ThreadShell, latestRunId: RunId.make("root-run") };
+    const approval = (id: string, at: string) => ({
+      id: RuntimeRequestId.make(id),
+      kind: "command" as const,
+      createdAt: DateTime.makeUnsafe(at),
+    });
+    const parent = threads.threadShellAtom({ environmentId, threadId: root.id });
+    const dispose = registry.mount(parent);
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, child, grandchild],
+    });
+    expect(registry.get(parent)?.pendingSubagentRequestAt).toBeNull();
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        root,
+        { ...child, pendingRuntimeRequest: approval("later", "2026-03-09T11:50:00.000Z") },
+        { ...grandchild, pendingRuntimeRequest: approval("earlier", "2026-03-09T11:40:00.000Z") },
+      ],
+    });
+    expect(registry.get(parent)?.pendingSubagentRequest).toBe("approval");
+    expect(registry.get(parent)?.pendingSubagentRequestAt).toBe("2026-03-09T11:40:00.000Z");
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, child, grandchild],
+    });
+    expect(registry.get(parent)?.pendingSubagentRequestAt).toBeNull();
+    dispose();
+    registry.dispose();
+  });
+
   it("lists a task a linked environment runs for a listed thread under that thread", () => {
     const { registry, threads, snapshotAtom, catalogValueAtom } = makeHarness([
       environmentId,
@@ -504,6 +557,112 @@ describe("v2 thread shell lists", () => {
     disposeInputs();
     disposeParent();
     disposeNavigation();
+    registry.dispose();
+  });
+
+  it("replaces the parent's cached shell when only its request time changes", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const child = {
+      ...v2ThreadShell,
+      id: ThreadId.make("review"),
+      creationSource: "mcp" as const,
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: v2ThreadShell.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const root = { ...v2ThreadShell, latestRunId: RunId.make("root-run") };
+    const askingAt = (at: string) => ({
+      ...v2ShellSnapshot,
+      threads: [
+        root,
+        {
+          ...child,
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make(`approval-${at}`),
+            kind: "command" as const,
+            createdAt: DateTime.makeUnsafe(at),
+          },
+        },
+      ],
+    });
+    const parent = threads.threadShellAtom({ environmentId, threadId: root.id });
+    const dispose = registry.mount(parent);
+    registry.set(snapshotAtom(environmentId), askingAt("2026-03-09T11:00:00.000Z"));
+    const first = registry.get(parent);
+    registry.set(snapshotAtom(environmentId), askingAt("2026-03-09T11:30:00.000Z"));
+    const second = registry.get(parent);
+    registry.set(snapshotAtom(environmentId), askingAt("2026-03-09T11:00:00.000Z"));
+    const third = registry.get(parent);
+
+    expect(second).not.toBe(first);
+    expect(second?.pendingSubagentRequestAt).toBe("2026-03-09T11:30:00.000Z");
+    // One cache slot per request kind: going back to an earlier time builds the shell again
+    // instead of finding one kept for that time.
+    expect(third).not.toBe(first);
+    expect(third?.pendingSubagentRequestAt).toBe("2026-03-09T11:00:00.000Z");
+    dispose();
+    registry.dispose();
+  });
+
+  it("dates a delegated task's roll-up only by requests that wait on the user", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const parent = v2ThreadShell;
+    const task = {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-task"),
+      creationSource: "mcp" as const,
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      delegatedFrom: { environmentId, threadId: parent.id, title: parent.title },
+    };
+    const helper = {
+      ...task,
+      id: ThreadId.make("remote-helper"),
+      delegatedFrom: undefined,
+      lineage: {
+        ...task.lineage,
+        parentThreadId: task.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    // The task asks the thread that delegated it a plain question; its helper then needs approval.
+    const question = {
+      id: RuntimeRequestId.make("question"),
+      kind: "user_input" as const,
+      createdAt: DateTime.makeUnsafe("2026-03-09T11:00:00.000Z"),
+    };
+    const approval = {
+      id: RuntimeRequestId.make("cat-file"),
+      kind: "command" as const,
+      createdAt: DateTime.makeUnsafe("2026-03-09T11:50:00.000Z"),
+    };
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [parent] });
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...task, pendingRuntimeRequest: question },
+        { ...helper, pendingRuntimeRequest: approval },
+      ],
+    });
+    const parentShell = threads.threadShellAtom({ environmentId, threadId: parent.id });
+    const dispose = registry.mount(parentShell);
+    expect(registry.get(parentShell)?.pendingSubagentRequest).toBe("approval");
+    expect(registry.get(parentShell)?.pendingSubagentRequestAt).toBe("2026-03-09T11:50:00.000Z");
+
+    // A secret card on the task itself waits on the user, so its earlier time counts.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...task, pendingRuntimeRequest: { ...question, userOnly: true } },
+        { ...helper, pendingRuntimeRequest: approval },
+      ],
+    });
+    expect(registry.get(parentShell)?.pendingSubagentRequestAt).toBe("2026-03-09T11:00:00.000Z");
+    dispose();
     registry.dispose();
   });
 

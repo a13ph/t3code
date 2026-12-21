@@ -22,6 +22,9 @@ import {
   sortInboxThreadsByReturn,
   resolveSidebarDropTarget,
   planSidebarThreadDrop,
+  resolveLastQueueThreadKey,
+  resolveSidebarOrderWritableKeys,
+  resolveSidebarQueueThreadKeys,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
   shouldNavigateAfterThreadPark,
@@ -822,6 +825,121 @@ describe("Working shelf (beta)", () => {
         unsettle: false,
         unsnooze: false,
       });
+    });
+
+    it("writes no order keys while threads waiting on the user are listed first", () => {
+      type SidebarDropTarget = Parameters<typeof planSidebarThreadDrop>[0]["target"];
+      const keys = new Set(["p1", "p2", "a1", "a2"]);
+      const writableKeys = (waitingFirst: boolean) =>
+        resolveSidebarOrderWritableKeys({
+          waitingFirst,
+          workingShelfEnabled: false,
+          draggableThreadKeys: keys,
+          activeReorderableThreadKeys: keys,
+        });
+      const plan = (waitingFirst: boolean, target: SidebarDropTarget, from: SidebarSection) => {
+        const writable = writableKeys(waitingFirst);
+        return planSidebarThreadDrop({
+          activeKey: from === "pinned" ? "p1" : "a1",
+          activeSection: from,
+          target,
+          pinnedOrder: ["p1", "p2"],
+          pinnedKeysById: new Map([
+            ["p1", "m"],
+            ["p2", "t"],
+          ]),
+          reorderableKeys: writable.pinned,
+          activeOrder: ["a1", "a2"],
+          activeKeysById: new Map([
+            ["a1", "f"],
+            ["a2", "t"],
+          ]),
+          activeReorderableKeys: writable.active,
+          activeTimeOrdered: writable.activeTimeOrdered,
+        });
+      };
+      const reorderPinned: SidebarDropTarget = {
+        section: "pinned",
+        pinnedOrder: ["p2", "p1"],
+        activeOrder: [],
+      };
+      const reorderActive: SidebarDropTarget = {
+        section: "active",
+        pinnedOrder: [],
+        activeOrder: ["a2", "a1"],
+      };
+      const pinFromActive: SidebarDropTarget = {
+        section: "pinned",
+        pinnedOrder: ["p1", "a1", "p2"],
+        activeOrder: [],
+      };
+      const settle: SidebarDropTarget = { section: "settled", pinnedOrder: [], activeOrder: [] };
+
+      expect(plan(false, reorderPinned, "pinned").kind).toBe("reorder-pinned");
+      expect(plan(false, reorderActive, "active").kind).toBe("move-active");
+      expect(plan(false, pinFromActive, "active").kind).toBe("pin");
+      expect(plan(true, reorderPinned, "pinned")).toEqual({ kind: "none" });
+      expect(plan(true, reorderActive, "active")).toEqual({ kind: "none" });
+      expect(plan(true, pinFromActive, "active")).toEqual({ kind: "none" });
+      expect(plan(true, settle, "active")).toEqual({ kind: "settle" });
+    });
+
+    it("still unpins into Active by drag with the Working shelf off, writing no order keys", () => {
+      const keys = new Set(["p1", "a1", "a2"]);
+      const plan = (waitingFirst: boolean) => {
+        const writable = resolveSidebarOrderWritableKeys({
+          waitingFirst,
+          workingShelfEnabled: false,
+          draggableThreadKeys: keys,
+          activeReorderableThreadKeys: keys,
+        });
+        return planSidebarThreadDrop({
+          activeKey: "p1",
+          activeSection: "pinned",
+          target: { section: "active", pinnedOrder: [], activeOrder: ["a1", "p1", "a2"] },
+          pinnedOrder: ["p1"],
+          pinnedKeysById: new Map([["p1", "m"]]),
+          reorderableKeys: writable.pinned,
+          activeOrder: ["a1", "a2"],
+          activeKeysById: new Map([
+            ["a1", "f"],
+            ["a2", "t"],
+          ]),
+          activeReorderableKeys: writable.active,
+          activeTimeOrdered: writable.activeTimeOrdered,
+        });
+      };
+      const off = plan(false);
+      expect(off.kind).toBe("move-active");
+      expect(off.kind === "move-active" && off.assignments.length > 0).toBe(true);
+      expect(plan(true)).toEqual({
+        kind: "move-active",
+        order: null,
+        assignments: [],
+        unpin: true,
+        unsettle: false,
+        unsnooze: false,
+      });
+    });
+
+    it("walks the usual order for jump-to-last while waiting threads lead", () => {
+      const lists = {
+        pinnedKeys: ["p-waiting", "p-idle"],
+        activeKeys: ["a-waiting", "a-new", "a-old"],
+        usualPinnedKeys: ["p-idle", "p-waiting"],
+        usualActiveKeys: ["a-new", "a-old", "a-waiting"],
+      };
+      const lastFrom = (waitingFirst: boolean, leavingThreadKey: string | null) =>
+        resolveLastQueueThreadKey({
+          queueThreadKeys: resolveSidebarQueueThreadKeys({ waitingFirst, ...lists }),
+          leavingThreadKey,
+        });
+      expect(resolveSidebarQueueThreadKeys({ waitingFirst: false, ...lists })).toEqual([
+        ...lists.pinnedKeys,
+        ...lists.activeKeys,
+      ]);
+      expect(lastFrom(true, null)).toBe("a-waiting");
+      expect(lastFrom(true, "a-waiting")).toBe("a-old");
     });
   });
 });
