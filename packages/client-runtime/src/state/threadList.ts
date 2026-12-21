@@ -21,6 +21,7 @@ import {
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
+  sortWaitingOnUserFirst,
   type SettledThreadTimestampInput,
 } from "./threadSort.ts";
 
@@ -159,6 +160,7 @@ export type PartitionableThread = Pick<
   | "lineage"
   | "pendingGuestMessageCount"
   | "pendingSubagentRequest"
+  | "pendingSubagentRequestAt"
   | "pendingUserInputAt"
   | "pinOrderKey"
   | "pinnedAt"
@@ -189,6 +191,11 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly workingShelfEnabled?: boolean | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
+  /**
+   * The current time in epoch ms, to list threads waiting on the user first in the
+   * Pinned and Active sections (see sortWaitingOnUserFirst). Unset keeps each order.
+   */
+  readonly waitingFirstAtMs?: number | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
   readonly sortSettled?: ((threads: readonly T[]) => readonly T[]) | undefined;
@@ -204,6 +211,9 @@ export interface ThreadListPartition<T> {
   readonly visibleThreads: readonly T[];
   readonly pinnedThreads: readonly T[];
   readonly activeThreads: readonly T[];
+  /** Pinned and Active in their usual order, also while waiting threads are listed first. */
+  readonly usualPinnedThreads: readonly T[];
+  readonly usualActiveThreads: readonly T[];
   readonly workingThreads: readonly T[];
   readonly snoozedThreads: readonly T[];
   readonly settledThreads: readonly T[];
@@ -260,12 +270,17 @@ export function partitionThreadList<T extends PartitionableThread>(
     pushToSection(section, thread, pinned, active, working, snoozed, settled);
   }
 
-  const pinnedThreads = sortPinnedThreadsByOrderKey(pinned);
-  const activeThreads = input.sortActiveBySend
+  const waitingFirstAtMs = input.waitingFirstAtMs;
+  const waitingFirst = (threads: T[]): T[] =>
+    waitingFirstAtMs === undefined ? threads : sortWaitingOnUserFirst(threads, waitingFirstAtMs);
+  const usualPinnedThreads = sortPinnedThreadsByOrderKey(pinned);
+  const usualActiveThreads = input.sortActiveBySend
     ? sortWorkingThreadsBySend(active)
     : workingShelfEnabled
       ? sortInboxThreadsByReturn(active, input.inboxReturnAt)
       : sortActiveThreadsByOrderKey(active);
+  const pinnedThreads = waitingFirst(usualPinnedThreads);
+  const activeThreads = waitingFirst(usualActiveThreads);
   const workingThreads = sortWorkingThreadsBySend(working);
   const snoozedThreads = sortSnoozedThreads(snoozed);
   const settledThreads = (input.sortSettled ?? sortSettledThreads)(settled);
@@ -276,6 +291,8 @@ export function partitionThreadList<T extends PartitionableThread>(
     visibleThreads,
     pinnedThreads,
     activeThreads,
+    usualPinnedThreads,
+    usualActiveThreads,
     workingThreads,
     snoozedThreads,
     settledThreads,
