@@ -10,7 +10,7 @@ import {
 } from "./questionLeadIns.ts";
 import { replacedReplyIds, replyTextRestates } from "./replacedReplies.ts";
 
-export interface TurnFoldReplies {
+interface TurnFoldReplies {
   /** Replies, and the questions they led into, that stay in view when the turn folds. */
   readonly retainedIds: ReadonlySet<string>;
   /** Replies the agent wrote again later in the turn. */
@@ -60,4 +60,42 @@ export function selectTurnFoldReplies(
     }
   }
   return { retainedIds, replacedIds: new Set([...replacedIds, ...restatedIds]), restatedIds };
+}
+
+/** Replies, over all settled turns, that the agent wrote again later in their turn. */
+export interface RewrittenReplies {
+  readonly replacedIds: Set<string>;
+  /** The `restatedIds` of each turn's `TurnFoldReplies`. */
+  readonly restatedIds: Set<string>;
+}
+
+export function emptyRewrittenReplies(): RewrittenReplies {
+  return { replacedIds: new Set(), restatedIds: new Set() };
+}
+
+/** Adds one turn's rewritten replies to `rewritten` and returns the ones that stay in view. */
+export function collectTurnFoldReplies(
+  replies: ReadonlyArray<TurnFoldReplyEntry>,
+  steps: ReadonlyArray<ReplyTimelineStep>,
+  restatedFinalIds: ReadonlySet<string>,
+  rewritten: RewrittenReplies,
+): ReadonlySet<string> {
+  const fold = selectTurnFoldReplies(replies, steps);
+  for (const id of fold.replacedIds) rewritten.replacedIds.add(id);
+  for (const id of fold.restatedIds) rewritten.restatedIds.add(id);
+  for (const id of restatedFinalIds) rewritten.replacedIds.add(id);
+  return fold.retainedIds;
+}
+
+/** The replaced replies inside the folds, open or closed. */
+export function foldedReplacedReplyIds(
+  folds: Iterable<{ readonly hiddenEntryIds: ReadonlySet<string> }>,
+  { replacedIds }: RewrittenReplies,
+): Set<string> {
+  const ids = new Set<string>();
+  if (replacedIds.size === 0) return ids;
+  for (const fold of folds) {
+    for (const id of fold.hiddenEntryIds) if (replacedIds.has(id)) ids.add(id);
+  }
+  return ids;
 }

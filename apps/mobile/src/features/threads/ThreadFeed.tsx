@@ -78,7 +78,6 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
   IDLE_COMPACTING_LABELS,
-  escapeLoneListMarker,
   fileQuotePreview,
   resolveUserMessageDelivery,
   resolveUserMessageFileCards,
@@ -141,7 +140,6 @@ import {
   contextCompactionTokenCounts,
   resolveViewedImageAsset,
 } from "@t3tools/client-runtime/work-log/presentation";
-import { firstLine } from "@t3tools/client-runtime/work-log/replaced-replies";
 import {
   renderCodexInlineDirectivesAsMarkdown,
   splitCodexArtifactTemplateMarkdown,
@@ -305,9 +303,11 @@ import {
   type WorkRowCopyRequest,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
-  threadFeedQuestionAnswers,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { escapeLoneListMarker } from "@t3tools/client-runtime/user-message";
+import { threadFeedQuestionAnswers } from "@t3tools/client-runtime/work-log/thread-feed";
 import { questionAnswerMarkdown } from "@t3tools/client-runtime/work-log/user-input";
+import { renderReplacedReply } from "./ReplacedReply";
 import {
   historyGapSeamsByRow,
   INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
@@ -1863,46 +1863,6 @@ function AgentMessageFoldHeader(props: {
   );
 }
 
-function ReplacedReplyHeader(props: {
-  readonly text: string;
-  readonly expanded: boolean;
-  readonly onToggle: () => void;
-  readonly iconSubtleColor: ColorValue;
-}) {
-  const gt = useGT();
-  const summary = firstLine(props.text) ?? "";
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={gt`Replaced reply: ${{ summary }}`}
-      accessibilityHint={
-        props.expanded ? gt`Double tap to hide the reply.` : gt`Double tap to show the reply.`
-      }
-      accessibilityState={{ expanded: props.expanded }}
-      hitSlop={4}
-      className="mb-1 min-h-9 flex-row items-center gap-1.5 px-1 py-1.5"
-      onPress={() => {
-        void Haptics.selectionAsync();
-        props.onToggle();
-      }}
-    >
-      <SymbolView
-        name="exclamationmark.bubble"
-        size={14}
-        weight="medium"
-        tintColor={props.iconSubtleColor}
-        type="monochrome"
-      />
-      <Text numberOfLines={1} className="shrink-0 font-t3-medium text-sm text-foreground-muted">
-        {gt`Replaced reply`}
-      </Text>
-      <Text numberOfLines={1} className="min-w-0 shrink text-sm text-foreground-muted">
-        {summary}
-      </Text>
-    </Pressable>
-  );
-}
-
 function OpenSenderThreadButton(props: {
   readonly environmentId: EnvironmentId;
   readonly senderThreadId: ThreadId;
@@ -2414,6 +2374,13 @@ function renderFeedEntry(
   const entry = info.item;
   const { markdownStyles, iconSubtleColor, userBubbleColor, m } = props;
 
+  if ((entry.type === "message" || entry.type === "sent-message") && entry.replacedReply) {
+    const { replacedReply, ...reply } = entry;
+    return renderReplacedReply(entry, replacedReply, props, () =>
+      renderFeedEntry({ ...info, item: reply }, props),
+    );
+  }
+
   if (entry.type === "guest-pending") {
     return (
       <ThreadGuestPendingMessage
@@ -2544,17 +2511,7 @@ function renderFeedEntry(
   if (entry.type === "home-widget") return <ThreadHomeWidgetUnsupported />;
 
   if (entry.type === "sent-message") {
-    const replacedReply = entry.replacedReply;
-    const replacedReplyHeader = replacedReply ? (
-      <ReplacedReplyHeader
-        text={entry.text}
-        expanded={replacedReply.expanded}
-        iconSubtleColor={iconSubtleColor}
-        onToggle={() => props.onToggleWorkGroup(replacedReply.groupId, entry.id)}
-      />
-    ) : null;
-    if (replacedReply && !replacedReply.expanded) return replacedReplyHeader;
-    const sentMessage = (
+    return (
       <View className="mb-1 px-1">
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
@@ -2582,14 +2539,6 @@ function renderFeedEntry(
           </View>
         ) : null}
       </View>
-    );
-    return replacedReplyHeader ? (
-      <View>
-        {replacedReplyHeader}
-        {sentMessage}
-      </View>
-    ) : (
-      sentMessage
     );
   }
 
@@ -3267,18 +3216,7 @@ function renderFeedEntry(
       );
     }
 
-    const replacedReply = entry.replacedReply;
-    const replacedReplyHeader = replacedReply ? (
-      <ReplacedReplyHeader
-        text={message.text}
-        expanded={replacedReply.expanded}
-        iconSubtleColor={iconSubtleColor}
-        onToggle={() => props.onToggleWorkGroup(replacedReply.groupId, entry.id)}
-      />
-    ) : null;
-    if (replacedReply && !replacedReply.expanded) return replacedReplyHeader;
-
-    const assistantRow = (
+    return (
       <AssistantMessageRow
         message={message}
         detailRef={props.detailRef}
@@ -3303,14 +3241,6 @@ function renderFeedEntry(
         iconSubtleColor={iconSubtleColor}
         replyActionSize={props.replyActionSize}
       />
-    );
-    return replacedReplyHeader ? (
-      <View>
-        {replacedReplyHeader}
-        {assistantRow}
-      </View>
-    ) : (
-      assistantRow
     );
   }
 

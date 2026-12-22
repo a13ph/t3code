@@ -31,15 +31,15 @@ import {
   formatLiveThoughtPreview,
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
-  threadFeedQuestionAnswers,
   type ThreadFeedActivity,
   type ThreadFeedEntry,
   type WorkRowCopyRequest,
   workEntryRowLabel,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { threadFeedQuestionAnswers } from "@t3tools/client-runtime/work-log/thread-feed";
+import type { QuestionAnswerItem } from "@t3tools/client-runtime/work-log/user-input";
 import {
   getQuestionAnswerHistory,
-  type QuestionAnswerItem,
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
 import {
@@ -350,7 +350,6 @@ const USER_META_LAYOUT = {
   gap: 4,
   marginRight: 2,
 } as const;
-const USER_IMAGES_LAYOUT = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
 const ASSISTANT_META_LAYOUT = { flexDirection: "row", alignItems: "center", gap: 4 } as const;
 const ASSISTANT_OUTER_META = {
   paddingLeft: 16,
@@ -893,6 +892,8 @@ const UserMessage = memo(function UserMessage(props: {
     </View>
   );
 });
+
+const USER_IMAGES_LAYOUT = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
 
 /**
  * An answered question, drawn as the user's own message so the turn reads as split there. Each
