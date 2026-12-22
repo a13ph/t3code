@@ -3,7 +3,18 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { clientHostEnvironmentAtom } from "../state/clientHostEnvironment";
-import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@t3tools/shared/fileLinks";
+import {
+  buildFileLinkParentSuffixByPath,
+  fileLinkLabel,
+  formatFilePathPosition,
+} from "@t3tools/shared/fileLinks";
+import {
+  parseRemoteFileHref,
+  resolveRemoteFileServer,
+  type RemoteFileLink,
+  writtenRemoteFileHref,
+} from "../remoteFileLinks";
+import { useEnvironments } from "../state/environments";
 import {
   isMarkdownFileLinkLabel,
   isWindowsDrivePathHref,
@@ -17,7 +28,12 @@ import {
   safeDecodeURIComponent,
 } from "@t3tools/shared/markdownLinks";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
-import { isHostPath, isWindowsDrivePath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import {
+  fileBasename,
+  isHostPath,
+  isWindowsDrivePath,
+  resolveWorkspaceFilePath,
+} from "@t3tools/shared/path";
 import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
 import {
   AuthFilesystemReadScope,
@@ -262,6 +278,7 @@ import {
 import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
+import { openThreadPanelFile } from "./chat/openThreadPanelFile";
 import { handleMarkdownFragmentClick } from "./chat/markdownFragments";
 import { hastHasText, hastPlainTextDeep, plainHastText } from "./chat/markdownHast.logic";
 import {
@@ -484,6 +501,7 @@ function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;
   if (parseComposerContextHref(href)) return href;
   if (parseThreadLinkHref(href)) return href;
+  if (parseRemoteFileHref(href)) return href;
   if (isWindowsDrivePathHref(href)) return href;
   if (isLocalEditorFileHref(href)) return href;
   if (parseMarkdownSandboxFileLink(href)) return href;
@@ -580,7 +598,7 @@ function blockFileLinkSources(
     rawHrefs.length === 0
       ? EMPTY_STRINGS
       : rawHrefs
-          .filter((href) => !parseComposerContextHref(href))
+          .filter((href) => !parseComposerContextHref(href) && !parseRemoteFileHref(href))
           .map((href) =>
             encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), false),
           )
@@ -757,6 +775,77 @@ function resolveFileLinkSources(
     ),
   ]);
   return { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath };
+}
+
+/**
+ * A chat link to a file on a named server (`alpha:/home/user/x.md`, `remote-file://v1/<env>/<path>`).
+ * The chip reads the file from that server and opens it read-only in the files panel. A
+ * server this client is not connected to, or two of one name, leave `fallback` in place.
+ */
+function MarkdownRemoteFileLink(props: {
+  readonly link: RemoteFileLink;
+  /** The markdown link's own text; a file name labels the chip, any other text is the link. */
+  readonly label?: string;
+  readonly linkLabel?: ReactNode;
+  readonly copyMarkdown: string;
+  readonly threadRef: ScopedThreadRef | undefined;
+  readonly theme: "light" | "dark";
+  readonly fallback: ReactNode;
+}) {
+  const gt = useGT();
+  const { environments } = useEnvironments();
+  const resolution = resolveRemoteFileServer(
+    props.link,
+    environments.map((environment) => ({
+      environmentId: environment.environmentId,
+      label: environment.label,
+      serverLabel: environment.serverConfig?.environment.label ?? null,
+    })),
+  );
+  const { threadRef } = props;
+  if (resolution._tag !== "found") {
+    const reason =
+      resolution._tag === "ambiguous"
+        ? gt`More than one connected server is named ${{ server: props.link.server }}: ${{ labels: resolution.labels.join(", ") }}`
+        : props.link.byEnvironmentId
+          ? gt`This client is not connected to the server with id ${{ id: props.link.server }}`
+          : gt`No connected server is named ${{ server: props.link.server }}`;
+    return (
+      <SharedTooltipTrigger render={<span />} label={reason}>
+        {props.fallback}
+      </SharedTooltipTrigger>
+    );
+  }
+  const { environmentId } = resolution;
+  // The tooltip, the copied paths and the link target read `<server>:<path>`, never an id.
+  const targetPath = `${resolution.label}:${formatFilePathPosition(props.link)}`;
+  const labelledWithFile =
+    !props.label || isMarkdownFileLinkLabel(props.label, formatFilePathPosition(props.link));
+  return (
+    <MarkdownFileLink
+      environmentId={environmentId as EnvironmentId}
+      href={targetPath}
+      targetPath={targetPath}
+      iconPath={props.link.path}
+      workspaceRelativePath={null}
+      panelPath={props.link.path}
+      line={props.link.line}
+      label={props.label || `${resolution.label}: ${fileBasename(props.link.path)}`}
+      spoken={labelledWithFile}
+      copyMarkdown={props.copyMarkdown}
+      theme={props.theme}
+      threadRef={threadRef}
+      onOpenInPanel={(panelPath, line) => {
+        if (!threadRef) return;
+        openThreadPanelFile(threadRef, panelPath, line, environmentId);
+      }}
+      resolveCopyPaths={() => Promise.resolve({ fullPath: targetPath, relativePath: targetPath })}
+      resolveDragPath={() => Promise.resolve(props.link.path)}
+      openInEditorMenuLabel=""
+    >
+      {labelledWithFile ? undefined : props.linkLabel}
+    </MarkdownFileLink>
+  );
 }
 
 function useChatMarkdownState(
@@ -1490,10 +1579,29 @@ function MarkdownCode({
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
     fileLinkChip,
+    resolvedTheme,
+    threadRef,
     windowsDrivePaths,
   } = use(ChatMarkdownRendererContext);
   if (node?.properties?.dataInlineCode != null) {
     const codeText = nodeToPlainText(children);
+    // `alpha:/home/user/x.md` names a file on another server; unknown names stay code.
+    const remoteFile = parseRemoteFileHref(codeText);
+    if (remoteFile) {
+      return (
+        <MarkdownRemoteFileLink
+          link={remoteFile}
+          copyMarkdown={`\`${codeText}\``}
+          threadRef={threadRef}
+          theme={resolvedTheme}
+          fallback={
+            <code {...props} className={className}>
+              {children}
+            </code>
+          }
+        />
+      );
+    }
     const fileLinkMeta =
       inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
       resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory);
@@ -1658,6 +1766,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       resolveThreadPullRequest,
       pullRequestsEnabled,
       issuesEnabled,
+      resolvedTheme,
       updateThreadPullRequestLink,
       fileLinkChip,
       renderContextReference,
@@ -1709,6 +1818,30 @@ const CHAT_MARKDOWN_COMPONENTS = {
         >
           <MarkdownLinkContext value>{children}</MarkdownLinkContext>
         </Link>
+      );
+    }
+    const remoteFile = parseRemoteFileHref(href);
+    if (remoteFile && href) {
+      const label = hastPlainTextDeep(node).trim();
+      const copyMarkdown = `[${label.replace(/[\\[\]]/g, "\\$&")}](<${writtenHref}>)`;
+      return (
+        <MarkdownRemoteFileLink
+          link={remoteFile}
+          label={label}
+          linkLabel={children}
+          copyMarkdown={copyMarkdown}
+          threadRef={threadRef}
+          theme={resolvedTheme}
+          // An id the client cannot resolve says nothing to a reader; the path does.
+      const writtenHref = writtenRemoteFileHref(href);
+          fallback={
+            label ? (
+              children
+            ) : (
+              <code>{remoteFile.byEnvironmentId ? remoteFile.path : writtenHref}</code>
+            )
+          }
+        />
       );
     }
     // Prose is linked by its shape alone. On a host that cannot open drive paths, `C:\x` names a
@@ -2489,6 +2622,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         case "code": {
           if (node.properties.dataInlineCode == null) return false;
           const codeText = hastPlainTextDeep(node);
+          if (parseRemoteFileHref(codeText)) return true;
           return (
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
               resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory)) !=

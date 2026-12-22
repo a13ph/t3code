@@ -12696,5 +12696,8 @@
   "01a419e11bbdf6df": "Adicionar máquina",
   "db97f5806fa2df30": "Nome informado",
   "2d6fe75bb175ff5d": [["path"], " is not an absolute path."],
-  "497dc08dbcca81c0": "The desktop app refused the link."
+  "497dc08dbcca81c0": "The desktop app refused the link.",
+  "46bdb1559fe71db6": ["More than one connected server is named ", ["server"], ": ", ["labels"]],
+  "df92903517d7091f": ["This client is not connected to the server with id ", ["id"]],
+  "29fad142e213f865": ["No connected server is named ", ["server"]]
 }

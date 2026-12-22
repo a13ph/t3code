@@ -76,6 +76,9 @@ export type RightPanelSurface =
       attachment?: ChatFileAttachment;
       /** Deepest workspace path retained for navigating back down after moving up. */
       folderTrail?: string;
+      /** Present when a chat link named a file on another connected server than the
+          thread's; `relativePath` is then absolute on that server. */
+      environmentId?: string;
     }
   | {
       id: `pull-request:${string}`;
@@ -229,15 +232,22 @@ interface RightPanelStoreState {
   ) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string, fallback: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
+  /** `environmentId` names another server than the thread's for an absolute path there. */
   openFile: (
     ref: ScopedThreadRef,
     relativePath: string,
     line?: number,
     tabMode?: FileTabMode,
+    environmentId?: string,
   ) => void;
-  keepFile: (ref: ScopedThreadRef, relativePath: string) => void;
+  keepFile: (ref: ScopedThreadRef, relativePath: string, environmentId?: string) => void;
   /** Drops the file's line reveal once the user dismisses it, only while it is still `revealRequestId`. */
-  settleFileReveal: (ref: ScopedThreadRef, relativePath: string, revealRequestId: number) => void;
+  settleFileReveal: (
+    ref: ScopedThreadRef,
+    relativePath: string,
+    revealRequestId: number,
+    environmentId?: string,
+  ) => void;
   /** Moves in place; "" opens the root explorer. folderTrail keeps the return path; keepSource opens beside the source. */
   navigateFolder: (
     ref: ScopedThreadRef,
@@ -371,7 +381,7 @@ const browserSurface = (tabId: string | null): RightPanelSurface =>
     ? { id: `browser:${tabId}`, kind: "preview", resourceId: tabId }
     : { id: "browser:new", kind: "preview", resourceId: null };
 
-type FileSurface = Extract<RightPanelSurface, { kind: "file" }>;
+export type FileSurface = Extract<RightPanelSurface, { kind: "file" }>;
 
 export function isPreviewFileSurface(
   surface: RightPanelSurface,
@@ -388,18 +398,30 @@ function normalizeWorkspaceFilePath(requestedPath: string): string {
     : requestedPath.replace(/\/+$/, "") || requestedPath;
 }
 
+// The same path on two servers is two files, so another server's id leads with it.
+export const fileSurfaceId = (relativePath: string, environmentId?: string) =>
+  environmentId === undefined
+    ? (`file:${relativePath}` as const)
+    : (`file:${encodeURIComponent(environmentId)}:${relativePath}` as const);
+
+/** The environment a file surface stores: none for a file on the thread's own server. */
+const otherEnvironmentId = (ref: ScopedThreadRef, environmentId: string | undefined) =>
+  environmentId === ref.environmentId ? undefined : environmentId;
+
 const fileSurface = (
   relativePath: string,
   revealLine: number | null,
   revealRequestId: number,
   tabMode?: FileTabMode,
+  environmentId?: string,
 ): FileSurface => ({
-  id: `file:${relativePath}`,
+  id: fileSurfaceId(relativePath, environmentId),
   kind: "file",
   relativePath,
   revealLine,
   revealRequestId,
   ...(tabMode === "preview" ? { tabMode: "preview" } : {}),
+  ...(environmentId === undefined ? {} : { environmentId }),
 });
 
 const attachmentSurface = (attachment: ChatFileAttachment): RightPanelSurface => ({
@@ -821,7 +843,8 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         surface.revealRequestId >= 0
                           ? surface.revealRequestId
                           : 0;
-                      const { tabMode, ...rest } = surface;
+                      const { tabMode, environmentId, ...rest } = surface;
+                      // Anything else stored under that name is not an environment.
                       return [
                         {
                           ...rest,
@@ -833,6 +856,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                           rest.id.startsWith("file:")
                             ? { tabMode: "preview" as const }
                             : {}),
+                          ...(typeof environmentId === "string" ? { environmentId } : {}),
                         },
                       ];
                     }
@@ -1315,17 +1339,18 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
-      openFile: (ref, requestedPath, line, tabMode = "kept") =>
+      openFile: (ref, requestedPath, line, tabMode = "kept", requestedEnvironmentId) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
-            if (requestedPath === ".") {
+            const environmentId = otherEnvironmentId(ref, requestedEnvironmentId);
+            if (requestedPath === "." && environmentId === undefined) {
               return upsertSurface(current, singletonSurface("files"));
             }
             const relativePath = normalizeWorkspaceFilePath(requestedPath);
             const withoutStandaloneExplorer = current.surfaces.filter(
               (surface) => surface.kind !== "files",
             );
-            const surfaceId = `file:${relativePath}` as const;
+            const surfaceId = fileSurfaceId(relativePath, environmentId);
             const existing = withoutStandaloneExplorer.find(
               (surface): surface is FileSurface =>
                 surface.id === surfaceId && surface.kind === "file",
@@ -1336,6 +1361,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               normalizeRevealLine(line),
               ++lastFileRevealRequestId,
               preview ? "preview" : "kept",
+              environmentId,
             );
             const previewIndex = preview
               ? withoutStandaloneExplorer.findIndex(isPreviewFileSurface)
@@ -1356,10 +1382,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
-      keepFile: (ref, requestedPath) =>
+      keepFile: (ref, requestedPath, environmentId) =>
         set((state) => {
           const threadKey = scopedThreadKey(rightPanelHostRef(ref));
-          const surfaceId = `file:${normalizeWorkspaceFilePath(requestedPath)}` as const;
+          const surfaceId = fileSurfaceId(
+            normalizeWorkspaceFilePath(requestedPath),
+            otherEnvironmentId(ref, environmentId),
+          );
           const existing = state.byThreadKey[threadKey]?.surfaces.find(
             (surface): surface is FileSurface & { tabMode: "preview" } =>
               surface.id === surfaceId && isPreviewFileSurface(surface),
@@ -1373,10 +1402,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
-      settleFileReveal: (ref, requestedPath, revealRequestId) =>
+      settleFileReveal: (ref, requestedPath, revealRequestId, environmentId) =>
         set((state) => {
           const threadKey = scopedThreadKey(rightPanelHostRef(ref));
-          const surfaceId = `file:${normalizeWorkspaceFilePath(requestedPath)}` as const;
+          const surfaceId = fileSurfaceId(
+            normalizeWorkspaceFilePath(requestedPath),
+            otherEnvironmentId(ref, environmentId),
+          );
           const existing = state.byThreadKey[threadKey]?.surfaces.find(
             (surface): surface is FileSurface =>
               surface.id === surfaceId && surface.kind === "file",
@@ -1401,11 +1433,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const index = current.surfaces.findIndex((surface) => surface.id === surfaceId);
             if (index < 0) return current;
             const trail = folderTrail === relativePath ? {} : { folderTrail };
+            const source = current.surfaces[index]!;
+            // A folder of a file on another server stays on that server.
+            const environmentId = source.kind === "file" ? source.environmentId : undefined;
             const target: RightPanelSurface =
               relativePath === ""
                 ? { ...singletonSurface("files"), ...trail }
-                : { ...fileSurface(relativePath, null, 1), ...trail };
-            const source = current.surfaces[index]!;
+                : { ...fileSurface(relativePath, null, 1, undefined, environmentId), ...trail };
             const existing = current.surfaces.some(
               (surface, i) => i !== index && surface.id === target.id,
             );

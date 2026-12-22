@@ -1558,7 +1558,7 @@ function FilePreviewPanelContent({
   workspaceMutationId,
 }: FilePreviewPanelProps) {
   const handlePendingChange = useStableCallback((path: string, pending: boolean) => {
-    if (pending) useRightPanelStore.getState().keepFile(threadRef, path);
+    if (pending) useRightPanelStore.getState().keepFile(threadRef, path, environmentId);
     onPendingChange(path, pending);
   });
   const relativePath =
@@ -1822,6 +1822,8 @@ function FilePreviewPanelContent({
         ? setRenderTablePreferred
         : setRenderBrowserFilePreferred;
   const canOpenInBrowser =
+    // The browser is the thread's, so it opens files of the thread's server only.
+    environmentId === threadRef.environmentId &&
     canOperatePreview &&
     previewPath !== null &&
     attachment === undefined &&
@@ -2022,7 +2024,7 @@ function FilePreviewPanelContent({
                 if (pressed && requestedPath !== null && attachment === undefined) {
                   useRightPanelStore
                     .getState()
-                    .settleFileReveal(threadRef, requestedPath, revealRequestId);
+                    .settleFileReveal(threadRef, requestedPath, revealRequestId, environmentId);
                 }
               }}
             >
