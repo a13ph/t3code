@@ -8,6 +8,7 @@ import type * as NodeStream from "node:stream";
 
 // @ts-ignore - plain ESM without types
 import { attachExisting, request, spawnNew } from "../../t3Keeper/shim.mjs";
+import type { spawnClaudeProcessGroup } from "./ClaudeAdapter.ts";
 
 /**
  * The keeper holds every stdout line until T3 acknowledges it, this long or twice that after the
@@ -351,7 +352,7 @@ export function keeperSpawnProcess(
  * Attaches to a thread's CLI that outlived the previous server, from the line after `after`. The
  * SDK's argv is ignored: the CLI already runs.
  */
-export function keeperAttachProcess(
+function keeperAttachProcess(
   options: KeeperSpawnerOptions & { readonly handle: string; readonly after: number },
 ): KeeperSpawner {
   return makeSpawner(
@@ -364,6 +365,56 @@ export function keeperAttachProcess(
       onStderr: options.onStderr,
     }),
   );
+}
+
+type SpawnProcessGroup = typeof spawnClaudeProcessGroup;
+type ProcessGroupHandlers =
+  Parameters<SpawnProcessGroup> extends [unknown, ...infer Handlers] ? Handlers : never;
+
+/**
+ * A thread's CLI in the keeper: a new one, or with `reattach` the one that outlived the previous
+ * server. Its `spawn` takes the arguments of `spawnLocal`. Undefined without a keeper socket.
+ */
+export function keeperProcessGroup(input: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly threadId: string;
+  readonly reattach: { readonly handle: string; readonly after: number } | undefined;
+  readonly spawnLocal: SpawnProcessGroup;
+}) {
+  const socketPath = keeperSocketPath(input.env);
+  if (socketPath === undefined) return undefined;
+  let handlers: ProcessGroupHandlers = [];
+  const options: KeeperSpawnerOptions = {
+    socketPath,
+    threadId: input.threadId,
+    onStderr: (text) => {
+      const [, onStderr] = handlers;
+      onStderr?.(text);
+    },
+    onExit: (sigkill) => {
+      const [onExit, , onStderrClose] = handlers;
+      onStderrClose?.();
+      onExit?.(sigkill);
+    },
+  };
+  const keeper =
+    input.reattach === undefined
+      ? keeperSpawnProcess({
+          ...options,
+          spawnLocal: (spawnOptions) => input.spawnLocal(spawnOptions, ...handlers),
+        })
+      : keeperAttachProcess({
+          ...options,
+          handle: input.reattach.handle,
+          after: input.reattach.after,
+        });
+  return {
+    ...keeper,
+    spawn: (spawnOptions: SpawnOptions, ...spawnHandlers: ProcessGroupHandlers) => {
+      handlers = spawnHandlers;
+      return keeper.spawn(spawnOptions);
+    },
+  };
 }
 
 /** A CLI in the keeper a restarted server can attach to. */

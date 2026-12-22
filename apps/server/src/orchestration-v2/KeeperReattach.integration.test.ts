@@ -62,6 +62,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as KeeperReattachRecovery from "./KeeperReattachRecovery.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -244,7 +245,7 @@ const reattachFailures = Effect.gen(function* () {
   );
 });
 
-const reattachCommandId = ProviderRuntimeRecoveryService.keeperReattachCommandId;
+const reattachCommandId = KeeperReattachRecovery.keeperReattachCommandId;
 const restartCommandId = (runId: RunId) => CommandId.make(`command:restart-prepare:${runId}`);
 const writeOffCommandId = (runId: RunId) =>
   CommandId.make(`command:keeper-reattach-write-off:${runId}`);
@@ -276,7 +277,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     // could not be recorded) would otherwise work on unseen until its turn ends.
     it("closes the detached CLIs no reattach was recorded for", async () => {
       const closed: Array<string> = [];
-      const result = await ProviderRuntimeRecoveryService.closeUnrecordedKeeperThreads(
+      const result = await KeeperReattachRecovery.closeUnrecordedKeeperThreads(
         new Map([
           ["thread:recorded", { handle: "h-recorded" }],
           ["thread:no-state", { handle: "h-no-state" }],

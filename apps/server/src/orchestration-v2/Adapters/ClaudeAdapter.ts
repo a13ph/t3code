@@ -11,13 +11,15 @@ import {
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
+import { keeperProcessGroup } from "./ClaudeKeeperSpawn.ts";
 import {
-  keeperAttachProcess,
-  keeperSocketPath,
-  keeperSpawnProcess,
-  registerKeeperTurnState,
-  unregisterKeeperTurnState,
-} from "./ClaudeKeeperSpawn.ts";
+  makeClaudeKeeperSubagents,
+  reattachedClaudeTurn,
+  registerClaudeKeeperTurn,
+} from "./ClaudeKeeperTurnState.ts";
+import { stableClaudeSessionHooks } from "./ClaudeSessionHooks.ts";
+import { makeClaudeSessionWakes } from "./ClaudeSessionWakes.ts";
+import { CLAUDE_SCHEDULED_WAKEUP_TASK_ID, claudeSessionCronTaskId } from "../ClaudeWakeParking.ts";
 import {
   commandDescription,
   dynamicToolTitle,
@@ -27,12 +29,6 @@ import {
 import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
-import {
-  CLAUDE_SCHEDULED_WAKEUP_TASK_ID,
-  claudeSessionCronTaskId,
-  makeClaudeWakeTracker,
-  type ClaudeWakeTracker,
-} from "../ClaudeWakeParking.ts";
 import {
   initialWorkflowAgentTranscriptCursor,
   readWorkflowAgentTranscript,
@@ -144,7 +140,7 @@ import {
   TrimmedNonEmptyString,
   isCompactionCommandMessage,
   parseGoalCommand,
-  MessageId,
+  type MessageId,
   mcpServerVariableRecord,
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
@@ -153,15 +149,15 @@ import {
   OrchestrationV2ProviderGoal,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2PlanStep,
-  OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderRetry,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2UserInputQuestion,
-  OrchestrationV2Subagent,
-  OrchestrationV2AppThread,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2AppThread,
   type OrchestrationV2SubagentWorkflow,
   type OrchestrationV2WorkflowRunHandles,
   type OrchestrationV2TurnItem,
@@ -1882,20 +1878,24 @@ export const makeClaudeQueryRunner = (
         },
       };
       // t3-keeper owns the CLI, so it can outlive this server. A helper ends with its thread's agent.
-      const keeperSocket =
+      const keeper =
         input.options.spawnClaudeCodeProcess || platform === "win32" || input.untracked
           ? undefined
-          : keeperSocketPath(hostEnvironment);
-      if (input.reattach !== undefined && keeperSocket === undefined) {
+          : keeperProcessGroup({
+              env: hostEnvironment,
+              threadId: input.threadId,
+              reattach: input.reattach,
+              spawnLocal: spawnClaudeProcessGroup,
+            });
+      if (input.reattach !== undefined && keeper === undefined) {
         return yield* queryRunnerError(new Error("T3_KEEPER_SOCKET is not set."), "reattach");
       }
       // The SDK can prepend a scope wrapper to native binaries; script entries run through node.
       // A reattach launches nothing: the CLI already runs in t3-keeper.
-      const binaryPath = queryOptions.pathToClaudeCodeExecutable;
+      const binaryPath =
+        input.reattach === undefined ? queryOptions.pathToClaudeCodeExecutable : undefined;
       const launch =
-        binaryPath === undefined ||
-        input.reattach !== undefined ||
-        CLAUDE_SCRIPT_EXTENSIONS.some((ext) => binaryPath.endsWith(ext))
+        binaryPath === undefined || CLAUDE_SCRIPT_EXTENSIONS.some((ext) => binaryPath.endsWith(ext))
           ? undefined
           : yield* agentScope.wrap({
               command: binaryPath,
@@ -1904,7 +1904,7 @@ export const makeClaudeQueryRunner = (
               threadId: input.untracked ? undefined : input.threadId,
               env: queryOptions.env,
               // The next server stops what is left in its own agents slice.
-              survivesRestart: keeperSocket !== undefined,
+              survivesRestart: keeper !== undefined,
             });
       const options =
         launch === undefined || launch.args.length === 0
@@ -1938,51 +1938,25 @@ export const makeClaudeQueryRunner = (
       let descendants: ReturnType<typeof trackDescendants> | undefined;
       // An older server recorded no CLI id for a reattach; its marked orphans are then not found.
       const cliId = input.reattach?.cliId ?? NodeCrypto.randomUUID();
-      // Node can report "exit" before it has read the stderr the CLI wrote.
-      let stderrDone = () => {};
-      const spawnLocal = (localOptions: ClaudeSpawnOptions) =>
-        spawnClaudeProcessGroup(
-          localOptions,
-          stopScope,
-          appendStderr,
-          () => stderrDone(),
-          providerProcesses.register,
-          launchChild,
-        );
-      const keeperOptions =
-        keeperSocket === undefined
-          ? undefined
-          : {
-              socketPath: keeperSocket,
-              threadId: input.threadId,
-              onStderr: appendStderr,
-              onExit: (sigkill: boolean) => {
-                stderrDone();
-                stopScope?.(sigkill);
-              },
-            };
-      const keeper =
-        keeperOptions === undefined
-          ? undefined
-          : input.reattach === undefined
-            ? keeperSpawnProcess({ ...keeperOptions, spawnLocal })
-            : keeperAttachProcess({
-                ...keeperOptions,
-                handle: input.reattach.handle,
-                after: input.reattach.after,
-              });
       const spawnProcess =
         options.spawnClaudeCodeProcess ??
         ((spawnOptions: ClaudeSpawnOptions) => {
           if (platform !== "win32") {
+            // Node can report "exit" before it has read the stderr the CLI wrote.
+            let stderrDone = () => {};
             stderrClosed = new Promise((resolve) => (stderrDone = resolve));
-            const child = (keeper?.spawn ?? spawnLocal)(
+            const child = (keeper?.spawn ?? spawnClaudeProcessGroup)(
               unit === undefined
                 ? {
                     ...spawnOptions,
                     env: { ...spawnOptions.env, [CLAUDE_CLI_MARKER_ENV]: cliId },
                   }
                 : spawnOptions,
+              stopScope,
+              appendStderr,
+              stderrDone,
+              providerProcesses.register,
+              launchChild,
             );
             if (unit !== undefined) {
               const hold = (pid: number) => runFork(agentScope.hold(unit, pid));
@@ -2313,16 +2287,13 @@ export const makeClaudeQueryRunner = (
                   ? Effect.sync(descendants.work)
                   : Effect.void,
           ),
+          Stream.tap((message) => Effect.sync(() => keeper?.yielded(message))),
           Stream.tap((message) =>
-            Effect.sync(() => keeper?.yielded(message)).pipe(
-              Effect.andThen(
-                logProtocolEvent({
-                  direction: "incoming",
-                  stage: "decoded",
-                  payload: message,
-                }),
-              ),
-            ),
+            logProtocolEvent({
+              direction: "incoming",
+              stage: "decoded",
+              payload: message,
+            }),
           ),
         ),
         ...(keeper === undefined
@@ -2942,30 +2913,16 @@ Text you write before a tool call may reach the user only as a one-line summary.
 // Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.
 const CLAUDE_BROWSER_INSTRUCTIONS = `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.`;
 
-// The SDK names a hook callback by its place in the list, and a CLI in t3-keeper keeps the names
-// from the server that started it. So both events are always listed and share one callback, which
-// answers the event it gets whatever name an earlier server or setting gave it.
-function claudeSessionHooks(input: {
-  readonly subagentContext: string;
-  readonly onStop: HookCallback | undefined;
-}): NonNullable<ClaudeAgentSdkQueryOptions["hooks"]> {
-  const onHook: HookCallback = (hookInput, toolUseId, options) => {
-    if (hookInput.hook_event_name === "Stop" && input.onStop !== undefined) {
-      return input.onStop(hookInput, toolUseId, options);
-    }
-    // Native subagents start from their task, not this session's system prompt.
-    if (hookInput.hook_event_name === "SubagentStart" && input.subagentContext !== "") {
-      return Promise.resolve({
-        hookSpecificOutput: {
-          hookEventName: "SubagentStart",
-          additionalContext: input.subagentContext,
-        },
-      });
-    }
-    return Promise.resolve({});
-  };
-  return { SubagentStart: [{ hooks: [onHook] }], Stop: [{ hooks: [onHook] }] };
-}
+// Native subagents start from their task, not this session's system prompt.
+const subagentInstructions =
+  (additionalContext: string): HookCallback =>
+  () =>
+    Promise.resolve({
+      hookSpecificOutput: {
+        hookEventName: "SubagentStart",
+        additionalContext,
+      },
+    });
 
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
@@ -3179,12 +3136,26 @@ export function makeClaudeQueryOptions(input: {
     },
     ...(deviceInstructions || browserInstructions || input.onStop !== undefined
       ? {
-          hooks: claudeSessionHooks({
-            subagentContext: [
-              ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
-              ...(deviceInstructions ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH] : []),
-            ].join("\n\n"),
-            onStop: input.onStop,
+          hooks: stableClaudeSessionHooks({
+            ...(deviceInstructions || browserInstructions
+              ? {
+                  SubagentStart: [
+                    {
+                      hooks: [
+                        subagentInstructions(
+                          [
+                            ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
+                            ...(deviceInstructions
+                              ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH]
+                              : []),
+                          ].join("\n\n"),
+                        ),
+                      ],
+                    },
+                  ],
+                }
+              : {}),
+            ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
           }),
         }
       : {}),
@@ -4777,6 +4748,7 @@ function isClaudeRootTurnFrame(message: SDKMessage): boolean {
   );
 }
 
+// One stable id per native thread: a new ScheduleWakeup replaces the pending one.
 const CLAUDE_SCHEDULED_WAKEUP_TASK: OrchestrationV2PendingBackgroundTask = {
   taskId: CLAUDE_SCHEDULED_WAKEUP_TASK_ID,
   kind: "background_task",
@@ -6309,8 +6281,6 @@ interface ClaudeLiveQueryContext {
   claudeCodeVersion: string | undefined;
   permissionMode: PermissionMode;
   stopping: boolean;
-  // A Stop ended this CLI: the wake turn it ran was meant to end, so its wakeup is not sent again.
-  stoppedByUser: boolean;
   // A turn that had not attached when the CLI exited fails its start with this cause.
   exitCause: Cause.Cause<ClaudeAgentSdkQueryRunnerError> | undefined;
   readonly subagentsFromEarlierProcesses: ReadonlySet<ActiveClaudeSubagent>;
@@ -6321,7 +6291,9 @@ interface ClaudeLiveQueryContext {
   // Per process, not per session: a relative temp dir follows the cwd this CLI
   // was launched in, and a later turn's cwd can differ.
   readonly taskOutputRoot: string | undefined;
-  // That cwd also names this CLI's folder under the root.
+  // A Stop ended this CLI: the wake turn it ran was meant to end, so its wakeup is not sent again.
+  stoppedByUser: boolean;
+  // Also names this CLI's folder under taskOutputRoot.
   readonly launchCwd: string | null;
   // The cwd this CLI last reported: a session it resumed in a worktree goes on there.
   reportedCwd: string | undefined;
@@ -6330,196 +6302,19 @@ interface ClaudeLiveQueryContext {
   transcriptPath: string | undefined;
 }
 
-// A subagent registry entry (ActiveClaudeSubagent) of a CLI a shutdown left
-// in t3-keeper, by its task id.
-const ClaudeKeeperSubagent = Schema.Struct({
-  taskId: Schema.String,
-  task: OrchestrationV2Subagent,
-  nativeTaskType: Schema.optional(Schema.String),
-  confirmedOutcome: Schema.optional(
-    Schema.Struct({
-      status: Schema.Literals(["completed", "failed", "cancelled"]),
-      completedAt: Schema.DateTimeUtc,
-      result: Schema.NullOr(Schema.String),
-    }),
-  ),
-  rootNodeId: Schema.String,
-  childThreadId: Schema.String,
-  childThread: Schema.NullOr(OrchestrationV2AppThread),
-  childRootNodeId: Schema.String,
-  turnItemId: Schema.String,
-  turnItemOrdinal: Schema.Number,
-  // Absent in a state recorded by an older server; the reattached turn stands in for it.
-  providerTurnId: Schema.optional(Schema.String),
-  runToolUseId: Schema.NullOr(Schema.String),
-  effort: Schema.optional(Schema.String),
-  nextChildItemOrdinal: Schema.Number,
-  resultNativeItemId: Schema.String,
-  resultItemOrdinal: Schema.NullOr(Schema.Number),
-  lastAssistantText: Schema.NullOr(Schema.String),
-  lastAssistantMessageId: Schema.NullOr(Schema.String),
+const claudeToolCallFields = (toolName: string, input: unknown) => ({
+  toolName,
+  classification: classifyClaudeNativeTool(toolName),
+  input: claudeNativeToolInputFromUnknown(input),
 });
 
-// An open tool call of a subagent (ActiveClaudeToolCall with no run).
-const ClaudeKeeperToolCall = Schema.Struct({
-  nativeItemId: Schema.String,
-  toolName: Schema.String,
-  input: Schema.Unknown,
-  threadId: Schema.String,
-  rootNodeId: Schema.String,
-  parentNodeId: Schema.String,
-  ordinal: Schema.Number,
-  startedAt: Schema.DateTimeUtc,
-  presentation: Schema.optional(Schema.Unknown),
-});
-
-const StringPairs = Schema.Array(Schema.Tuple([Schema.String, Schema.String]));
-
-// What the adapter knew of the subagents a kept CLI runs: the session registry and its tool-use
-// index, the turn's index into it, the subagents' open tool calls, launches not yet started and
-// the turn's item ordinals. With it, the frames the subagents send after the restart land on the
-// same cards, threads and items.
-const ClaudeKeeperSubagentState = Schema.Struct({
-  subagents: Schema.Array(ClaudeKeeperSubagent),
-  taskIdsByToolUseId: StringPairs,
-  turnTaskIds: Schema.Array(Schema.String),
-  turnTaskIdsByToolUseId: StringPairs,
-  toolCalls: Schema.Array(ClaudeKeeperToolCall),
-  pendingLaunches: Schema.Array(
-    Schema.Tuple([
-      Schema.String,
-      Schema.Struct({
-        model: Schema.optional(Schema.String),
-        effort: Schema.optional(Schema.String),
-        ownerToolUseId: Schema.optional(Schema.String),
-      }),
-    ]),
-  ),
-  itemOrdinals: Schema.Array(Schema.Tuple([Schema.String, Schema.Number])),
-});
-type ClaudeKeeperSubagentState = typeof ClaudeKeeperSubagentState.Type;
-
-// What a reattached turn needs of the turn a shutdown left in t3-keeper, such as the prompt echo
-// that tells its own result from a wake turn's. The outbox stores it as JSON. An older server may
-// have written it, so every field added later is optional.
-const ClaudeKeeperTurnState = Schema.Struct({
-  providerTurnId: Schema.String,
-  promptUuid: Schema.NullOr(Schema.String),
-  promptEcho: Schema.Literals(["pending", "confirmed"]),
-  promptStarted: Schema.Boolean,
-  promptEchoMode: Schema.Literals(["unknown", "acknowledged", "early", "result_only"]),
-  subagents: Schema.optional(ClaudeKeeperSubagentState),
-  steerUuids: Schema.optional(Schema.Array(Schema.String)),
-  // Steers the CLI has and Claude has not read, and the completed result held back for them.
-  pendingSteers: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        uuid: Schema.String,
-        messageId: MessageId,
-        text: Schema.String,
-        requeuedIfUnread: Schema.Boolean,
-        direct: Schema.Boolean,
-      }),
-    ),
-  ),
-  heldResult: Schema.optional(Schema.Unknown),
-  toolUseBatches: Schema.optional(StringPairs),
-  streamedToolUseIds: Schema.optional(Schema.Array(Schema.String)),
-  // Work Claude runs beside the turn. Forgetting it would let an idle release end it.
-  backgroundWork: Schema.optional(
-    Schema.Struct({
-      tasks: Schema.Array(OrchestrationV2PendingBackgroundTask),
-      awaitedTaskIds: Schema.Array(Schema.String),
-      scheduledWakeup: Schema.optional(Schema.Number),
-    }),
-  ),
-  // The marker and the scope of the CLI, which the next server cleans up after it.
-  cli: Schema.optional(
-    Schema.Struct({ cliId: Schema.String, unit: Schema.optional(Schema.String) }),
-  ),
-});
-type ClaudeKeeperTurnState = typeof ClaudeKeeperTurnState.Type;
-const ClaudeKeeperTurnStateJson = Schema.toCodecJson(ClaudeKeeperTurnState);
-const decodeClaudeKeeperTurnState = Schema.decodeUnknownOption(ClaudeKeeperTurnStateJson);
-const encodeClaudeKeeperTurnState = Schema.encodeSync(ClaudeKeeperTurnStateJson);
-
-// The tool name and input a reattached turn's open tool call is rebuilt from. A command item keeps
-// only its command text, a file change only its path, so those get the usual tool of that kind.
-function reattachedClaudeToolCall(
-  item: OrchestrationV2TurnItem,
-): { readonly toolName: string; readonly input: ClaudeNativeToolInput } | undefined {
-  switch (item.type) {
-    case "command_execution":
-      return { toolName: "Bash", input: claudeNativeToolInputFromRecord({ command: item.input }) };
-    case "dynamic_tool":
-      return item.toolName === null
-        ? undefined
-        : { toolName: item.toolName, input: claudeNativeToolInputFromUnknown(item.input) };
-    case "file_change":
-      return {
-        toolName: "Edit",
-        input: claudeNativeToolInputFromRecord({ file_path: item.fileName }),
-      };
-    case "web_search":
-      return {
-        toolName: "WebSearch",
-        input: claudeNativeToolInputFromRecord({ query: item.patterns?.[0] ?? "" }),
-      };
-    default:
-      return undefined;
-  }
-}
-
-/**
- * What a reattached turn starts from: the ordinals its items already hold, so new items take free
- * ones, and its open root tool calls, so a result that arrives after the restart completes the
- * item it belongs to.
- */
-function reattachedClaudeTurnSeed(input: {
-  readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
-  readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
-  /** Calls whose input was still streaming; the finished message fills it in. */
-  readonly streamedToolUseIds: ReadonlyArray<string>;
-}) {
-  const { turnInput } = input;
-  const items = (turnInput.reattach?.turnItems ?? []).filter(
-    (item) =>
-      item.runId === turnInput.runId &&
-      item.providerTurnId === input.providerTurnId &&
-      item.nativeItemRef?.nativeId != null,
-  );
-  const itemOrdinals = new Map<string, number>();
-  const toolCalls = new Map<string, ActiveClaudeToolCall>();
-  let startedAt: DateTime.Utc | undefined;
-  for (const item of items) {
-    const nativeItemId = item.nativeItemRef?.nativeId;
-    if (nativeItemId == null) continue;
-    itemOrdinals.set(nativeItemId, item.ordinal);
-    if (
-      item.startedAt !== null &&
-      (startedAt === undefined || DateTime.isLessThan(item.startedAt, startedAt))
-    ) {
-      startedAt = item.startedAt;
-    }
-    if (item.status !== "running" || item.startedAt === null) continue;
-    const call = reattachedClaudeToolCall(item);
-    if (call === undefined) continue;
-    toolCalls.set(nativeItemId, {
-      nativeItemId,
-      toolName: call.toolName,
-      classification: classifyClaudeNativeTool(call.toolName),
-      input: call.input,
-      threadId: turnInput.threadId,
-      runId: turnInput.runId,
-      rootNodeId: turnInput.rootNodeId,
-      parentNodeId: turnInput.rootNodeId,
-      ordinal: item.ordinal,
-      startedAt: item.startedAt,
-      ...(input.streamedToolUseIds.includes(nativeItemId) ? { streamed: true } : {}),
-    });
-  }
-  return { itemOrdinals, toolCalls, startedAt };
-}
+export type {
+  ActiveClaudeSubagent,
+  ActiveClaudeToolCall,
+  ActiveClaudeTurnContext,
+  ClaudeLiveQueryContext,
+  PendingClaudeSubagentLaunch,
+};
 
 interface ActiveClaudeToolCall {
   readonly nativeItemId: string;
@@ -7593,143 +7388,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const sessionSubagentTaskIdsByToolUseId = yield* Ref.make(new Map<string, string>());
         const subagentToolCalls = new Map<string, ActiveClaudeToolCall>();
         const pendingSubagentLaunchesByToolUseId = new Map<string, PendingClaudeSubagentLaunch>();
-
-        // The subagent state a shutdown hands over with a turn whose CLI it leaves in t3-keeper.
-        // Read synchronously in the shutdown's signal handler.
-        const readKeeperSubagentState = (
-          turn: ActiveClaudeTurnContext,
-        ): ClaudeKeeperSubagentState => {
-          const registry = Ref.getUnsafe(sessionSubagentsByTaskId);
-          const taskIdOf = (subagent: ActiveClaudeSubagent) => {
-            for (const [taskId, registered] of registry) {
-              if (registered === subagent) return taskId;
-            }
-            return subagent.task.nativeTaskRef?.nativeId;
-          };
-          return {
-            subagents: [...registry].map(([taskId, subagent]) => ({
-              taskId,
-              task: subagent.task,
-              ...(subagent.nativeTaskType === undefined
-                ? {}
-                : { nativeTaskType: subagent.nativeTaskType }),
-              ...(subagent.confirmedOutcome === undefined
-                ? {}
-                : { confirmedOutcome: subagent.confirmedOutcome }),
-              rootNodeId: subagent.rootNodeId,
-              childThreadId: subagent.childThreadId,
-              childThread: subagent.childThread,
-              childRootNodeId: subagent.childRootNodeId,
-              turnItemId: subagent.turnItemId,
-              turnItemOrdinal: subagent.turnItemOrdinal,
-              providerTurnId: subagent.providerTurnId,
-              runToolUseId: subagent.runToolUseId,
-              ...(subagent.effort === undefined ? {} : { effort: subagent.effort }),
-              nextChildItemOrdinal: subagent.nextChildItemOrdinal,
-              resultNativeItemId: subagent.resultNativeItemId,
-              resultItemOrdinal: subagent.resultItemOrdinal,
-              lastAssistantText: subagent.lastAssistantText,
-              lastAssistantMessageId: subagent.lastAssistantMessageId,
-            })),
-            taskIdsByToolUseId: [...Ref.getUnsafe(sessionSubagentTaskIdsByToolUseId)],
-            turnTaskIds: [...turn.subagentsByTaskId.keys()],
-            turnTaskIdsByToolUseId: [...turn.subagentsByToolUseId].flatMap(
-              ([toolUseId, subagent]) => {
-                const taskId = taskIdOf(subagent);
-                return taskId == null ? [] : [[toolUseId, taskId] as const];
-              },
-            ),
-            toolCalls: [...subagentToolCalls.values()].map((call) => ({
-              nativeItemId: call.nativeItemId,
-              toolName: call.toolName,
-              input: claudeNativeToolInputValue(call.input),
-              threadId: call.threadId,
-              rootNodeId: call.rootNodeId,
-              parentNodeId: call.parentNodeId,
-              ordinal: call.ordinal,
-              startedAt: call.startedAt,
-              ...(call.presentation === undefined ? {} : { presentation: call.presentation }),
-            })),
-            pendingLaunches: [...pendingSubagentLaunchesByToolUseId],
-            itemOrdinals: [...turn.itemOrdinals],
-          };
-        };
-
-        // Puts back what readKeeperSubagentState saved, into the session registry and the
-        // reattached turn. Each task gets one entry object, which the turn's index shares, as when
-        // the subagent registered.
-        const restoreKeeperSubagentState = Effect.fnUntraced(function* (
-          turn: ActiveClaudeTurnContext,
-          state: ClaudeKeeperSubagentState,
-        ) {
-          const byTaskId = new Map<string, ActiveClaudeSubagent>(
-            state.subagents.map((entry) => [
-              entry.taskId,
-              {
-                task: entry.task,
-                nativeTaskType: entry.nativeTaskType,
-                confirmedOutcome: entry.confirmedOutcome,
-                rootNodeId: entry.rootNodeId as OrchestrationV2ExecutionNode["id"],
-                childThreadId: entry.childThreadId as ThreadId,
-                childThread: entry.childThread,
-                childRootNodeId: entry.childRootNodeId as OrchestrationV2ExecutionNode["id"],
-                turnItemId: entry.turnItemId as OrchestrationV2TurnItem["id"],
-                turnItemOrdinal: entry.turnItemOrdinal,
-                providerTurnId:
-                  (entry.providerTurnId as OrchestrationV2ProviderTurn["id"] | undefined) ??
-                  turn.providerTurnId,
-                runToolUseId: entry.runToolUseId,
-                effort: entry.effort,
-                nextChildItemOrdinal: entry.nextChildItemOrdinal,
-                resultNativeItemId: entry.resultNativeItemId,
-                resultItemOrdinal: entry.resultItemOrdinal,
-                lastAssistantText: entry.lastAssistantText,
-                lastAssistantMessageId: entry.lastAssistantMessageId,
-              },
-            ]),
-          );
-          yield* Ref.update(
-            sessionSubagentsByTaskId,
-            (current) => new Map([...current, ...byTaskId]),
-          );
-          yield* Ref.update(
-            sessionSubagentTaskIdsByToolUseId,
-            (current) => new Map([...current, ...state.taskIdsByToolUseId]),
-          );
-          for (const call of state.toolCalls) {
-            subagentToolCalls.set(call.nativeItemId, {
-              nativeItemId: call.nativeItemId,
-              toolName: call.toolName,
-              classification: classifyClaudeNativeTool(call.toolName),
-              input: claudeNativeToolInputFromUnknown(call.input),
-              threadId: call.threadId as ThreadId,
-              runId: null,
-              rootNodeId: call.rootNodeId as OrchestrationV2ExecutionNode["id"],
-              parentNodeId: call.parentNodeId as OrchestrationV2ExecutionNode["id"],
-              ordinal: call.ordinal,
-              startedAt: call.startedAt,
-              ...(call.presentation === undefined
-                ? {}
-                : { presentation: call.presentation as ClaudeToolPresentation }),
-            });
-          }
-          for (const [toolUseId, launch] of state.pendingLaunches) {
-            pendingSubagentLaunchesByToolUseId.set(toolUseId, {
-              ...(launch.model === undefined ? {} : { model: launch.model }),
-              ...(launch.effort === undefined ? {} : { effort: launch.effort }),
-              ...(launch.ownerToolUseId === undefined
-                ? {}
-                : { ownerToolUseId: launch.ownerToolUseId }),
-            });
-          }
-          for (const taskId of state.turnTaskIds) {
-            const subagent = byTaskId.get(taskId);
-            if (subagent !== undefined) turn.subagentsByTaskId.set(taskId, subagent);
-          }
-          for (const [toolUseId, taskId] of state.turnTaskIdsByToolUseId) {
-            const subagent = byTaskId.get(taskId);
-            if (subagent !== undefined) turn.subagentsByToolUseId.set(toolUseId, subagent);
-          }
+        const keeperSubagents = makeClaudeKeeperSubagents({
+          subagentsByTaskId: sessionSubagentsByTaskId,
+          taskIdsByToolUseId: sessionSubagentTaskIdsByToolUseId,
+          toolCalls: subagentToolCalls,
+          pendingLaunches: pendingSubagentLaunchesByToolUseId,
+          toolCallFields: claudeToolCallFields,
         });
         const settledTurnByNativeThread = new Map<string, ActiveClaudeTurnContext>();
         const subagentStopOutcomes = new Map<
@@ -7882,31 +7546,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // A Monitor event wakes Claude with a bare turn and no task_notification frame, so the
         // only evidence is a turn start while a Monitor runs that no ScheduleWakeup explains.
         const monitorEventWakeStarts = new WeakSet<SDKMessage>();
-        // What each native session's process scheduled, with its prompts, and the thread it ran
-        // for: T3 sends these once no process holds them (ClaudeWakeParking.ts).
-        const wakeTrackers = new Map<string, ClaudeWakeTracker>();
-        const wakeRoutes = new Map<string, ProviderAdapter.ProviderAdapterWakeRoute>();
-        let wakeEvents: ProviderAdapter.ProviderAdapterWakeEvents | null = null;
-        const wakeTrackerFor = (nativeThreadId: string) => {
-          const existing = wakeTrackers.get(nativeThreadId);
-          if (existing !== undefined) return existing;
-          const created = makeClaudeWakeTracker();
-          wakeTrackers.set(nativeThreadId, created);
-          return created;
-        };
-        // ScheduleWakeup calls no live CLI holds: a resumed CLI does not restore them.
-        const handOverWakeups = (
-          route: ProviderAdapter.ProviderAdapterWakeRoute,
-          tracker: ClaudeWakeTracker,
-          wakes: ReadonlyArray<ProviderAdapter.ProviderAdapterPendingWake>,
-        ) =>
-          wakes.length === 0 || wakeEvents === null
-            ? Effect.void
-            : wakeEvents.orphaned({
-                ...route,
-                wakes,
-                lastWakeupCallAtMs: tracker.lastWakeupCallAtMs(),
-              });
+        const sessionWakes = makeClaudeSessionWakes();
         const trackClaudeScheduledWakeup = Effect.fnUntraced(function* (
           nativeThreadId: string,
           message: SDKMessage,
@@ -8142,12 +7782,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           moveMapKey(scheduledWakeupsByNativeThread, fromId, toId);
           moveMapKey(modelLedgers, fromId, toId);
           moveMapKey(sessionCronsByNativeThread, fromId, toId);
-          moveMapKey(wakeTrackers, fromId, toId);
-          const wakeRoute = wakeRoutes.get(fromId);
-          if (wakeRoute !== undefined) {
-            wakeRoutes.delete(fromId);
-            wakeRoutes.set(toId, { ...wakeRoute, nativeSessionId: toId });
-          }
+          sessionWakes.renamed(fromId, toId);
           if (possibleEarlyWakeNativeThreads.delete(fromId)) {
             possibleEarlyWakeNativeThreads.add(toId);
           }
@@ -16319,7 +15954,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
-          keptCli?: ClaudeKeeperTurnState["cli"],
+          keptCli?: NonNullable<ClaudeAgentSdkQuerySession["keeper"]>["cli"],
         ) {
           let mcpSession = yield* mcpSessions.read(turnInput.threadId);
           if (mcpSession?.refreshGatewayTools && !isClaudeProviderContinuationTurn(turnInput)) {
@@ -16800,7 +16435,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             claudeCodeVersion: undefined,
             permissionMode: queryOptions.permissionMode,
             stopping: false,
-            stoppedByUser: false,
             exitCause: undefined,
             handedOffSubagents: new Set(),
             subagentsFromEarlierProcesses: new Set(
@@ -16815,6 +16449,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               resolvedTurnCwd,
               hostPlatform,
             ),
+            stoppedByUser: false,
             launchCwd: resolvedTurnCwd,
             reportedCwd: undefined,
             emittedMessageUuids: new Set(),
@@ -16834,95 +16469,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (shouldResume) {
             yield* markOpenedNativeThread(nativeThreadId);
           }
-          // A native session this thread left is not resumed again, so its jobs end with it.
-          for (const [staleNativeId, stale] of wakeRoutes) {
-            if (staleNativeId !== nativeThreadId && stale.threadId === turnInput.threadId) {
-              wakeRoutes.delete(staleNativeId);
-              wakeTrackers.delete(staleNativeId);
-            }
-          }
-          const wakeRoute: ProviderAdapter.ProviderAdapterWakeRoute = {
+          const wakeRoute = {
             threadId: turnInput.threadId,
             providerThreadId: turnInput.providerThread.id,
             nativeSessionId: nativeThreadId,
           };
-          wakeRoutes.set(nativeThreadId, wakeRoute);
-          // A close that timed out: the previous CLI has not handed its wakeups over yet.
-          const previousWakes = wakeTrackers.get(nativeThreadId);
-          if (previousWakes !== undefined) {
-            const wakeups = previousWakes.takeWakeups();
-            previousWakes.processEnded();
-            yield* handOverWakeups(wakeRoute, previousWakes, wakeups);
-          }
-          // A resumed CLI restores its scheduled jobs; a fresh one has none.
-          if (shouldResume && wakeEvents !== null) yield* wakeEvents.processStarted(wakeRoute);
+          yield* sessionWakes.processStarted(wakeRoute, shouldResume);
+          const withdrawKeeperTurn = yield* registerClaudeKeeperTurn({
+            threadId: turnInput.threadId,
+            query: context,
+            activeTurn,
+            queryContext,
+            subagents: keeperSubagents,
+            scheduledWakeups: scheduledWakeupsByNativeThread,
+            pendingBackgroundTasks: pendingBackgroundTasksByNativeThread,
+            awaitedBackgroundTasks: awaitedBackgroundTasksByNativeThread,
+          });
           const newestTaskRuns = new Map<string, string>();
-          // Read when a shutdown leaves this CLI in t3-keeper: what the next server needs to go on
-          // with this turn, and to tell its result from another turn's.
-          const runFork = Effect.runForkWith(yield* Effect.context<never>());
-          const readKeeperTurnState = () => {
-            const turn = Ref.getUnsafe(activeTurn);
-            if (turn === null || Ref.getUnsafe(queryContext) !== context) return null;
-            const scheduledWakeup = scheduledWakeupsByNativeThread.get(context.nativeThreadId);
-            try {
-              return encodeClaudeKeeperTurnState({
-                providerTurnId: turn.providerTurnId,
-                promptUuid: turn.promptUuid,
-                promptEcho: turn.promptEcho,
-                promptStarted: turn.promptStarted,
-                promptEchoMode: context.promptEchoMode,
-                subagents: readKeeperSubagentState(turn),
-                steerUuids: [...turn.steerUuids],
-                pendingSteers: [...turn.pendingSteers].flatMap(([uuid, steer]) =>
-                  steer.written()
-                    ? [
-                        {
-                          uuid,
-                          messageId: steer.messageId,
-                          text: steer.text,
-                          requeuedIfUnread: steer.requeuedIfUnread,
-                          direct: steer.direct,
-                        },
-                      ]
-                    : [],
-                ),
-                ...(turn.heldResult === undefined ? {} : { heldResult: turn.heldResult }),
-                toolUseBatches: [...turn.unresolvedToolUseBatches],
-                streamedToolUseIds: [...turn.toolCalls.values()].flatMap((call) =>
-                  call.streamed === true ? [call.nativeItemId] : [],
-                ),
-                backgroundWork: {
-                  tasks: [
-                    ...rosterForNativeThread(
-                      Ref.getUnsafe(pendingBackgroundTasksByNativeThread),
-                      context.nativeThreadId,
-                    ).values(),
-                  ],
-                  awaitedTaskIds: [
-                    ...taskIdSetForNativeThread(
-                      Ref.getUnsafe(awaitedBackgroundTasksByNativeThread),
-                      context.nativeThreadId,
-                    ),
-                  ],
-                  ...(scheduledWakeup === undefined ? {} : { scheduledWakeup }),
-                },
-                ...(querySession.keeper === undefined ? {} : { cli: querySession.keeper.cli }),
-              });
-            } catch (cause) {
-              // No state, no reattach: the shutdown closes the CLI and the run is continued after
-              // the restart, as without t3-keeper.
-              runFork(
-                Effect.logWarning("t3-keeper turn state not recorded", {
-                  threadId: turnInput.threadId,
-                  cause,
-                }),
-              );
-              return null;
-            }
-          };
-          if (querySession.keeper !== undefined) {
-            registerKeeperTurnState(turnInput.threadId, readKeeperTurnState);
-          }
           yield* querySession.messages.pipe(
             Stream.runForEach((message) =>
               sdkMessageLock.withPermits(1)(
@@ -17041,10 +16604,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       }
                     }
                   }
-                  wakeTrackerFor(context.nativeThreadId).observe(
-                    message,
-                    yield* Clock.currentTimeMillis,
-                  );
+                  yield* sessionWakes.observe(context.nativeThreadId, message);
                   yield* handleSdkMessage({ query: querySession, message });
                   if (isInit) {
                     const turn = yield* Ref.get(activeTurn);
@@ -17088,36 +16648,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }),
             ),
             Effect.onExit((exit) =>
-              Effect.gen(function* () {
-                unregisterKeeperTurnState(turnInput.threadId, readKeeperTurnState);
-                const current = yield* Ref.get(queryContext);
-                // A newer CLI of this native session took its wakeups over already.
-                if (
-                  current !== null &&
-                  current !== context &&
-                  current.nativeThreadId === context.nativeThreadId
-                ) {
-                  return;
-                }
-                const tracker = wakeTrackers.get(context.nativeThreadId);
-                if (tracker === undefined) return;
-                // Only a closing session interrupts this fiber, and its release parks what the CLI
-                // held. Any other end leaves the ScheduleWakeup calls with no process, the one of a
-                // cut wake turn too unless that turn was meant to end.
-                const released = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
-                const orphans = released
-                  ? []
-                  : tracker.takeWakeups({
-                      includeFiring: !context.stoppedByUser && !context.stopping,
-                    });
-                tracker.processEnded();
-                yield* handOverWakeups(
-                  { ...wakeRoute, nativeSessionId: context.nativeThreadId },
-                  tracker,
-                  orphans,
-                );
-              }).pipe(Effect.ensuring(Deferred.succeed(closed, undefined))),
+              Effect.sync(withdrawKeeperTurn).pipe(
+                Effect.andThen(
+                  sessionWakes.processEnded({
+                    exit,
+                    route: wakeRoute,
+                    query: context,
+                    queryContext,
+                  }),
+                ),
+              ),
             ),
+            Effect.ensuring(Deferred.succeed(closed, undefined)),
             Effect.forkIn(sessionScope),
           );
           return context;
@@ -17129,52 +16671,33 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             modelCatalog = turnCatalog;
             const nativeThreadId = yield* getNativeThreadId(turnInput.providerThread);
             const nativeTurnId = `turn:${turnInput.attemptId}`;
+            // A reattached turn's prompt is already in its CLI.
+            const offersNoPrompt =
+              turnInput.reattach !== undefined || isClaudeProviderContinuationTurn(turnInput);
+            // Use fresh uuids: native sessions can outlive this database, and Claude skips previously recorded prompts.
+            const promptUuid = offersNoPrompt
+              ? null
+              : yield* random.uuidV4().pipe(
+                  Effect.filterOrFail(isClaudePromptUuid),
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver: CLAUDE_PROVIDER,
+                        detail: "Failed to allocate a Claude prompt uuid.",
+                        payload: cause,
+                      }),
+                  ),
+                );
             const providerTurnId = idAllocator.derive.providerTurn({
               driver: CLAUDE_PROVIDER,
               nativeTurnId,
             });
-            // A turn whose CLI outlived a restart in t3-keeper: the previous server offered its
-            // prompt, and its output so far is in the run's turn items.
-            const reattach = turnInput.reattach;
-            const reattachState =
-              reattach === undefined
-                ? undefined
-                : Option.getOrUndefined(decodeClaudeKeeperTurnState(reattach.adapterState));
-            const reattached =
-              reattach === undefined
-                ? undefined
-                : reattachState !== undefined && reattachState.providerTurnId === providerTurnId
-                  ? {
-                      state: reattachState,
-                      seed: reattachedClaudeTurnSeed({
-                        turnInput,
-                        providerTurnId,
-                        streamedToolUseIds: reattachState.streamedToolUseIds ?? [],
-                      }),
-                    }
-                  : yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                      driver: CLAUDE_PROVIDER,
-                      detail: `Claude provider turn ${providerTurnId} has no recorded state to reattach to.`,
-                    });
-            const startedAt = reattached?.seed.startedAt ?? (yield* DateTime.now);
-            // Use fresh uuids: native sessions can outlive this database, and Claude skips previously recorded prompts.
-            // A reattached turn's prompt is already in its CLI.
-            const newPromptUuid =
-              reattached !== undefined || isClaudeProviderContinuationTurn(turnInput)
-                ? null
-                : yield* random.uuidV4().pipe(
-                    Effect.filterOrFail(isClaudePromptUuid),
-                    Effect.mapError(
-                      (cause) =>
-                        new ProviderAdapter.ProviderAdapterProtocolError({
-                          driver: CLAUDE_PROVIDER,
-                          detail: "Failed to allocate a Claude prompt uuid.",
-                          payload: cause,
-                        }),
-                    ),
-                  );
-            const promptUuid =
-              reattached !== undefined ? reattached.state.promptUuid : newPromptUuid;
+            const reattached = yield* reattachedClaudeTurn({
+              turnInput,
+              providerTurnId,
+              toolCallFields: claudeToolCallFields,
+            });
+            const startedAt = reattached?.startedAt ?? (yield* DateTime.now);
             const providerTurnOrdinal = turnInput.providerTurnOrdinal;
             const currentTurn = yield* Ref.get(activeTurn);
             if (currentTurn !== null) {
@@ -17244,7 +16767,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ),
             );
             const needsSkillsBeforeMessage =
-              newPromptUuid !== null &&
+              promptUuid !== null &&
               !turnInput.resume &&
               (turnInput.message.attachments.length > 0 ||
                 hasClaudeSkillMention(turnInput.message.text));
@@ -17267,7 +16790,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const delivered = deliveredAppContext.get(nativeThreadId);
             let appContextSent = false;
             const userMessage =
-              newPromptUuid === null
+              promptUuid === null
                 ? null
                 : turnInput.resume
                   ? {
@@ -17277,7 +16800,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                         content: [{ type: "text" as const, text: CLAUDE_RESUME_PROMPT }],
                       },
                       parent_tool_use_id: null,
-                      uuid: newPromptUuid,
+                      uuid: promptUuid,
                     }
                   : yield* makeClaudeUserMessageWithAttachments({
                       text: promptText,
@@ -17295,7 +16818,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       fileSystem,
                       pdfReservation,
                       ...(skills === undefined ? {} : { skills }),
-                      uuid: newPromptUuid,
+                      uuid: promptUuid,
                     }).pipe(
                       Effect.map((message) => {
                         const withContext = withClaudeAppContext(
@@ -17314,20 +16837,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // none reaches the session without it.
               yield* Effect.acquireRelease(sdkMessageLock.take(1), () => sdkMessageLock.release(1));
             }
+            const hasPrompt = promptUuid !== null || reattached?.state.promptUuid != null;
             const [querySession] = yield* Effect.all(
               [
                 openQuery(turnInput, nativeThreadId, queryPolicy, reattached?.state.cli),
-                promptUuid !== null && !needsSkillsBeforeMessage ? loadTurnSkills : Effect.void,
+                hasPrompt && !needsSkillsBeforeMessage ? loadTurnSkills : Effect.void,
               ],
               { concurrency: "unbounded" },
             );
-            if (reattached === undefined) {
-              yield* applySessionTitle(
-                querySession.query,
-                querySession.nativeThreadId,
-                turnInput.appThread.title,
-              );
-            }
+            yield* applySessionTitle(
+              querySession.query,
+              querySession.nativeThreadId,
+              turnInput.appThread.title,
+            ).pipe(Effect.when(Effect.succeed(reattached === undefined)));
             const autoCompactWindow = yield* resolveAutoCompactWindow(
               querySession.settingsCwd,
               turnInput.modelSelection,
@@ -17354,10 +16876,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               providerTurnId,
               providerTurnOrdinal,
               startedAt,
-              itemOrdinals: new Map([
-                ...(reattached?.state.subagents?.itemOrdinals ?? []),
-                ...(reattached?.seed.itemOrdinals ?? []),
-              ]),
+              itemOrdinals: new Map(),
               planIds: new Map(),
               assistant: {
                 fallbackText: "",
@@ -17383,7 +16902,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               },
               streamUsage: null,
               compactionTokens: undefined,
-              toolCalls: new Map(reattached?.seed.toolCalls),
+              toolCalls: new Map(),
               streamToolBlocks: new Map(),
               compaction: null,
               ignoredTaskIds: new Set(),
@@ -17402,32 +16921,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               subagentsByToolUseId: new Map(),
               promptUuid,
               promptEcho:
-                reattached?.state.promptEcho ??
-                (isClaudeProviderContinuationTurn(turnInput) || turnInput.resume
+                isClaudeProviderContinuationTurn(turnInput) || turnInput.resume
                   ? "confirmed"
-                  : "pending"),
-              promptStarted: reattached?.state.promptStarted ?? false,
+                  : "pending",
+              promptStarted: false,
               nativeWakeStarted: false,
               gatedFramesBeforeEcho: 0,
               heldRootFrames: [],
-              pendingSteers: new Map(
-                (reattached?.state.pendingSteers ?? []).map(({ uuid, ...steer }) => [
-                  uuid,
-                  {
-                    ...steer,
-                    liveQuery: querySession,
-                    pdfReservation,
-                    appContextOffered: undefined,
-                    appContextBefore: undefined,
-                    written: () => true,
-                  },
-                ]),
-              ),
-              steerUuids: new Set(reattached?.state.steerUuids),
+              pendingSteers: new Map(),
+              steerUuids: new Set(),
               steerBackgroundMoves: new Map(),
-              unresolvedToolUseBatches: new Map(reattached?.state.toolUseBatches),
-              heldResult: reattached?.state.heldResult as SDKResultMessage | undefined,
+              unresolvedToolUseBatches: new Map(),
+              heldResult: undefined,
               executedModel: undefined,
+              ...reattached?.contextFields({ liveQuery: querySession, pdfReservation }),
             };
             if (
               !(yield* backgroundCompactionEnabled) ||
@@ -17527,7 +17034,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               querySession.promptEchoMode = reattached.state.promptEchoMode;
               // After the open: what is restored runs in this process, not in an earlier one.
               if (reattached.state.subagents !== undefined) {
-                yield* restoreKeeperSubagentState(context, reattached.state.subagents);
+                yield* keeperSubagents.restore(context, reattached.state.subagents);
               }
               yield* attachTurn;
               const work = reattached.state.backgroundWork;
@@ -17785,8 +17292,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : resolveAdoptedNativeThreadId(requestedNativeThreadId);
             if (currentTurn === null && turnInput.requestRuntimeRestart === true) {
               if (nativeThreadId === null) return;
-              // The user ended this thread's background work, so its wakeups are not sent later.
-              wakeTrackers.get(nativeThreadId)?.stopped(yield* Clock.currentTimeMillis);
+              yield* sessionWakes.stopped(nativeThreadId);
               if (existing === null || existing.nativeThreadId !== nativeThreadId) {
                 yield* clearWakeStateForNativeThread(nativeThreadId);
                 yield* resetBackgroundTaskStateForNativeThreadProcess(nativeThreadId, {
@@ -18677,21 +18183,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
-          // Lists a thread with nothing pending too: a parked wakeup its process replaced since is
-          // then dropped.
-          wakeThreads: Effect.sync(() =>
-            [...wakeRoutes].map(([nativeThreadId, route]) => ({
-              ...route,
-              wakes: wakeTrackers.get(nativeThreadId)?.wakes() ?? [],
-              lastWakeupCallAtMs: wakeTrackers.get(nativeThreadId)?.lastWakeupCallAtMs() ?? null,
-            })),
-          ),
-          adoptWakes: (nativeSessionId, wakes) =>
-            Effect.sync(() => wakeTrackerFor(nativeSessionId).adopt(wakes)),
-          setWakeEvents: (events) =>
-            Effect.sync(() => {
-              wakeEvents = events;
-            }),
+          ...sessionWakes.runtime,
           // Finished background work owes Claude a wake. From waking up to its first answer, only the
           // turn it asked for shows that Claude works.
           releaseOnNetworkChange: Effect.gen(function* () {
@@ -18798,15 +18290,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 // An unreadable transcript leaves the resume to the CLI.
                 const transcript = yield* claudeTranscriptState(nativeThreadId).pipe(
                   Effect.orElseSucceed(() => "unreadable" as const),
+                  // A process kept over a restart holds the conversation even before saving it.
+                  Effect.map((state) =>
+                    threadInput.keptProcess === true && state !== "conversation"
+                      ? ("kept" as const)
+                      : state,
+                  ),
                 );
                 // This home (CLAUDE_CONFIG_DIR) has no such conversation, e.g. after a move to
                 // another instance; failing hands the thread's history to a fresh session.
-                // A process kept over a restart holds it even before saving it.
                 if (
-                  threadInput.keptProcess !== true &&
-                  (transcript === "empty" ||
-                    transcript === "missing" ||
-                    (transcript === "unreadable" && threadInput.importedNativeSession === true))
+                  transcript === "empty" ||
+                  transcript === "missing" ||
+                  (transcript === "unreadable" && threadInput.importedNativeSession === true)
                 ) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,
