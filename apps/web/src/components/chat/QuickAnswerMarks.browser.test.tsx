@@ -44,6 +44,21 @@ function Timeline({
             </li>
           </ul>
           <p>12 of them are plain prose.</p>
+          <h2 style={{ fontSize: 16 }}>Ripe fruit</h2>
+          <div className="chat-markdown-codeblock">
+            <div className="select-none">sh</div>
+            <pre>{"pick --ripe\n\neat"}</pre>
+          </div>
+          <div className="chat-markdown-table-container">
+            <table>
+              <tbody>
+                <tr>
+                  <td>Quinces</td>
+                  <td>bitter</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
       <AssistantSelectionToolbar
@@ -92,6 +107,9 @@ it("answers an item with the citation a selection of it makes", async () => {
       text: "12 of them are plain prose.",
       marker: 100,
     },
+    { element: source.querySelector("h2")!, text: "Ripe fruit", marker: 20 },
+    { element: source.querySelector("pre")!, text: "pick --ripe\n\neat", marker: 20 },
+    { element: source.querySelector("td")!, text: "Quinces\nbitter", marker: 10 },
   ];
 
   for (const { element, text, marker } of items) {
@@ -104,7 +122,7 @@ it("answers an item with the citation a selection of it makes", async () => {
     const [picked, answer] = onAnswer.mock.lastCall!;
     expect([picked.text, answer]).toEqual([text, "later"]);
 
-    const block = element.closest("li, h1, p")!;
+    const block = element.closest("li, h1, h2, p, pre, tr")!;
     const range = document.createRange();
     range.selectNodeContents(block);
     const nested = block.querySelector("ul");

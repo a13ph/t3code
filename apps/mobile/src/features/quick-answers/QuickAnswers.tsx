@@ -9,6 +9,8 @@ import {
   collectCitedAssistantSpans,
   QUICK_ANSWER_COMMENTS,
   QUICK_ANSWERS,
+  serializeAssistantCitation,
+  withAssistantCitationComment,
   type CitedAssistantSpan,
   type QuickAnswer,
 } from "@t3tools/shared/assistantCitations";
@@ -25,9 +27,16 @@ import {
 } from "react";
 import { Pressable, useWindowDimensions, View, type ViewInstance } from "react-native";
 import type { RenderedTextChangeEvent, TextPressEvent } from "react-native-enriched-markdown";
+import { AssistantCitationSheet } from "../../components/AssistantCitationSheet";
 import { AppText as Text } from "../../components/ui/AppText";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
-import { findShownCitation, findTappedQuickAnswerItem } from "../../lib/quickAnswerItems";
+import { assistantCitationDraftWithinLimit } from "../../lib/composerContext";
+import {
+  findShownCitation,
+  findTappedCodeBlock,
+  findTappedQuickAnswerItem,
+} from "../../lib/quickAnswerItems";
+import { useStableCallback } from "../../lib/useStableCallback";
 import type { SelectableMarkdownTextProps } from "../../native/SelectableMarkdownText.types";
 import {
   getComposerDraftSnapshot,
@@ -92,7 +101,7 @@ export const QuickAnswerSourceContext = createContext<
   | null
 >(null);
 
-/** Adds the tap on a number or bullet, and the colors of answered items, to one markdown view. */
+/** Adds the tap on an item or block, and the colors of answered ones, to one markdown view. */
 export function QuickAnswerText(props: {
   readonly path: string;
   readonly textProps: SelectableMarkdownTextProps;
@@ -104,6 +113,7 @@ export function QuickAnswerText(props: {
   const source = useContext(QuickAnswerSourceContext);
   const [shown, setShown] = useState<RenderedTextChangeEvent | null>(null);
   const [pad, setPad] = useState<Pick<PadProps, "label" | "citation"> | null>(null);
+  const [commenting, setCommenting] = useState<AssistantCitation | null>(null);
   const touchRef = useRef({ x: 0, y: 0 });
   const spans = source ? answers?.spans.get(source.messageId) : undefined;
   const highlights = useMemo(
@@ -118,18 +128,8 @@ export function QuickAnswerText(props: {
         : undefined,
     [shown, spans],
   );
-  if (!answers || !source) return props.children(textProps);
-
-  const { draftKey, onCite } = answers;
-  const onTextPress = (tap: TextPressEvent) => {
-    const found = findTappedQuickAnswerItem({
-      markdown: source.markdown,
-      segment: textProps.markdown,
-      path,
-      tap,
-      m,
-    });
-    if (!found) return;
+  const openPad = (found: ReturnType<typeof findTappedCodeBlock>) => {
+    if (!found || !source) return;
     void Haptics.selectionAsync();
     const { environmentId, threadId, messageId } = source;
     setPad({
@@ -137,6 +137,32 @@ export function QuickAnswerText(props: {
       citation: { version: 1, environmentId, threadId, messageId, ...found.selector },
     });
   };
+  // Stable, so a streamed reply keeps the code blocks it has drawn.
+  const onCodePress = useStableCallback((code: string) => {
+    if (!source) return;
+    openPad(
+      findTappedCodeBlock({
+        markdown: source.markdown,
+        segment: textProps.markdown,
+        path,
+        code,
+        m,
+      }),
+    );
+  });
+  if (!answers || !source) return props.children(textProps);
+
+  const { draftKey, onCite } = answers;
+  const onTextPress = (tap: TextPressEvent) =>
+    openPad(
+      findTappedQuickAnswerItem({
+        markdown: source.markdown,
+        segment: textProps.markdown,
+        path,
+        tap,
+        m,
+      }),
+    );
   const answer = (citation: AssistantCitation, picked: QuickAnswer) => {
     if (draftKey === null) return;
     const { text } = getComposerDraftSnapshot(draftKey);
@@ -160,6 +186,7 @@ export function QuickAnswerText(props: {
         highlights,
         onRenderedTextChange: setShown,
         onTextPress: onCite && draftKey !== null ? onTextPress : undefined,
+        onCodePress: onCite && draftKey !== null ? onCodePress : undefined,
       })}
       {pad && onCite ? (
         <OverlayPortal>
@@ -167,12 +194,57 @@ export function QuickAnswerText(props: {
             {...pad}
             touchRef={touchRef}
             onAnswer={answer}
-            onCite={onCite}
+            onComment={setCommenting}
             onClose={() => setPad(null)}
           />
         </OverlayPortal>
       ) : null}
+      {commenting && onCite && draftKey !== null ? (
+        <QuickCommentSheet
+          citation={commenting}
+          draftKey={draftKey}
+          onCite={onCite}
+          onClose={() => setCommenting(null)}
+        />
+      ) : null}
     </View>
+  );
+}
+
+/** Takes the comment first: the quote enters the draft with it when the sheet closes. */
+function QuickCommentSheet(props: {
+  readonly citation: AssistantCitation;
+  readonly draftKey: string;
+  readonly onCite: Cite;
+  readonly onClose: () => void;
+}) {
+  const { citation, draftKey, onCite, onClose } = props;
+  const commentRef = useRef("");
+  // The sheet can report one dismissal twice, from its button and from the native side.
+  const closedRef = useRef(false);
+  const close = (cite: boolean) => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    onClose();
+    if (cite) {
+      onCite(withAssistantCitationComment(citation, commentRef.current), { focus: false });
+    }
+  };
+  return (
+    <AssistantCitationSheet
+      citation={citation}
+      autoFocusComment
+      canChangeComment={(comment) =>
+        assistantCitationDraftWithinLimit(
+          `${getComposerDraftSnapshot(draftKey).text} ${serializeAssistantCitation(withAssistantCitationComment(citation, comment))} `,
+        )
+      }
+      onCommentChange={(comment) => {
+        commentRef.current = comment;
+      }}
+      onClose={() => close(true)}
+      onRemove={() => close(false)}
+    />
   );
 }
 
@@ -182,7 +254,7 @@ interface PadProps {
   readonly label: string;
   readonly citation: AssistantCitation;
   readonly onAnswer: (citation: AssistantCitation, answer: QuickAnswer) => void;
-  readonly onCite: Cite;
+  readonly onComment: (citation: AssistantCitation) => void;
   readonly onClose: () => void;
 }
 
@@ -254,7 +326,7 @@ function QuickAnswerPad(props: PadProps) {
             style={{ ...buttonStyle, left: MIDDLE, top: MIDDLE }}
             onPress={() => {
               props.onClose();
-              props.onCite(props.citation);
+              props.onComment(props.citation);
             }}
           >
             <Text className="font-t3-semibold text-base text-foreground">{props.label}</Text>

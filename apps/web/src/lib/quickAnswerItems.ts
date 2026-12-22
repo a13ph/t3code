@@ -5,9 +5,12 @@ import { captureAssistantTextSelection, readAssistantText } from "./assistantTex
 const SOURCE_SELECTOR = "[data-assistant-citation-source]";
 const BULLET_STYLES = new Set(["disc", "circle", "square"]);
 
-/** Room a paragraph's marks take beside its text. */
-const PARAGRAPH_MARKER_WIDTH = 8;
-const PARAGRAPH_MARKER_GAP = 13;
+const BLOCK_SELECTOR =
+  "tbody tr, .chat-markdown-codeblock, h1, h2, h3, h4, h5, h6, p:not([data-markdown-alert-label])";
+
+/** Room the marks of a block without a marker take beside it. */
+const BLOCK_MARKER_WIDTH = 8;
+const BLOCK_MARKER_GAP = 13;
 
 const isText = (node: Node): node is Text => node.nodeType === Node.TEXT_NODE;
 
@@ -18,11 +21,11 @@ export interface QuickAnswerMarker {
   readonly top: number;
   readonly bottom: number;
   readonly textLeft: number;
-  /** The box of a plain paragraph, whose marks stand beside it for want of a marker. */
-  readonly paragraph?: DOMRect;
+  /** The box of a block without a marker, whose marks stand beside it. */
+  readonly block?: DOMRect;
 }
 
-/** A bullet, a numbered line, a numbered heading, or a paragraph. */
+/** A list item, a heading, a paragraph, a table row, or a code block. */
 export function findQuickAnswerItem(target: Element, clientY: number): HTMLElement | null {
   const source = target.closest<HTMLElement>(SOURCE_SELECTOR);
   if (!source) return null;
@@ -32,7 +35,7 @@ export function findQuickAnswerItem(target: Element, clientY: number): HTMLEleme
         const rect = child.getBoundingClientRect();
         return clientY >= rect.top && clientY <= rect.bottom;
       })
-    : (target.closest("li") ?? target.closest("h1, h2, h3, h4, h5, h6, p"));
+    : (target.closest("li") ?? target.closest(BLOCK_SELECTOR));
   return item && item !== source && source.contains(item) ? (item as HTMLElement) : null;
 }
 
@@ -113,19 +116,26 @@ function listMarker(item: HTMLElement, line: DOMRect): QuickAnswerMarker | null 
   return { left: right - width, right, top, bottom, textLeft };
 }
 
-function paragraphMarker(item: HTMLElement, first: Node): QuickAnswerMarker | null {
+/** A row can be scrolled sideways, so its marks stand beside the table's own box. */
+function blockBox(item: HTMLElement): DOMRect {
+  const box = item.getBoundingClientRect();
+  const table = item.closest(".chat-markdown-table-container")?.getBoundingClientRect();
+  return table ? new DOMRect(table.left, box.top, table.width, box.height) : box;
+}
+
+function blockMarker(item: HTMLElement, first: Node): QuickAnswerMarker | null {
   if (getComputedStyle(item).direction === "rtl") return null;
   const line = isText(first) ? textRect(first, 0, first.length) : null;
-  const paragraph = item.getBoundingClientRect();
-  const top = line?.top ?? paragraph.top;
-  const right = paragraph.left - PARAGRAPH_MARKER_GAP;
+  const block = blockBox(item);
+  const top = line?.top ?? block.top;
+  const right = block.left - BLOCK_MARKER_GAP;
   return {
-    left: right - PARAGRAPH_MARKER_WIDTH,
+    left: right - BLOCK_MARKER_WIDTH,
     right,
     top,
-    bottom: line?.bottom ?? Math.min(paragraph.bottom, top + 22),
-    textLeft: paragraph.left,
-    paragraph,
+    bottom: line?.bottom ?? Math.min(block.bottom, top + 22),
+    textLeft: block.left,
+    block,
   };
 }
 
@@ -149,10 +159,13 @@ export function measureQuickAnswerMarker(item: HTMLElement): QuickAnswerMarker |
     const line = isText(first) ? textRect(first, 0, first.length) : first.getBoundingClientRect();
     return line && listMarker(item, line);
   }
-  const isParagraph = item.matches("p");
-  const text = isParagraph ? boldLead(item) : first;
+  const text = item.matches("p")
+    ? boldLead(item)
+    : item.matches("h1, h2, h3, h4, h5, h6")
+      ? first
+      : null;
   const number = text && isText(text) ? findSectionNumber(text.data) : null;
-  if (!text || !isText(text) || !number) return isParagraph ? paragraphMarker(item, first) : null;
+  if (!text || !isText(text) || !number) return blockMarker(item, first);
   const rect = textRect(text, number.start, number.end);
   if (!rect) return null;
   const rest = text.data.slice(number.end);

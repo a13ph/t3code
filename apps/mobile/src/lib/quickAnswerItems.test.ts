@@ -1,6 +1,10 @@
 import { expect, it } from "vite-plus/test";
 import { collectMobileAssistantTextSelectors } from "./assistantCitationSelection";
-import { findShownCitation, findTappedQuickAnswerItem } from "./quickAnswerItems";
+import {
+  findShownCitation,
+  findTappedCodeBlock,
+  findTappedQuickAnswerItem,
+} from "./quickAnswerItems";
 
 const markdown = [
   "# 2. Fruit",
@@ -14,6 +18,14 @@ const markdown = [
   "   - Same line.",
   "",
   "12 of them are plain prose.",
+  "",
+  "## Ripe fruit",
+  "",
+  "```sh",
+  "pick --ripe",
+  "",
+  "eat",
+  "```",
 ].join("\n");
 const shown = [
   "2. Fruit",
@@ -23,6 +35,7 @@ const shown = [
   "Plums do not.",
   "Same line.",
   "12 of them are plain prose.",
+  "Ripe fruit",
 ].join("\n");
 const tapAt = (index: number) =>
   findTappedQuickAnswerItem({
@@ -39,6 +52,7 @@ it("cites a tapped number or bullet as selecting its item does", () => {
     ["Pears ripen slowly.", "3."],
     ["Plums do not.", "4."],
     ["12 of them are plain prose.", "\u00b6"],
+    ["Ripe fruit", "\u00b6"],
   ] as const) {
     const [selected] = collectMobileAssistantTextSelectors(markdown, "0:0", text);
     expect(tapAt(shown.indexOf(text))).toEqual({ selector: selected!.selector, label });
@@ -50,6 +64,17 @@ it("cites a tapped number or bullet as selecting its item does", () => {
   expect(tapAt(shown.indexOf("slowly"))).toBeNull();
   expect(tapAt(shown.indexOf("Fruit"))).toBeNull();
   expect(tapAt(shown.indexOf("of them"))).toBeNull();
+});
+
+it("cites a tapped code block as selecting all of its code does", () => {
+  const tapCode = (code: string) =>
+    findTappedCodeBlock({ markdown, segment: markdown, path: "0:0", code });
+  const [selected] = collectMobileAssistantTextSelectors(markdown, "0:0", "pick --ripe\n\neat");
+  expect(tapCode("pick --ripe\n\neat\n")).toEqual({
+    selector: selected!.selector,
+    label: "\u00b6",
+  });
+  expect(tapCode("Ripe fruit")).toBeNull();
 });
 
 it("finds a cited passage in text whose whitespace differs", () => {
