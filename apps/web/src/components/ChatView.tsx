@@ -224,12 +224,12 @@ import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider"
 import { useRightPanelSheetLayout } from "../hooks/useRightPanelSheetLayout";
 import { PopoverCreateHandle } from "./ui/popover";
 import {
-  fileSurfaceId,
   selectThreadPanelOpen,
   selectThreadRightPanelState,
   withoutConversationSurfaces,
   useRightPanelStore,
 } from "../rightPanelStore";
+import { fileSurfaceId } from "../rightPanelFileHistory";
 import { isPreviewSupportedInRuntime } from "../previewStateStore";
 import { ThreadPreviewMiniPlayerHost } from "./preview/ThreadPreviewMiniPlayerHost";
 import { useThreadPreviewCanvasSource } from "./preview/threadPreviewMiniPlayerState";
