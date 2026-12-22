@@ -994,7 +994,7 @@ describe("MessagesTimeline work rows", () => {
 
   it("shows empty answers to a question under their questions", async () => {
     setup();
-    await using screen = await renderTimeline(
+    await using _screen = await renderTimeline(
       deriveTimelineEntriesFromVisibleTurnItems({
         visibleTurnItems: [
           v2Item("user_input_request", {

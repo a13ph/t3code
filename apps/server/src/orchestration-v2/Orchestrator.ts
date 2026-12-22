@@ -13845,7 +13845,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         for (const question of approvalTurnItem.questions) {
           const answer = answers?.[question.id];
           if (!isMessageQuestionAnswer(answer)) continue;
-          replies.push(`${question.question}\n${formatQuestionReplyText(question, answer)}`);
+          const text = formatQuestionReplyText(question, answer);
+          replies.push(`${quoteQuestion(question.question)}\n\n${text}`);
         }
       }
 
