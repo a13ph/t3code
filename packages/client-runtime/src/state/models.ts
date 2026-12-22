@@ -227,6 +227,8 @@ export interface EnvironmentThreadShell {
   /** Guest messages waiting for the owner to send or dismiss. */
   readonly pendingGuestMessageCount?: number;
   readonly hasActionableProposedPlan: boolean;
+  /** The latest assistant reply asks the user something; absent from older servers. */
+  readonly latestReplyAsks?: boolean;
   readonly pendingBackgroundTasks: ReadonlyArray<
     NonNullable<OrchestrationV2ThreadShell["pendingBackgroundTasks"]>[number]
   >;
@@ -415,6 +417,7 @@ export function presentThreadShell(
     pendingSubagentRequest,
     pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
+    ...(thread.latestReplyAsks === true ? { latestReplyAsks: true } : {}),
     pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
     runningSubagentCount:
       thread.runningSubagentCount ??
