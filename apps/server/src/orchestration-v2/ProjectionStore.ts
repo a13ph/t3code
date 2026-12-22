@@ -5148,6 +5148,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   UNION
                   SELECT request.rowid AS item_rowid, request.ordinal, request.turn_item_id
                   FROM orchestration_v2_projection_turn_items AS request
+                    INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
                   WHERE request.thread_id = ${threadId}
                     AND request.run_id IN (
                       SELECT run_id FROM selected
