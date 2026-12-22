@@ -25,7 +25,6 @@ import {
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
 import {
-  AfterSettleOrSnooze,
   DEFAULT_UNIFIED_SETTINGS,
   type DiffLayout,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
@@ -79,6 +78,7 @@ import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
+import { ThreadQueueSettingsRows } from "./ThreadQueueSettingsRows";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { managedTelemetryOffMessage, usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import {
@@ -166,12 +166,6 @@ const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string>
   manual: msg("Manual"),
 };
 const isSidebarProjectSortOrder = Schema.is(SidebarProjectSortOrder);
-
-const AFTER_SETTLE_OR_SNOOZE_LABELS: Record<AfterSettleOrSnooze, string> = {
-  next: msg("Next thread"),
-  oldest_waiting: msg("Oldest waiting"),
-};
-const isAfterSettleOrSnooze = Schema.is(AfterSettleOrSnooze);
 
 const TIMESTAMP_FORMAT_LABELS = {
   locale: msg("System default"),
@@ -1069,81 +1063,7 @@ export function GeneralSettingsPanel() {
             />
           }
         />
-        <SettingsRow
-          {...setting("always-show-jump-numbers")}
-          description={gt`Keep the jump shortcut on the first nine sidebar threads, so you can jump without holding the modifier first.`}
-          resetAction={
-            settings.sidebarAlwaysShowJumpHints !==
-            DEFAULT_UNIFIED_SETTINGS.sidebarAlwaysShowJumpHints ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset thread numbers to default`}
-                onClick={() =>
-                  updateSettings({
-                    sidebarAlwaysShowJumpHints: DEFAULT_UNIFIED_SETTINGS.sidebarAlwaysShowJumpHints,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.sidebarAlwaysShowJumpHints}
-              onCheckedChange={(checked) =>
-                updateSettings({ sidebarAlwaysShowJumpHints: Boolean(checked) })
-              }
-              aria-label={gt`Always show thread numbers`}
-            />
-          }
-        />
-        <SettingsRow
-          {...setting("after-settle-or-snooze")}
-          description={
-            <T>
-              Which thread opens after you settle or snooze the open one. Oldest waiting opens the
-              inbox thread that has waited longest for you, also from the thread's own menu while
-              the sidebar is shown.
-            </T>
-          }
-          resetAction={
-            settings.afterSettleOrSnooze !== DEFAULT_UNIFIED_SETTINGS.afterSettleOrSnooze ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset after settle or snooze to default`}
-                onClick={() =>
-                  updateSettings({
-                    afterSettleOrSnooze: DEFAULT_UNIFIED_SETTINGS.afterSettleOrSnooze,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Select
-              value={settings.afterSettleOrSnooze}
-              onValueChange={(value) => {
-                if (isAfterSettleOrSnooze(value)) {
-                  updateSettings({ afterSettleOrSnooze: value });
-                }
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                className="w-full sm:w-44"
-                aria-label={gt`After settle or snooze`}
-              >
-                <SelectValue>
-                  {m(AFTER_SETTLE_OR_SNOOZE_LABELS[settings.afterSettleOrSnooze])}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {AfterSettleOrSnooze.literals.map((choice) => (
-                  <SelectItem hideIndicator key={choice} value={choice}>
-                    {m(AFTER_SETTLE_OR_SNOOZE_LABELS[choice])}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          }
-        />
+        <ThreadQueueSettingsRows />
       </SettingsSection>
 
       <SettingsSection id="confirmations" title={gt`Confirmations`}>
