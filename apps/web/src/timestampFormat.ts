@@ -115,6 +115,21 @@ export function resolveHour12(timestampFormat: TimestampFormat): boolean {
   return getTimestampFormatter(timestampFormat, false).resolvedOptions().hour12 ?? false;
 }
 
+// A native time input draws AM/PM from the OS locale, so only a text field can follow the setting.
+export function timeOfDayInputKind(timestampFormat: TimestampFormat): "native" | "24-hour-text" {
+  return resolveHour12(timestampFormat) ? "native" : "24-hour-text";
+}
+
+/** Typed 24-hour time ("9", "09", "0930", "9:30") as `HH:MM`, or null. */
+export function parseTimeOfDay24(text: string): string | null {
+  const match = /^(\d{1,2})(?:[:.]?(\d{2}))?$/.exec(text.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2] ?? "0");
+  if (hours > 23 || minutes > 59) return null;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
 export function parseTimestampDate(isoDate: string): Date | null {
   const date = new Date(isoDate);
   return Number.isNaN(date.getTime()) ? null : date;
