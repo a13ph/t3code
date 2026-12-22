@@ -9,6 +9,7 @@ import {
   collectLimitPools,
   displayLimitWindows,
   paceRemainingPercent,
+  poolAnnouncedReset,
   remainingPercent,
   usageLimitDisplayPercent,
   type LimitAccount,
@@ -37,6 +38,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { OpenLink } from "../../ui/OpenLink.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
+import { AnnouncedReset } from "./AnnouncedReset.tsx";
 import {
   accountHue,
   emailInitials,
@@ -429,6 +431,7 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
     details: pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined,
   }));
   const inlineHeading = rows.length === 1 && rows[0]?.details?.label === null;
+  const announcedReset = poolAnnouncedReset(pool.accounts);
   return (
     <View layout={CARD_SLOT_LAYOUT}>
       <View
@@ -436,6 +439,7 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
         style={{ background: theme.groupedCard, cornerRadius: 24, cornerCurve: "continuous" }}
       >
         {inlineHeading ? null : <View layout={{ flexDirection: "row" }}>{heading}</View>}
+        {announcedReset ? <AnnouncedReset reset={announcedReset} /> : null}
         {rows.map(({ window, details }) => (
           <PoolWindowRow
             key={`${window.kind}:${window.id}`}

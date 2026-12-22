@@ -13534,5 +13534,7 @@
   "6dcce9589e8be008": "Replace all listed",
   "75114f871de24dd8": "Replace all",
   "9c2c313aea47fa7e": ["Replaced ", ["count"], " in ", ["files"], " ", ["fileCount", "plural", { "one": "file", "other": "files" }], "."],
-  "d7868085356d3076": [["lines"], " ", ["lineCount", "plural", { "one": "line", "other": "lines" }], " left alone, wholly or in part: changed since the search, matched differently here, or past the shown part of a long line."]
+  "d7868085356d3076": [["lines"], " ", ["lineCount", "plural", { "one": "line", "other": "lines" }], " left alone, wholly or in part: changed since the search, matched differently here, or past the shown part of a long line."],
+  "b1775a9d025d8599": "Zapowiedziano reset",
+  "3a369c92e3d394e0": "Wykorzystaj resztę limitu przed resetem i zachowaj odłożone resety."
 }
