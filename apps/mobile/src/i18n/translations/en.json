@@ -11646,6 +11646,9 @@
     }
   ],
   "d3284a7eb4a66f1b": "Update this provider on the environment's machine.",
+  "f23a06a176ccd534": "Scrolling",
+  "0af4422e60fc7c91": "Stay put while the agent replies",
+  "96322f070debfc8f": "After you send a message or answer a question, the chat keeps its place until you scroll to the end.",
   "c44d11fba59128ae": [
     "Long-press the send button to use the other option for a single message. With a hardware keyboard, hold ",
     {
@@ -11911,6 +11914,8 @@
   "c574c9ec59fa6145": "usage limits",
   "0fd8b9a4441ca901": "auto-resume",
   "4fa5f8de74277060": "thread behavior",
+  "44ece6b986b30cbc": "stay put",
+  "2936e275bdf08775": "auto-scroll",
   "71f9ecae9e2b676f": "co-authors",
   "b97458947ebf9019": "clone into host folders",
   "a9030c9eba6d00fd": "link machine",

@@ -11819,6 +11819,9 @@
     }
   ],
   "d3284a7eb4a66f1b": "Atualize este provedor na máquina do ambiente.",
+  "f23a06a176ccd534": "Rolagem",
+  "0af4422e60fc7c91": "Ficar no lugar enquanto o agente responde",
+  "96322f070debfc8f": "Depois de enviar uma mensagem ou responder a uma pergunta, o chat mantém a posição até você rolar até o fim.",
   "c44d11fba59128ae": [
     "Mantenha pressionado o botão de enviar para usar a outra opção em uma única mensagem. Com um teclado físico, segure ",
     {
@@ -12089,6 +12092,8 @@
   "c574c9ec59fa6145": "limites de uso",
   "0fd8b9a4441ca901": "retomada automática",
   "4fa5f8de74277060": "comportamento das threads",
+  "44ece6b986b30cbc": "ficar no lugar",
+  "2936e275bdf08775": "rolagem automática",
   "71f9ecae9e2b676f": "coautores",
   "b97458947ebf9019": "clonar em pastas por host",
   "a9030c9eba6d00fd": "vincular máquina",

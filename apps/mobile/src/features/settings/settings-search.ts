@@ -141,6 +141,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`queue`,
     msg({ context: "settings search keyword" })`steer`,
     msg({ context: "settings search keyword" })`while the agent is running`,
+    msg({ context: "settings search keyword" })`stay put`,
+    msg({ context: "settings search keyword" })`auto-scroll`,
   ],
   SettingsArchive: [
     msg({ context: "settings search keyword" })`archive`,

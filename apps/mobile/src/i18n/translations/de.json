@@ -11857,6 +11857,9 @@
     }
   ],
   "d3284a7eb4a66f1b": "Aktualisiere diesen Anbieter auf dem Rechner der Umgebung.",
+  "f23a06a176ccd534": "Scrollen",
+  "0af4422e60fc7c91": "An Ort und Stelle bleiben, während der Agent antwortet",
+  "96322f070debfc8f": "Nachdem du eine Nachricht gesendet oder eine Frage beantwortet hast, behält der Chat seine Position, bis du ans Ende scrollst.",
   "c44d11fba59128ae": [
     "Drücke lange auf die Senden-Schaltfläche, um für eine einzelne Nachricht die andere Option zu verwenden. Mit einer Hardware-Tastatur halte beim Senden ",
     {
@@ -12131,6 +12134,8 @@
   "c574c9ec59fa6145": "nutzungslimits",
   "0fd8b9a4441ca901": "automatisch fortsetzen",
   "4fa5f8de74277060": "thread-verhalten",
+  "44ece6b986b30cbc": "stehen bleiben",
+  "2936e275bdf08775": "automatisches Scrollen",
   "71f9ecae9e2b676f": "co-autoren",
   "b97458947ebf9019": "in host-ordner klonen",
   "a9030c9eba6d00fd": "rechner verknüpfen",

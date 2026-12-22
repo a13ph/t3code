@@ -11886,6 +11886,9 @@
     }
   ],
   "d3284a7eb4a66f1b": "Mettez à jour ce fournisseur sur la machine de l’environnement.",
+  "f23a06a176ccd534": "Défilement",
+  "0af4422e60fc7c91": "Rester en place pendant que l’agent répond",
+  "96322f070debfc8f": "Après l’envoi d’un message ou d’une réponse à une question, la discussion garde sa position jusqu’à ce que vous fassiez défiler jusqu’à la fin.",
   "c44d11fba59128ae": [
     "Appuyez longuement sur le bouton d’envoi pour utiliser l’autre option pour un seul message. Avec un clavier physique, maintenez ",
     {
@@ -12156,6 +12159,8 @@
   "c574c9ec59fa6145": "limites d’utilisation",
   "0fd8b9a4441ca901": "reprise automatique",
   "4fa5f8de74277060": "comportement des fils",
+  "44ece6b986b30cbc": "rester en place",
+  "2936e275bdf08775": "défilement automatique",
   "71f9ecae9e2b676f": "co-auteurs",
   "b97458947ebf9019": "cloner dans des dossiers par hôte",
   "a9030c9eba6d00fd": "associer une machine",

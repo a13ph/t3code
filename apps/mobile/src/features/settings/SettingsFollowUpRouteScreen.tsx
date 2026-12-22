@@ -12,6 +12,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 
 const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   readonly behavior: FollowUpBehavior;
@@ -40,6 +41,9 @@ export function SettingsFollowUpRouteScreen() {
   const selectedBehavior = AsyncResult.isSuccess(preferencesResult)
     ? (preferencesResult.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)
     : null;
+  const staysPutOnReply = AsyncResult.isSuccess(preferencesResult)
+    ? (preferencesResult.value.holdPositionOnReply ?? true)
+    : true;
 
   const content = (
     <ScrollView
@@ -70,6 +74,18 @@ export function SettingsFollowUpRouteScreen() {
           keyboard, hold <Var>{Platform.OS === "android" ? "Ctrl" : "Command"}</Var> while sending.
         </T>
       </Text>
+      <SettingsSection title={gt`Scrolling`}>
+        <SettingsSwitchRow
+          icon="arrow.down"
+          label={gt`Stay put while the agent replies`}
+          subtitle={gt`After you send a message or answer a question, the chat keeps its place until you scroll to the end.`}
+          value={staysPutOnReply}
+          disabled={!preferencesReady}
+          onValueChange={(value) => {
+            void savePreferences({ holdPositionOnReply: value });
+          }}
+        />
+      </SettingsSection>
     </ScrollView>
   );
 
