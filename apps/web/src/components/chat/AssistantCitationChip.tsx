@@ -24,7 +24,7 @@ import {
   openAssistantCitation,
   useSideChatParentId,
 } from "../../lib/assistantCitationNavigation";
-import { useOwnerWindow } from "../../lib/ownerWindow";
+import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -230,6 +230,8 @@ export function AssistantCitationChip({
     speechTarget?: AssistantCitationSpeechTarget | undefined;
     onOpenChange: (open: boolean) => void;
     onCancel?: () => void;
+    /** Drops the citation when a press on assistant text closes it without a comment. */
+    onDiscard?: () => void;
     onSave: (comment: string) => boolean;
     onSaveAndSend?: (comment: string) => boolean;
     onDraftChange?: (comment: string) => void;
@@ -253,27 +255,35 @@ export function AssistantCitationChip({
   useEffect(() => {
     if (!commentOpen) draftCommentRef.current = null;
   }, [commentOpen]);
-  const settleDraft = (reason: string): boolean => {
+  const settleDraft = (reason: string, discardIfEmpty: boolean): DraftOutcome => {
     const dismissal = resolveAssistantCitationCommentDismissal({
       reason,
       draft: draftCommentRef.current,
       savedComment: citation.comment,
+      discardIfEmpty,
     });
-    if (dismissal.kind === "commit") return commentEditor?.onSave(dismissal.comment) ?? true;
-    return dismissal.kind !== "keep-open";
+    if (dismissal.kind === "commit") {
+      return commentEditor?.onSave(dismissal.comment) === false ? "keep-open" : "close";
+    }
+    return dismissal.kind;
+  };
+  const closeWith = (outcome: DraftOutcome) => {
+    if (outcome === "keep-open") return;
+    commentEditor?.onOpenChange(false);
+    if (outcome === "discard") commentEditor?.onDiscard?.();
   };
   // Closing unmounts the editor, which would discard its dictation, so it stays open until that lands.
-  const settleDraftOnClose = (reason: string): boolean => {
+  const settleDraftOnClose = (reason: string, discardIfEmpty: boolean): DraftOutcome => {
     if (reason === "escape-key") {
-      if (editorRef.current?.confirmDiscard()) return false;
+      if (editorRef.current?.confirmDiscard()) return "keep-open";
       editorRef.current?.cancelDictation();
-      return settleDraft(reason);
+      return settleDraft(reason, discardIfEmpty);
     }
     const finishing = editorRef.current?.finish((comment) => {
       draftCommentRef.current = comment;
-      if (settleDraft(reason)) commentEditor?.onOpenChange(false);
+      closeWith(settleDraft(reason, discardIfEmpty));
     });
-    return !finishing && settleDraft(reason);
+    return finishing ? "keep-open" : settleDraft(reason, discardIfEmpty);
   };
   // The timeline virtualizes rows, so a vanished source is routine; the user may still be typing.
   const onSourceUnavailable = useEffectEvent(() => {
@@ -339,11 +349,18 @@ export function AssistantCitationChip({
         <Popover
           open={commentEditor.open && !voiceSetupOpen}
           onOpenChange={(open, eventDetails) => {
-            if (!open && !settleDraftOnClose(eventDetails.reason)) {
-              eventDetails.cancel();
+            if (open) {
+              commentEditor.onOpenChange(true);
               return;
             }
-            commentEditor.onOpenChange(open);
+            const outcome = settleDraftOnClose(
+              eventDetails.reason,
+              commentEditor.onDiscard !== undefined &&
+                eventDetails.reason === "outside-press" &&
+                isAssistantTextPress(eventDetails.event),
+            );
+            if (outcome === "keep-open") eventDetails.cancel();
+            else closeWith(outcome);
           }}
         >
           <PopoverTrigger
@@ -379,6 +396,7 @@ export function AssistantCitationChip({
                   : undefined
               }
               anchor={popupAnchor}
+              instantOpen={activeSourceAnchor !== undefined}
               initialFocus={() => {
                 const input = commentInputRef.current;
                 if (input) {
@@ -394,8 +412,10 @@ export function AssistantCitationChip({
                   ? () => {
                       const activeElement = document.activeElement;
                       if (
-                        activeElement === document.body ||
-                        (activeElement !== null && commentPopupRef.current?.contains(activeElement))
+                        !isSelectingAssistantText(view) &&
+                        (activeElement === document.body ||
+                          (activeElement !== null &&
+                            commentPopupRef.current?.contains(activeElement)))
                       ) {
                         commentEditor.onRestoreFocus?.();
                       }
@@ -448,4 +468,24 @@ export function AssistantCitationChip({
       ) : null}
     </ContextChip>
   );
+}
+
+const ASSISTANT_CITATION_SOURCE_SELECTOR = "[data-assistant-citation-source]";
+
+type DraftOutcome = "close" | "keep-open" | "discard";
+
+function isAssistantTextPress(event: Event): boolean {
+  return (
+    isElementOfAnyWindow(event.target) &&
+    event.target.closest(ASSISTANT_CITATION_SOURCE_SELECTOR) !== null
+  );
+}
+
+// Moving focus back to the composer would replace a selection the user is making in a message.
+function isSelectingAssistantText(view: Window): boolean {
+  const selection = view.getSelection();
+  const anchor = selection?.anchorNode;
+  if (!selection || selection.isCollapsed || !anchor) return false;
+  const element = isElementOfAnyWindow(anchor) ? anchor : anchor.parentElement;
+  return element?.closest(ASSISTANT_CITATION_SOURCE_SELECTOR) != null;
 }
