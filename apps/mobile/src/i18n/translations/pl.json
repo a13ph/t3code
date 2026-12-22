@@ -12819,6 +12819,9 @@
     }
   ],
   "d3284a7eb4a66f1b": "Zaktualizuj tego dostawcę na maszynie środowiska.",
+  "f23a06a176ccd534": "Przewijanie",
+  "0af4422e60fc7c91": "Nie przewijaj, gdy agent odpowiada",
+  "96322f070debfc8f": "Po wysłaniu wiadomości lub udzieleniu odpowiedzi na pytanie czat pozostaje w miejscu, dopóki nie przewiniesz na koniec.",
   "c44d11fba59128ae": [
     "Przytrzymaj długo przycisk wysyłania, aby użyć drugiej opcji dla pojedynczej wiadomości. Na klawiaturze sprzętowej przytrzymaj ",
     {
@@ -13094,6 +13097,8 @@
   "c574c9ec59fa6145": "limity użycia",
   "0fd8b9a4441ca901": "automatyczne wznawianie",
   "4fa5f8de74277060": "zachowanie wątków",
+  "44ece6b986b30cbc": "pozostań w miejscu",
+  "2936e275bdf08775": "automatyczne przewijanie",
   "71f9ecae9e2b676f": "współautorzy",
   "b97458947ebf9019": "klonuj do folderów hosta",
   "a9030c9eba6d00fd": "połącz maszynę",

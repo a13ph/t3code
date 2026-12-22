@@ -11836,6 +11836,9 @@
     }
   ],
   "d3284a7eb4a66f1b": "Actualiza este proveedor en la máquina del entorno.",
+  "f23a06a176ccd534": "Desplazamiento",
+  "0af4422e60fc7c91": "No moverse mientras responde el agente",
+  "96322f070debfc8f": "Después de enviar un mensaje o responder una pregunta, el chat mantiene su posición hasta que te desplazas hasta el final.",
   "c44d11fba59128ae": [
     "Mantén pulsado el botón de enviar para usar la otra opción con un solo mensaje. Con un teclado físico, mantén ",
     {
@@ -12110,6 +12113,8 @@
   "c574c9ec59fa6145": "límites de uso",
   "0fd8b9a4441ca901": "reanudación automática",
   "4fa5f8de74277060": "comportamiento de los hilos",
+  "44ece6b986b30cbc": "quedarse quieto",
+  "2936e275bdf08775": "desplazamiento automático",
   "71f9ecae9e2b676f": "coautores",
   "b97458947ebf9019": "clonar en carpetas por host",
   "a9030c9eba6d00fd": "vincular máquina",

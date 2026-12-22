@@ -11736,6 +11736,9 @@
     }
   ],
   "d3284a7eb4a66f1b": "Uppdatera leverantören på miljöns dator.",
+  "f23a06a176ccd534": "Rullning",
+  "0af4422e60fc7c91": "Stanna kvar medan agenten svarar",
+  "96322f070debfc8f": "När du har skickat ett meddelande eller svarat på en fråga ligger chatten kvar tills du rullar till slutet.",
   "c44d11fba59128ae": [
     "Tryck länge på skicka-knappen för att använda det andra alternativet för ett enskilt meddelande. Med ett fysiskt tangentbord håller du ned ",
     {
@@ -12006,6 +12009,8 @@
   "c574c9ec59fa6145": "användningsgränser",
   "0fd8b9a4441ca901": "återuppta automatiskt",
   "4fa5f8de74277060": "trådbeteende",
+  "44ece6b986b30cbc": "stanna kvar",
+  "2936e275bdf08775": "automatisk rullning",
   "71f9ecae9e2b676f": "medförfattare",
   "b97458947ebf9019": "klona till värdmappar",
   "a9030c9eba6d00fd": "länka dator",
