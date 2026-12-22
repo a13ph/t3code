@@ -26,7 +26,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
-import { AuthFilesystemWriteScope, AuthTerminalOperateScope } from "@t3tools/contracts";
+import { AuthFilesystemWriteScope } from "@t3tools/contracts";
 import {
   isWorkspaceAudioPreviewPath,
   isWorkspaceImagePreviewPath,
@@ -60,7 +60,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
-import { ArrowLeft, ArrowRight, FolderTree, Globe2, WrapTextIcon } from "lucide-react";
+import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import {
   lazy,
@@ -68,7 +68,6 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
-  type MouseEvent,
   useRef,
   useState,
   type ComponentProps,
@@ -160,8 +159,9 @@ import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { useLongLineNotes } from "../diffs/StyledDiffCodeView";
 import { projectFileCacheKey } from "./fileContentRevision";
+import { AuthTerminalOperateScope } from "@t3tools/contracts";
+import { FileHistoryActions, fileHistoryInputProps, type FileTabHistory } from "./fileTabHistory";
 import {
-  fileHistoryStepOfKey,
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
@@ -215,21 +215,6 @@ interface FilePreviewPanelProps {
   workspaceMutationId: string | null;
   /** Back and forward through the files this tab showed; absent for a tab without history. */
   history?: FileTabHistory | undefined;
-}
-
-export interface FileTabHistory {
-  readonly canGoBack: boolean;
-  readonly canGoForward: boolean;
-  readonly step: (step: -1 | 1) => void;
-  /** Follows a link from the file shown, in place. */
-  readonly follow: (path: string, line: number | undefined, environmentId: EnvironmentId) => void;
-}
-
-// The back and forward buttons of a five-button mouse.
-function fileHistoryStepOfMouse(event: MouseEvent<HTMLElement>): -1 | 1 | null {
-  if (event.button === 3) return -1;
-  if (event.button === 4) return 1;
-  return null;
 }
 
 const MermaidFilePreview = lazy(() =>
@@ -1981,44 +1966,17 @@ function FilePreviewPanelContent({
     );
   }
 
-  const stepHistory = (step: -1 | 1 | null, event: { preventDefault: () => void }) => {
-    if (history === undefined || step === null) return;
-    if (step < 0 ? !history.canGoBack : !history.canGoForward) return;
-    event.preventDefault();
-    history.step(step);
-  };
-
   const showsHeader = breadcrumbPath !== null && breadcrumbTrail !== null;
   const keptDocuments = attachment === undefined ? (keptDocumentPaths ?? []) : [];
   const showsKeptDocument = previewPath !== null && keptDocuments.includes(previewPath);
   return (
     <div
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background outline-none"
-      // Focusable, so a click in the file gives its keys to the tab's history.
-      tabIndex={history === undefined ? undefined : -1}
-      onKeyDown={(event) => stepHistory(fileHistoryStepOfKey(event), event)}
-      onMouseUp={(event) => stepHistory(fileHistoryStepOfMouse(event), event)}
+      {...fileHistoryInputProps(history)}
     >
       {showsHeader ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
-          {history !== undefined && (history.canGoBack || history.canGoForward) ? (
-            <>
-              <FileSurfaceAction
-                label={gt`Back (Alt+Left)`}
-                disabled={!history.canGoBack}
-                onPress={() => history.step(-1)}
-              >
-                <ArrowLeft className="size-3.5" />
-              </FileSurfaceAction>
-              <FileSurfaceAction
-                label={gt`Forward (Alt+Right)`}
-                disabled={!history.canGoForward}
-                onPress={() => history.step(1)}
-              >
-                <ArrowRight className="size-3.5" />
-              </FileSurfaceAction>
-            </>
-          ) : null}
+          <FileHistoryActions history={history} />
           <ScrollArea
             radius="none"
             ref={breadcrumbRef}
