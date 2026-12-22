@@ -2,10 +2,7 @@ import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/thr
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
 import type { ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
 import { linkRequestTargetName } from "../linkRequest.ts";
-import {
-  turnItemFoldReplyEntry,
-  type TurnFoldReplyEntry,
-} from "../turnFoldReplies.ts";
+import { turnItemFoldReplyEntry, type TurnFoldReplyEntry } from "../turnFoldReplies.ts";
 import {
   turnItemIsWithdrawnReply,
   turnItemIsWorkspacePreparation,

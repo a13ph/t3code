@@ -6,9 +6,9 @@ import { getQuestionAnswerHistory, questionAnswerMarkdown } from "./userInput.js
 
 describe("an answer shown with its question", () => {
   it("quotes every line of the question above the answer", () => {
-    expect(
-      questionAnswerMarkdown({ question: "Which branch?\n\nPick one.", text: "main" }),
-    ).toBe("> Which branch?\n>\n> Pick one.\n\nmain");
+    expect(questionAnswerMarkdown({ question: "Which branch?\n\nPick one.", text: "main" })).toBe(
+      "> Which branch?\n>\n> Pick one.\n\nmain",
+    );
   });
 
   it("shows only the quote when the answer is an attachment", () => {
