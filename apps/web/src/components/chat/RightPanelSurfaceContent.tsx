@@ -75,7 +75,11 @@ interface RightPanelFileProps {
   readonly availableEditors: ReadonlyArray<EditorId>;
   readonly pendingSurfaceIds: ReadonlySet<string>;
   readonly onOpenFile: (relativePath: string, tabMode?: FileTabMode) => void;
-  readonly onPendingChange: (relativePath: string, pending: boolean) => void;
+  readonly onPendingChange: (
+    relativePath: string,
+    pending: boolean,
+    environmentId?: string,
+  ) => void;
 }
 
 interface RightPanelSurfaceContentProps {
@@ -113,8 +117,19 @@ interface RightPanelSurfaceContentProps {
 
 type FilePanelSurface = Extract<RightPanelSurface, { kind: "files" | "file" }>;
 
-const isAttachmentSurface = (surface: FilePanelSurface): boolean =>
-  surface.kind === "file" && surface.attachment !== undefined;
+/** A file a chat link named on another connected server is read from that server. */
+const filePanelEnvironmentId = (
+  surface: FilePanelSurface,
+  threadEnvironmentId: EnvironmentId,
+): EnvironmentId =>
+  surface.kind === "file" && surface.environmentId !== undefined
+    ? (surface.environmentId as EnvironmentId)
+    : threadEnvironmentId;
+
+/** An attachment, or a file on another server: neither shares the thread's workspace panel. */
+const hasOwnPanel = (surface: FilePanelSurface): boolean =>
+  surface.kind === "file" &&
+  (surface.attachment !== undefined || surface.environmentId !== undefined);
 
 /**
  * The selected tab's content, and behind it the file panels of recently selected Office
@@ -139,29 +154,37 @@ export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
     return open && isOfficeDocumentSurface(open) ? [open] : [];
   });
   const activeFile = surface?.kind === "files" || surface?.kind === "file" ? surface : null;
-  const keptWorkspace = keptSurfaces.filter((candidate) => !isAttachmentSurface(candidate));
+  const keptWorkspace = keptSurfaces.filter((candidate) => !hasOwnPanel(candidate));
   // Workspace file tabs share one panel, which shows the selected one or else the last document.
   const workspaceSurface =
     files.projectName === null || !files.workspaceRoot
       ? null
-      : activeFile && !isAttachmentSurface(activeFile)
+      : activeFile && !hasOwnPanel(activeFile)
         ? activeFile
         : (keptWorkspace[0] ?? null);
-  const keptAttachments = keptSurfaces.filter(isAttachmentSurface);
-  const attachmentSurfaces =
-    activeFile && isAttachmentSurface(activeFile) && !keptIds.includes(activeFile.id)
-      ? [...keptAttachments, activeFile]
-      : keptAttachments;
+  const canShow = (candidate: FilePanelSurface) =>
+    (candidate.kind === "file" && candidate.attachment !== undefined) ||
+    (files.projectName !== null && Boolean(files.workspaceRoot));
+  const keptOwnPanels = keptSurfaces.filter(hasOwnPanel);
+  const ownPanelSurfaces = (
+    activeFile && hasOwnPanel(activeFile) && !keptIds.includes(activeFile.id)
+      ? [...keptOwnPanels, activeFile]
+      : keptOwnPanels
+  ).filter(canShow);
   // Ordered by key: React moves the nodes of keyed children that change order, and a moved
   // scroller starts over.
-  const panels = [...(workspaceSurface ? [workspaceSurface] : []), ...attachmentSurfaces]
+  const panels = [...(workspaceSurface ? [workspaceSurface] : []), ...ownPanelSurfaces]
     .map((panel) => {
       const attachment = panel.kind === "file" ? panel.attachment : undefined;
       return {
         panel,
         attachment,
-        key: `${props.environmentId}:${
-          attachment ? `attachment:${attachment.id}` : files.workspaceRoot
+        key: `${filePanelEnvironmentId(panel, props.environmentId)}:${
+          attachment
+            ? `attachment:${attachment.id}`
+            : hasOwnPanel(panel) && isOfficeDocumentSurface(panel)
+              ? panel.id
+              : files.workspaceRoot
         }`,
       };
     })
@@ -191,7 +214,7 @@ export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
                 surface={panel}
                 shown={shown}
                 keptDocumentPaths={
-                  attachment
+                  hasOwnPanel(panel)
                     ? undefined
                     : keptWorkspace.map((candidate) => candidate.relativePath).toSorted()
                 }
@@ -213,6 +236,7 @@ function FilePanel(
 ) {
   const { surface, files, threadRef, shown } = props;
   const attachment = surface.kind === "file" ? surface.attachment : undefined;
+  const otherEnvironmentId = surface.kind === "file" ? surface.environmentId : undefined;
   // A panel nobody sees does not refetch on every workspace change; it catches up when shown.
   const [workspaceMutationId, setWorkspaceMutationId] = useState(props.workspaceMutationId);
   if (shown && workspaceMutationId !== props.workspaceMutationId) {
@@ -220,7 +244,7 @@ function FilePanel(
   }
   return (
     <FilePreviewPanel
-      environmentId={props.environmentId}
+      environmentId={filePanelEnvironmentId(surface, props.environmentId)}
       cwd={files.workspaceRoot ?? ""}
       projectName={files.projectName ?? ""}
       projectId={files.projectId}
@@ -234,7 +258,14 @@ function FilePanel(
       keptDocumentPaths={props.keptDocumentPaths}
       revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
       revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
-      onOpenFile={files.onOpenFile}
+      onOpenFile={
+        otherEnvironmentId === undefined
+          ? files.onOpenFile
+          : (relativePath, tabMode) =>
+              useRightPanelStore
+                .getState()
+                .openFile(threadRef, relativePath, undefined, tabMode, otherEnvironmentId)
+      }
       onAttachFile={files.onAttachFile}
       onNavigateFolder={(relativePath, folderTrail, keepSource) =>
         useRightPanelStore
@@ -242,7 +273,26 @@ function FilePanel(
           .navigateFolder(threadRef, surface.id, relativePath, folderTrail, keepSource)
       }
       folderTrail={surface.folderTrail}
-      onPendingChange={files.onPendingChange}
+      history={
+        surface.kind === "file" && attachment === undefined
+          ? {
+              canGoBack: (surface.back?.length ?? 0) > 0,
+              canGoForward: (surface.forward?.length ?? 0) > 0,
+              step: (step) =>
+                useRightPanelStore.getState().stepFileHistory(threadRef, surface.id, step),
+              follow: (path, line, linkEnvironmentId) =>
+                useRightPanelStore
+                  .getState()
+                  .navigateFile(threadRef, surface.id, path, line, linkEnvironmentId),
+            }
+          : undefined
+      }
+      onPendingChange={
+        otherEnvironmentId === undefined
+          ? files.onPendingChange
+          : (relativePath, pending) =>
+              files.onPendingChange(relativePath, pending, otherEnvironmentId)
+      }
       selectedFilePending={surface.kind === "file" && files.pendingSurfaceIds.has(surface.id)}
       workspaceMutationId={shown ? props.workspaceMutationId : workspaceMutationId}
     />

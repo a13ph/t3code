@@ -232,7 +232,9 @@ describe("preview file tab context menu", () => {
         .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     });
     await vi.waitFor(() => {
-      expect(onKeepFile).toHaveBeenCalledWith("src/preview.ts");
+      expect(onKeepFile).toHaveBeenCalledWith(
+        expect.objectContaining({ relativePath: "src/preview.ts" }),
+      );
     });
     const previewItems = showContextMenu.mock.calls[0]?.[0] as Array<{ id: string; label: string }>;
     expect(previewItems).toContainEqual({ id: "keep-open", label: "Keep open" });

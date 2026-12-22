@@ -224,6 +224,7 @@ import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider"
 import { useRightPanelSheetLayout } from "../hooks/useRightPanelSheetLayout";
 import { PopoverCreateHandle } from "./ui/popover";
 import {
+  fileSurfaceId,
   selectThreadPanelOpen,
   selectThreadRightPanelState,
   withoutConversationSurfaces,
@@ -1431,11 +1432,15 @@ export default function ChatView(props: ChatViewProps) {
   const pendingFileSurfaceIds = activeProjectKey
     ? (pendingFileSurfaceIdsByProject.get(activeProjectKey) ?? EMPTY_PENDING_FILE_SURFACE_IDS)
     : EMPTY_PENDING_FILE_SURFACE_IDS;
-  const handleFilePendingChange = (relativePath: string, pending: boolean) => {
+  const handleFilePendingChange = (
+    relativePath: string,
+    pending: boolean,
+    environmentId?: string,
+  ) => {
     if (!activeProjectKey) return;
     setPendingFileSurfaceIdsByProject((currentByProject) => {
       const current = currentByProject.get(activeProjectKey) ?? EMPTY_PENDING_FILE_SURFACE_IDS;
-      const surfaceId = `file:${relativePath}`;
+      const surfaceId = fileSurfaceId(relativePath, environmentId);
       if (current.has(surfaceId) === pending) return currentByProject;
       const next = new Set(current);
       if (pending) next.add(surfaceId);

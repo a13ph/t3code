@@ -64,6 +64,14 @@ import {
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
+  LinkBacklinksInput,
+  LinkBacklinksResult,
+  LinkResolveInput,
+  LinkResolveResult,
+  LinkThreadInput,
+  LinkThreadResult,
+} from "./linkResolver.ts";
+import {
   ProviderAuthCancelInput,
   ProviderAuthCompleteInput,
   ProviderAuthState,
@@ -565,6 +573,9 @@ export const WS_METHODS = {
   workspaceLayoutCommands: "workspace.layoutCommands",
   workspaceApproveLayoutCommands: "workspace.approveLayoutCommands",
   filesystemGetMetadata: "filesystem.getMetadata",
+  linksResolve: "links.resolve",
+  linksBacklinks: "links.backlinks",
+  linksThread: "links.thread",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
   assetsCreateUrl: "assets.createUrl",
@@ -1920,6 +1931,24 @@ const WsFilesystemGetMetadataRpc = Rpc.make(WS_METHODS.filesystemGetMetadata, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsLinksResolveRpc = Rpc.make(WS_METHODS.linksResolve, {
+  payload: LinkResolveInput,
+  success: LinkResolveResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsLinksBacklinksRpc = Rpc.make(WS_METHODS.linksBacklinks, {
+  payload: LinkBacklinksInput,
+  success: LinkBacklinksResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsLinksThreadRpc = Rpc.make(WS_METHODS.linksThread, {
+  payload: LinkThreadInput,
+  success: LinkThreadResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
   payload: FilesystemBrowseInput,
   success: FilesystemBrowseResult,
@@ -2984,6 +3013,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkspaceLayoutCommandsRpc,
   WsWorkspaceApproveLayoutCommandsRpc,
   WsFilesystemGetMetadataRpc,
+  WsLinksResolveRpc,
+  WsLinksBacklinksRpc,
+  WsLinksThreadRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
   WsAssetsCreateUrlRpc,

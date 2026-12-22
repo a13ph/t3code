@@ -40,6 +40,12 @@ export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code" | "
 
 export type FileTabMode = "preview" | "kept";
 
+/** A file a tab showed, as its surface names it. */
+export interface FileHistoryEntry {
+  relativePath: string;
+  environmentId?: string;
+}
+
 export interface DeviceTabTarget {
   hostId: string;
   deviceId: string;
@@ -76,6 +82,13 @@ export type RightPanelSurface =
       attachment?: ChatFileAttachment;
       /** Deepest workspace path retained for navigating back down after moving up. */
       folderTrail?: string;
+      /** Present when a chat link named a file on another connected server than the
+          thread's; `relativePath` is then absolute on that server. */
+      environmentId?: string;
+      /** Files this tab showed before a followed link replaced them, oldest first. */
+      back?: FileHistoryEntry[];
+      /** Files left by going back, nearest first. */
+      forward?: FileHistoryEntry[];
     }
   | {
       id: `pull-request:${string}`;
@@ -229,15 +242,35 @@ interface RightPanelStoreState {
   ) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string, fallback: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
+  /** `environmentId` names another server than the thread's for an absolute path there. */
   openFile: (
     ref: ScopedThreadRef,
     relativePath: string,
     line?: number,
     tabMode?: FileTabMode,
+    environmentId?: string,
   ) => void;
-  keepFile: (ref: ScopedThreadRef, relativePath: string) => void;
+  keepFile: (ref: ScopedThreadRef, relativePath: string, environmentId?: string) => void;
   /** Drops the file's line reveal once the user dismisses it, only while it is still `revealRequestId`. */
-  settleFileReveal: (ref: ScopedThreadRef, relativePath: string, revealRequestId: number) => void;
+  settleFileReveal: (
+    ref: ScopedThreadRef,
+    relativePath: string,
+    revealRequestId: number,
+    environmentId?: string,
+  ) => void;
+  /**
+   * Follows a link from the file tab `surfaceId` in place, like a browser tab: the file it showed
+   * goes on its back list. `environmentId` names another server than the thread's.
+   */
+  navigateFile: (
+    ref: ScopedThreadRef,
+    surfaceId: string,
+    relativePath: string,
+    line?: number,
+    environmentId?: string,
+  ) => void;
+  /** Shows the file tab's previous (`-1`) or next (`1`) file in its history. */
+  stepFileHistory: (ref: ScopedThreadRef, surfaceId: string, step: -1 | 1) => void;
   /** Moves in place; "" opens the root explorer. folderTrail keeps the return path; keepSource opens beside the source. */
   navigateFolder: (
     ref: ScopedThreadRef,
@@ -371,7 +404,7 @@ const browserSurface = (tabId: string | null): RightPanelSurface =>
     ? { id: `browser:${tabId}`, kind: "preview", resourceId: tabId }
     : { id: "browser:new", kind: "preview", resourceId: null };
 
-type FileSurface = Extract<RightPanelSurface, { kind: "file" }>;
+export type FileSurface = Extract<RightPanelSurface, { kind: "file" }>;
 
 export function isPreviewFileSurface(
   surface: RightPanelSurface,
@@ -388,19 +421,75 @@ function normalizeWorkspaceFilePath(requestedPath: string): string {
     : requestedPath.replace(/\/+$/, "") || requestedPath;
 }
 
+// The same path on two servers is two files, so another server's id leads with it.
+export const fileSurfaceId = (relativePath: string, environmentId?: string) =>
+  environmentId === undefined
+    ? (`file:${relativePath}` as const)
+    : (`file:${encodeURIComponent(environmentId)}:${relativePath}` as const);
+
+/** The environment a file surface stores: none for a file on the thread's own server. */
+const otherEnvironmentId = (ref: ScopedThreadRef, environmentId: string | undefined) =>
+  environmentId === ref.environmentId ? undefined : environmentId;
+
 const fileSurface = (
   relativePath: string,
   revealLine: number | null,
   revealRequestId: number,
   tabMode?: FileTabMode,
+  environmentId?: string,
 ): FileSurface => ({
-  id: `file:${relativePath}`,
+  id: fileSurfaceId(relativePath, environmentId),
   kind: "file",
   relativePath,
   revealLine,
   revealRequestId,
   ...(tabMode === "preview" ? { tabMode: "preview" } : {}),
+  ...(environmentId === undefined ? {} : { environmentId }),
 });
+
+// Files a tab showed before, oldest first; kept short, as a browser tab's is in practice.
+const MAX_FILE_HISTORY = 50;
+
+function fileHistoryEntries(value: unknown): FileHistoryEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (entry): entry is FileHistoryEntry =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as FileHistoryEntry).relativePath === "string" &&
+        (entry as FileHistoryEntry).relativePath !== "" &&
+        ((entry as FileHistoryEntry).environmentId === undefined ||
+          typeof (entry as FileHistoryEntry).environmentId === "string"),
+    )
+    .slice(-MAX_FILE_HISTORY)
+    .map(({ relativePath, environmentId }) => ({
+      relativePath,
+      ...(environmentId === undefined ? {} : { environmentId }),
+    }));
+}
+
+const historyEntryOf = (surface: FileSurface): FileHistoryEntry => ({
+  relativePath: surface.relativePath,
+  ...(surface.environmentId === undefined ? {} : { environmentId: surface.environmentId }),
+});
+
+/**
+ * Shows `target` in place of the file tab `surfaceId`, with the history it is given; another tab
+ * already showing `target` is closed, so the one tab keeps the trail.
+ */
+function replaceFileSurface(
+  current: ThreadRightPanelState,
+  surfaceId: string,
+  target: FileSurface,
+): ThreadRightPanelState {
+  const index = current.surfaces.findIndex((surface) => surface.id === surfaceId);
+  if (index < 0) return current;
+  const surfaces = current.surfaces.flatMap((surface, i) =>
+    i === index ? [target] : surface.id === target.id ? [] : [surface],
+  );
+  return { ...current, isOpen: true, activeSurfaceId: target.id, surfaces };
+}
 
 const attachmentSurface = (attachment: ChatFileAttachment): RightPanelSurface => ({
   id: `attachment:${attachment.id}`,
@@ -821,7 +910,12 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         surface.revealRequestId >= 0
                           ? surface.revealRequestId
                           : 0;
-                      const { tabMode, ...rest } = surface;
+                      const { tabMode, environmentId, back, forward, ...rest } = surface;
+                      const history = {
+                        back: fileHistoryEntries(back),
+                        forward: fileHistoryEntries(forward),
+                      };
+                      // Anything else stored under that name is not an environment.
                       return [
                         {
                           ...rest,
@@ -833,6 +927,9 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                           rest.id.startsWith("file:")
                             ? { tabMode: "preview" as const }
                             : {}),
+                          ...(typeof environmentId === "string" ? { environmentId } : {}),
+                          ...(history.back.length > 0 ? { back: history.back } : {}),
+                          ...(history.forward.length > 0 ? { forward: history.forward } : {}),
                         },
                       ];
                     }
@@ -1315,28 +1412,34 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
-      openFile: (ref, requestedPath, line, tabMode = "kept") =>
+      openFile: (ref, requestedPath, line, tabMode = "kept", requestedEnvironmentId) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
-            if (requestedPath === ".") {
+            const environmentId = otherEnvironmentId(ref, requestedEnvironmentId);
+            if (requestedPath === "." && environmentId === undefined) {
               return upsertSurface(current, singletonSurface("files"));
             }
             const relativePath = normalizeWorkspaceFilePath(requestedPath);
             const withoutStandaloneExplorer = current.surfaces.filter(
               (surface) => surface.kind !== "files",
             );
-            const surfaceId = `file:${relativePath}` as const;
+            const surfaceId = fileSurfaceId(relativePath, environmentId);
             const existing = withoutStandaloneExplorer.find(
               (surface): surface is FileSurface =>
                 surface.id === surfaceId && surface.kind === "file",
             );
             const preview = tabMode === "preview" && (!existing || isPreviewFileSurface(existing));
-            const surface = fileSurface(
-              relativePath,
-              normalizeRevealLine(line),
-              ++lastFileRevealRequestId,
-              preview ? "preview" : "kept",
-            );
+            const surface: FileSurface = {
+              ...fileSurface(
+                relativePath,
+                normalizeRevealLine(line),
+                ++lastFileRevealRequestId,
+                preview ? "preview" : "kept",
+                environmentId,
+              ),
+              ...(existing?.back ? { back: existing.back } : {}),
+              ...(existing?.forward ? { forward: existing.forward } : {}),
+            };
             const previewIndex = preview
               ? withoutStandaloneExplorer.findIndex(isPreviewFileSurface)
               : -1;
@@ -1356,10 +1459,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
-      keepFile: (ref, requestedPath) =>
+      keepFile: (ref, requestedPath, environmentId) =>
         set((state) => {
           const threadKey = scopedThreadKey(rightPanelHostRef(ref));
-          const surfaceId = `file:${normalizeWorkspaceFilePath(requestedPath)}` as const;
+          const surfaceId = fileSurfaceId(
+            normalizeWorkspaceFilePath(requestedPath),
+            otherEnvironmentId(ref, environmentId),
+          );
           const existing = state.byThreadKey[threadKey]?.surfaces.find(
             (surface): surface is FileSurface & { tabMode: "preview" } =>
               surface.id === surfaceId && isPreviewFileSurface(surface),
@@ -1373,10 +1479,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
-      settleFileReveal: (ref, requestedPath, revealRequestId) =>
+      settleFileReveal: (ref, requestedPath, revealRequestId, environmentId) =>
         set((state) => {
           const threadKey = scopedThreadKey(rightPanelHostRef(ref));
-          const surfaceId = `file:${normalizeWorkspaceFilePath(requestedPath)}` as const;
+          const surfaceId = fileSurfaceId(
+            normalizeWorkspaceFilePath(requestedPath),
+            otherEnvironmentId(ref, environmentId),
+          );
           const existing = state.byThreadKey[threadKey]?.surfaces.find(
             (surface): surface is FileSurface =>
               surface.id === surfaceId && surface.kind === "file",
@@ -1395,17 +1504,71 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
+      navigateFile: (ref, surfaceId, requestedPath, line, requestedEnvironmentId) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const source = current.surfaces.find((surface) => surface.id === surfaceId);
+            if (source?.kind !== "file" || source.attachment !== undefined) return current;
+            const environmentId = otherEnvironmentId(ref, requestedEnvironmentId);
+            const relativePath = normalizeWorkspaceFilePath(requestedPath);
+            const targetId = fileSurfaceId(relativePath, environmentId);
+            if (targetId === source.id) {
+              // A link to the note itself, such as to one of its lines: reveal, keep history.
+              return replaceFileSurface(current, surfaceId, {
+                ...source,
+                revealLine: normalizeRevealLine(line),
+                revealRequestId: ++lastFileRevealRequestId,
+              });
+            }
+            const back = [...(source.back ?? []), historyEntryOf(source)].slice(-MAX_FILE_HISTORY);
+            return replaceFileSurface(current, surfaceId, {
+              ...fileSurface(
+                relativePath,
+                normalizeRevealLine(line),
+                ++lastFileRevealRequestId,
+                "kept",
+                environmentId,
+              ),
+              back,
+            });
+          }),
+        ),
+      stepFileHistory: (ref, surfaceId, step) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const source = current.surfaces.find((surface) => surface.id === surfaceId);
+            if (source?.kind !== "file") return current;
+            const back = source.back ?? [];
+            const forward = source.forward ?? [];
+            const entry = step < 0 ? back.at(-1) : forward[0];
+            if (entry === undefined) return current;
+            const target = fileSurface(entry.relativePath, null, 1, "kept", entry.environmentId);
+            const history =
+              step < 0
+                ? { back: back.slice(0, -1), forward: [historyEntryOf(source), ...forward] }
+                : { back: [...back, historyEntryOf(source)], forward: forward.slice(1) };
+            return replaceFileSurface(current, surfaceId, {
+              ...target,
+              ...(history.back.length > 0 ? { back: history.back.slice(-MAX_FILE_HISTORY) } : {}),
+              ...(history.forward.length > 0
+                ? { forward: history.forward.slice(0, MAX_FILE_HISTORY) }
+                : {}),
+            });
+          }),
+        ),
       navigateFolder: (ref, surfaceId, relativePath, folderTrail, keepSource = false) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
             const index = current.surfaces.findIndex((surface) => surface.id === surfaceId);
             if (index < 0) return current;
             const trail = folderTrail === relativePath ? {} : { folderTrail };
+            const source = current.surfaces[index]!;
+            // A folder of a file on another server stays on that server.
+            const environmentId = source.kind === "file" ? source.environmentId : undefined;
             const target: RightPanelSurface =
               relativePath === ""
                 ? { ...singletonSurface("files"), ...trail }
-                : { ...fileSurface(relativePath, null, 1), ...trail };
-            const source = current.surfaces[index]!;
+                : { ...fileSurface(relativePath, null, 1, undefined, environmentId), ...trail };
             const existing = current.surfaces.some(
               (surface, i) => i !== index && surface.id === target.id,
             );
