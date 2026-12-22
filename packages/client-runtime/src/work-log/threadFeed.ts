@@ -3,7 +3,6 @@ import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Proj
 import type { ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
 import { linkRequestTargetName } from "../linkRequest.ts";
 import {
-  selectRetainedTurnFoldAssistantIds,
   turnItemFoldReplyEntry,
   type TurnFoldReplyEntry,
 } from "../turnFoldReplies.ts";
@@ -18,14 +17,10 @@ import {
   createSubagentWakeMatcher,
   waitingOnSubagentsLabel,
 } from "../state/subagentRuntime.ts";
-import {
-  questionLeadInIds,
-  workEntryReplyStep,
-  type ReplyTimelineStep,
-} from "./questionLeadIns.ts";
+import { workEntryReplyStep, type ReplyTimelineStep } from "./questionLeadIns.ts";
 import { extractToolActivityPresentation } from "./toolPresentation.ts";
 import { getQuestionAnswerHistory, getQuestionTextPreview } from "./userInput.ts";
-import { replacedReplyIds } from "./replacedReplies.ts";
+import { selectTurnFoldReplies, type TurnFoldReplies } from "./foldReplies.ts";
 import {
   turnItemDetailRevision,
   turnItemHasDetail,
@@ -1732,13 +1727,14 @@ function feedRunGroupIsStreaming(group: FeedRunGroup): boolean {
 }
 
 /**
- * Replies the shared fold rules keep visible in settled runs. Pass the feed
+ * How the shared fold rules treat the replies of settled runs. Pass the feed
  * before tool visibility filtering: hidden tools still count as work.
  */
-function deriveFeedFoldRetainedAssistantIds(
+function deriveFeedFoldReplies(
   groupsByRunId: ReadonlyMap<RunId, FeedRunGroup>,
-): ReadonlySet<string> {
-  const retained = new Set<string>();
+): Pick<TurnFoldReplies, "retainedIds" | "replacedIds"> {
+  const retainedIds = new Set<string>();
+  const replacedIds = new Set<string>();
   for (const group of groupsByRunId.values()) {
     if (feedRunGroupIsStreaming(group)) continue;
     const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
@@ -1750,12 +1746,11 @@ function deriveFeedFoldRetainedAssistantIds(
       const entry = group.entries[index];
       if (entry !== undefined) replies.push(...feedEntryToTurnFoldReplyEntries(entry));
     }
-    for (const id of selectRetainedTurnFoldAssistantIds(replies)) retained.add(id);
-    for (const id of questionLeadInIds(group.entries.flatMap(feedEntryReplySteps))) {
-      retained.add(id);
-    }
+    const fold = selectTurnFoldReplies(replies, group.entries.flatMap(feedEntryReplySteps));
+    for (const id of fold.retainedIds) retainedIds.add(id);
+    for (const id of fold.replacedIds) replacedIds.add(id);
   }
-  return retained;
+  return { retainedIds, replacedIds };
 }
 
 /** A note the agent sent alongside its turn, which is never the turn's answer. */
@@ -1776,6 +1771,7 @@ function deriveThreadFeedRunFolds(
   runlessWorkActive: boolean,
   resolve: M,
   retainedAnswerIds: ReadonlySet<string>,
+  replacedIds: ReadonlySet<string>,
   foldAgents: boolean,
 ): ReadonlyMap<string, ThreadFeedRunFold> {
   const { groupsByRunId, runlessKey, wakeEntryIds } = groupFeedEntriesByRun(
@@ -1916,7 +1912,6 @@ function deriveThreadFeedRunFolds(
         };
       }),
     ];
-    const replacedIds = replacedReplyIds(group.entries.flatMap(feedEntryReplySteps));
     for (const segment of segments) {
       const firstHiddenEntry = segment.entries.find((entry) => hiddenEntryIds.has(entry.id));
       if (!firstHiddenEntry || !hidesNonCompactionWork(segment.entries)) continue;
@@ -2478,7 +2473,8 @@ export function deriveThreadFeedPresentation(
     start === 0 ? feed : feed.slice(start),
     separateSubagentWakeRunIds(latestRun),
   );
-  const foldRetainedAssistantIds = deriveFeedFoldRetainedAssistantIds(groupsByRunId);
+  const { retainedIds: foldRetainedAssistantIds, replacedIds } =
+    deriveFeedFoldReplies(groupsByRunId);
   const zenAnswerIds = zen
     ? zenAnswerMessageIds(
         feed,
@@ -2589,6 +2585,7 @@ export function deriveThreadFeedPresentation(
         isWorking && runlessWorkActive,
         resolve,
         new Set([...finalAnswerIds(sourceFeed), ...foldRetainedAssistantIds]),
+        replacedIds,
         display.hasSubagents === true,
       );
   const collapsedEntryIds = new Set<string>();

@@ -187,6 +187,7 @@
     "./state/vcs": "./src/state/vcs.ts",
     "./work-log/user-input": "./src/work-log/userInput.ts",
     "./work-log/item-detail": "./src/work-log/itemDetail.ts",
+    "./work-log/fold-replies": "./src/work-log/foldReplies.ts",
     "./work-log/question-lead-ins": "./src/work-log/questionLeadIns.ts",
     "./work-log/replaced-replies": "./src/work-log/replacedReplies.ts",
     "./work-log/thread-feed": "./src/work-log/threadFeed.ts",

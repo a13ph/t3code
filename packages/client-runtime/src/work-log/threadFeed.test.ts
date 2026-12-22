@@ -902,7 +902,7 @@ describe("buildThreadFeed", () => {
         },
         2,
       ),
-      reply("resent", "Summary: done\nfirst", 3),
+      reply("resent", "Summary: done\nContext. A or B?", 3),
       projected(command("2026-06-20T00:00:04.000Z"), 4),
       reply("kept", "Unrelated", 5),
       reply("final", "Summary: done\nContext. A or B?", 6),
@@ -916,7 +916,7 @@ describe("buildThreadFeed", () => {
       );
     expect(replaced(new Set())).toEqual([
       ["Context. A or B?", false],
-      ["Summary: done\nfirst", false],
+      ["Summary: done\nContext. A or B?", false],
     ]);
     const groupId = deriveThreadFeedPresentation(feed, null, new Set([runId])).find(
       (entry) => entry.replacedReply,
