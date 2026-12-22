@@ -161,6 +161,29 @@ interface TimelineFollowInput {
   readonly timelineEntries: ReadonlyArray<TimelineEntry>;
   readonly timelineAnchorMessageId: MessageId | null;
   readonly setTimelineAnchor: Dispatch<SetStateAction<TimelineAnchor>>;
+  /** The question the composer shows now, if any; it opens on the reply it follows. */
+  readonly pendingUserInputRequestId?: string | null;
+}
+
+/** The last reply row since the user last wrote or answered, or -1 when there is none. */
+function latestReplyRowIndex(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  entries: ReadonlyArray<TimelineEntry>,
+): number {
+  // Rows keep the id of their entry.
+  const userEntryIds = new Set(
+    entries.flatMap((entry) =>
+      (entry.kind === "message" && entry.message.role === "user") ||
+      (entry.kind === "work" && entry.entry.questionAnswer !== undefined)
+        ? [entry.id]
+        : [],
+    ),
+  );
+  const isReply = (row: MessagesTimelineRow) =>
+    row.kind === "sent-message" || (row.kind === "message" && row.message.role === "assistant");
+  const index = rows.findLastIndex((row) => isReply(row) || userEntryIds.has(row.id));
+  const row = rows[index];
+  return row !== undefined && isReply(row) ? index : -1;
 }
 
 async function scrollToTimelineBoundary(
@@ -221,6 +244,7 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     timelineEntries,
     timelineAnchorMessageId,
     setTimelineAnchor,
+    pendingUserInputRequestId = null,
   } = input;
   const [visitState, setVisit] = useState<TimelineFollowVisit>(() => ({
     threadKey: activeThreadKey,
@@ -281,7 +305,11 @@ export function useTimelineFollow(input: TimelineFollowInput) {
   const anchorPending =
     timelineAnchorMessageId !== null && laidOutAnchor !== timelineAnchorMessageId;
   const viewportRef = useRef<TimelineViewport | null>(null);
+  // Set while a question shows its reply: "top" holds the reply's top in view, "moved" is a
+  // reader who went on down from there. Letting go of follow drops it.
+  const questionRevealRef = useRef<"top" | "moved" | null>(null);
   const releaseFollowForNavigation = () => {
+    questionRevealRef.current = null;
     const { before } = followStore.dispatch(visit, { type: "navigated" });
     if (before.mode === "following") viewportRef.current?.followReleased();
     const scroll = visitScroll();
@@ -427,6 +455,74 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     return true;
   };
   const onComposerPageScrollKeyDownStable = useStableCallback(onComposerPageScrollKeyDown);
+  /**
+   * Shows the latest reply from its top, so a question box opens on the report
+   * it asks about. Follow lets go first, or the list would pin back to the end;
+   * a reply shorter than the view lands at the end anyway, as does no reply.
+   */
+  const revealLatestReply = () => {
+    const list = legendListRef.current;
+    const rows = list?.getState().data as ReadonlyArray<MessagesTimelineRow> | undefined;
+    const index = rows ? latestReplyRowIndex(rows, timelineEntries) : -1;
+    if (!list || index < 0) {
+      questionRevealRef.current = null;
+      scrollToEnd();
+      return;
+    }
+    cancelBoundaryScroll();
+    const { before } = followStore.dispatch(visit, { type: "navigated" });
+    if (before.mode === "following") viewportRef.current?.followReleased();
+    list.cancelScroll();
+    // The move is upward; the viewport must not read it as the reader's.
+    const releaseHold = viewportRef.current?.holdProgrammaticScroll() ?? (() => {});
+    // After the commit that sized the composer's inset, so the list measures its real end.
+    requestAnimationFrame(() => {
+      if (legendListRef.current !== list || readCurrentVisit() !== visit) {
+        releaseHold();
+        return;
+      }
+      void Promise.resolve(
+        list.scrollToIndex({
+          index,
+          animated: false,
+          viewPosition: 0,
+          viewOffset: CHAT_LIST_ANCHOR_OFFSET,
+        }),
+      ).finally(releaseHold);
+    });
+  };
+  const revealLatestReplyStable = useStableCallback(revealLatestReply);
+  // A question opens on its reply when the reader was following the end, and
+  // answering it hands the list back to follow unless the reader scrolled since.
+  // Every visit starts from no question, so a thread opened on a waiting question shows its reply.
+  const shownQuestionRef = useRef<{
+    readonly visit: TimelineFollowVisit;
+    readonly requestId: string | null;
+  }>({ visit, requestId: null });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the list when a question opens or is answered
+  useLayoutEffect(() => {
+    const shown = shownQuestionRef.current;
+    const sameVisit = shown.visit === visit;
+    if (sameVisit && shown.requestId === pendingUserInputRequestId) return;
+    shownQuestionRef.current = { visit, requestId: pendingUserInputRequestId };
+    const revealed = sameVisit && questionRevealRef.current !== null;
+    questionRevealRef.current = null;
+    if (
+      pendingUserInputRequestId !== null &&
+      (revealed || readCurrentFollow().mode === "following")
+    ) {
+      questionRevealRef.current = "top";
+      revealLatestReplyStable();
+    } else if (revealed) {
+      scrollToEndStable();
+    }
+  }, [
+    visit,
+    pendingUserInputRequestId,
+    readCurrentFollow,
+    revealLatestReplyStable,
+    scrollToEndStable,
+  ]);
   // The list does not follow footer layout, so the resting composer cannot scroll it. Growth
   // above the composer (a new notice) would cover the last rows instead.
   const followedInsetRef = useRef(composerTimelineInset);
@@ -434,12 +530,17 @@ export function useTimelineFollow(input: TimelineFollowInput) {
   useLayoutEffect(() => {
     const grew = composerTimelineInset > followedInsetRef.current;
     followedInsetRef.current = composerTimelineInset;
-    if (grew && readCurrentFollow().mode === "following") scrollToEndStable();
-  }, [composerTimelineInset, readCurrentFollow, scrollToEndStable]);
+    if (!grew) return;
+    // The question box is what grew; keep its reply in view, measured against the new inset.
+    if (questionRevealRef.current === "top") revealLatestReplyStable();
+    else if (readCurrentFollow().mode === "following") scrollToEndStable();
+  }, [composerTimelineInset, readCurrentFollow, revealLatestReplyStable, scrollToEndStable]);
 
   const handleNavigation = (navigation: TimelineNavigation) => {
     cancelBoundaryScroll();
     const awayFromEnd = () => resolveTimelineIsAtEnd(legendListRef.current?.getState()) === false;
+    // At the end the gesture moves nothing, and a short reply must stay above a growing composer.
+    if (questionRevealRef.current !== null && awayFromEnd()) questionRevealRef.current = "moved";
     const releases = navigationReleasesFollow(navigation, {
       contentScrollsUp: timelineRealContentOverflowsViewport,
       awayFromEnd,

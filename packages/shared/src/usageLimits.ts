@@ -1,4 +1,5 @@
 import {
+  type AnnouncedUsageReset,
   type EnvironmentId,
   type ModelSelection,
   type ServerSettings,
@@ -378,6 +379,37 @@ function hubIdentity(environmentId: EnvironmentId, source: UsageLimitSourceSnaps
   return endpoint && !local ? endpoint : `${environmentId}:${source.id}`;
 }
 
+/**
+ * Adds each driver's announced reset to its limits. It covers the whole provider and only hub
+ * reads carry it, so the freshest hub read that knows decides for every account.
+ */
+function announcedResets(sources: Iterable<UsageLimitSourceSnapshot>) {
+  const latest = new Map<
+    ServerProvider["driver"],
+    { readonly at: number; readonly reset: AnnouncedUsageReset | null }
+  >();
+  for (const source of sources) {
+    for (const { driver, usageLimits } of source.accounts) {
+      if (usageLimits.announcedReset === undefined) continue;
+      const at = Date.parse(usageLimits.checkedAt);
+      const known = latest.get(driver);
+      if (!known || at > known.at) latest.set(driver, { at, reset: usageLimits.announcedReset });
+    }
+  }
+  return (
+    driver: ServerProvider["driver"],
+    limits: ServerProviderUsageLimits,
+  ): ServerProviderUsageLimits => {
+    const known = latest.get(driver);
+    return known ? { ...limits, announcedReset: known.reset } : limits;
+  };
+}
+
+/** The reset announced for a pool's provider, if one is still ahead. */
+export function poolAnnouncedReset(accounts: readonly LimitAccount[]): AnnouncedUsageReset | null {
+  return accounts.find((account) => account.limits.announcedReset)?.limits.announcedReset ?? null;
+}
+
 export interface LimitAccount {
   readonly key: string;
   readonly driver: ServerProvider["driver"];
@@ -561,7 +593,15 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       }
     }
   }
-  return [...accounts.values()];
+  const withAnnouncedReset = announcedResets(
+    [...presentations.values()].flatMap(
+      (presentation) => presentation.serverConfig?.usageLimitSources ?? [],
+    ),
+  );
+  return [...accounts.values()].map((account) => ({
+    ...account,
+    limits: withAnnouncedReset(account.driver, account.limits),
+  }));
 }
 
 /** Hub accounts whose read failed and that no other report shows as a row, with their names. */
@@ -1270,5 +1310,13 @@ export function collectProviderUsageLimits(
       notices.push(`${source.label}: ${source.error}`);
     }
   }
-  return { createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)), accounts, notices };
+  const withAnnouncedReset = announcedResets(sources);
+  return {
+    createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+    accounts: accounts.map((account) => ({
+      ...account,
+      limits: withAnnouncedReset(account.driver, account.limits),
+    })),
+    notices,
+  };
 }

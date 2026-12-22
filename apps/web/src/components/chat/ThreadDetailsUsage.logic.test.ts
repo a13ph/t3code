@@ -8,7 +8,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+import {
+  poolSources,
+  resolveThreadDetailsLimits,
+  threadAnnouncedReset,
+} from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
@@ -123,5 +127,21 @@ describe("resolveThreadDetailsLimits", () => {
       kind: "pool",
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
+  });
+
+  it("shows a reset announced for the pooled accounts' provider", () => {
+    const announcedReset = { url: "https://example.com/post" };
+    const reset = (limits: ServerProviderUsageLimits) =>
+      threadAnnouncedReset(
+        resolveThreadDetailsLimits(
+          instanceId,
+          null,
+          [claudeInstance(unsupported)],
+          [hub("Hub", [{ id: "hub-login", limits }])],
+          now,
+        )!,
+      );
+    expect(reset({ ...limitsAt(10), announcedReset })).toEqual(announcedReset);
+    expect(reset(limitsAt(10))).toBeNull();
   });
 });

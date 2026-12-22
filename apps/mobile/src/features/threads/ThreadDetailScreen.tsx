@@ -651,6 +651,9 @@ function ThreadDetailBody(
     useAtomValue(threadComposerErrorsAtom)[selectedThreadKey]?.message ?? null,
   );
   const preferences = useAtomValue(mobilePreferencesAtom);
+  const staysPutOnReply = AsyncResult.isSuccess(preferences)
+    ? (preferences.value.holdPositionOnReply ?? true)
+    : true;
   const toolCallVisibility = AsyncResult.isSuccess(preferences)
     ? (preferences.value.toolCallVisibility ?? "showAll")
     : "showAll";
@@ -698,6 +701,9 @@ function ThreadDetailBody(
   };
   const [anchorMessageId, setAnchorMessageId] = useState<MessageId | null>(null);
   const [isAtEnd, setIsAtEnd] = useState(true);
+  // The thread whose feed stays put after a send or an answer, until the reader goes to the end.
+  const [heldThreadKey, setHeldThreadKey] = useState<string | null>(null);
+  if (heldThreadKey !== null && heldThreadKey !== selectedThreadKey) setHeldThreadKey(null);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
@@ -1601,13 +1607,14 @@ function ThreadDetailBody(
             );
           }
         : undefined;
+    const showsSentMessage = staysPutOnReply && (isAtEnd || heldThreadKey === targetThreadKey);
     let dismissingKeyboard = false;
     const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
       if (
         scope.aborted ||
         Platform.OS !== "ios" ||
         !hasUserMessage ||
-        !isAtEnd ||
+        !(isAtEnd || showsSentMessage) ||
         !KeyboardController.isVisible()
       )
         return;
@@ -1629,10 +1636,12 @@ function ThreadDetailBody(
       deliveryDeferred: props.connectionStateLabel !== "connected",
     });
     setAnchorMessageId(nextAnchorMessageId);
+    if (staysPutOnReply) setHeldThreadKey(targetThreadKey);
     if (!dismissingKeyboard) composerEditorRef.current?.blur();
+    // One scroll shows the sent message; the reply then grows without moving the feed.
     const followSubmission =
       contentPresentationKind === "ready" &&
-      (dismissingKeyboard || nextAnchorMessageId === messageId);
+      (showsSentMessage || dismissingKeyboard || nextAnchorMessageId === messageId);
     if (dismissingKeyboard || followSubmission) {
       // Commit the optimistic row before UIKit chooses the closing scroll offset.
       requestAnimationFrame(() => {
@@ -1711,8 +1720,39 @@ function ThreadDetailBody(
     });
   });
 
+  const handleSubmitUserInput = async () => {
+    if (!staysPutOnReply) return props.onSubmitUserInput();
+    const scope = threadScope.current.signal;
+    const showsAnswer = isAtEnd || heldThreadKey === selectedThreadKey;
+    // Held before the card closes, so its closing does not move the feed.
+    setHeldThreadKey(selectedThreadKey);
+    const result = (await props.onSubmitUserInput()) as { readonly _tag: string } | undefined;
+    if (scope.aborted) return result;
+    if (result?._tag !== "Success") {
+      setHeldThreadKey(null);
+    } else if (showsAnswer) {
+      requestAnimationFrame(() => {
+        if (scope.aborted) return;
+        void scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false }).catch(() => {
+          freeze.set(false);
+        });
+      });
+    }
+    return result;
+  };
+
+  const releaseHeldPosition = () => setHeldThreadKey(null);
+
+  const handleReachedEndByScroll = () => {
+    if (heldThreadKey === null) return;
+    releaseHeldPosition();
+    // The reply may have grown since the scroll came to rest, and only a feed at its end follows.
+    requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: false }));
+  };
+
   const handleScrollToEnd = () => {
     void Haptics.selectionAsync();
+    releaseHeldPosition();
     void scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false }).catch(() => {
       freeze.set(false);
     });
@@ -1851,6 +1891,8 @@ function ThreadDetailBody(
     usesAutomaticContentInsets: props.usesAutomaticContentInsets,
     onHeaderMaterialVisibilityChange: props.onHeaderMaterialVisibilityChange,
     onIsAtEndChange: setIsAtEnd,
+    holdsPosition: staysPutOnReply && heldThreadKey === selectedThreadKey,
+    onReachedEndByScroll: handleReachedEndByScroll,
     skills: selectedProviderSkills,
     onCiteAssistantText: canCiteAssistantText ? handleCiteAssistantText : undefined,
     onAttachPreviewFile:
@@ -2220,7 +2262,7 @@ function ThreadDetailBody(
                             respondingUserInputId={props.respondingUserInputId}
                             onSelectOption={props.onSelectUserInputOption}
                             onChangeCustomAnswer={props.onChangeUserInputCustomAnswer}
-                            onSubmit={props.onSubmitUserInput}
+                            onSubmit={handleSubmitUserInput}
                             onDismiss={props.onDismissUserInput}
                           />
                         ) : null}

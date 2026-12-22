@@ -10,6 +10,7 @@ import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import { AnnouncedReset } from "../usage/AnnouncedReset";
 import { LimitWindows, ResetCredits } from "../usage/UsageLimits";
 import { ComposerBanner } from "./ComposerBanner";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -165,6 +166,9 @@ function UsageLimitsBannerBody({
                   now={now}
                 />
               )}
+              {account.limits.announcedReset ? (
+                <AnnouncedReset reset={account.limits.announcedReset} className="self-start" />
+              ) : null}
               {externalUsage ? (
                 <Button
                   size="sm"

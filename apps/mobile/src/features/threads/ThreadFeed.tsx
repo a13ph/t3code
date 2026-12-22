@@ -527,6 +527,10 @@ export interface ThreadFeedProps {
   readonly usesAutomaticContentInsets?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onIsAtEndChange?: (isAtEnd: boolean) => void;
+  /** Turns end following off, so new content does not move the feed. */
+  readonly holdsPosition?: boolean;
+  /** The reader's own scroll came to rest at the end. */
+  readonly onReachedEndByScroll?: () => void;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
@@ -4594,7 +4598,32 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
     // user leaving the end; only a scroll away stops end following.
-    onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
+    // A held feed can still count as following while its end has moved out of view.
+    onIsAtEndChange?.(settling || state.isAtEnd || (!props.holdsPosition && state.isFollowingEnd));
+  };
+  // The app's own animated scrolls also end a momentum scroll, so only the reader's count.
+  const readerScrollingRef = useRef(false);
+  // Only coming back to the end counts, so a nudge at the end does not resume following. A reply can
+  // grow between reaching the end and coming to rest, so the reaching is remembered.
+  const readerWasAwayRef = useRef(false);
+  const readerReachedEndRef = useRef(false);
+  const readerOffsetRef = useRef(0);
+  const trackReaderScroll = (offset: number) => {
+    const state = listRef.current?.getState();
+    if (!readerScrollingRef.current || !state) return;
+    if (offset < readerOffsetRef.current) readerReachedEndRef.current = false;
+    readerOffsetRef.current = offset;
+    if (!state.isAtEnd) readerWasAwayRef.current = true;
+    else if (readerWasAwayRef.current) readerReachedEndRef.current = true;
+  };
+  const reportScrollRest = (coasting: boolean) => {
+    if (!readerScrollingRef.current) return;
+    readerScrollingRef.current = coasting;
+    if (coasting) return;
+    const atEnd = listRef.current?.getState().isAtEnd;
+    if (readerReachedEndRef.current || (readerWasAwayRef.current && atEnd)) {
+      props.onReachedEndByScroll?.();
+    }
   };
   const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
   const historyAutoLoadRef = useRef<ThreadHistoryAutoLoadState>(
@@ -4920,6 +4949,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     reportHeaderMaterialVisibility(
       nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
     );
+    trackReaderScroll(nativeEvent.contentOffset.y);
     handleMetricsChange();
     readAloudFeedScrolled();
     const dragOrigin = keyboardDismissDragOriginRef.current;
@@ -5095,7 +5125,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const captureDisclosurePosition = (anchorKey: string, pauseLiveFollow = false) => {
     const list = listRef.current;
     const working = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
-    if (list && (pauseLiveFollow || !(working && list.getState().isFollowingEnd))) {
+    if (
+      list &&
+      (pauseLiveFollow || !(working && !props.holdsPosition && list.getState().isFollowingEnd))
+    ) {
       list.cancelScroll();
       list.anchorVisibleContent({ key: anchorKey });
     }
@@ -5541,7 +5574,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             // A send with the keyboard open scrolls to the end once the keyboard has closed; following
             // the new row while it closes jumps the feed against the keyboard.
             maintainScrollAtEnd={
-              jumpReady || props.sendingWithKeyboard ? false : THREAD_FEED_MAINTAIN_SCROLL_AT_END
+              jumpReady || props.sendingWithKeyboard || props.holdsPosition
+                ? false
+                : THREAD_FEED_MAINTAIN_SCROLL_AT_END
             }
             maintainScrollAtEndThreshold={THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD}
             maintainVisibleContentPosition
@@ -5600,6 +5635,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 Platform.OS === "ios" && KeyboardController.isVisible()
                   ? event.nativeEvent.contentOffset.y
                   : null;
+              readerScrollingRef.current = true;
+              readerReachedEndRef.current = false;
+              readerOffsetRef.current = 0;
+              readerWasAwayRef.current = !listRef.current?.getState().isAtEnd;
               reflowAnchorRef.current = null;
               markReadAloudUserScroll();
               reflowScrollPendingRef.current = false;
@@ -5608,10 +5647,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 reflowSettleFrameRef.current = null;
               }
             }}
-            onScrollEndDrag={() => {
+            onScrollEndDrag={(event) => {
               isDraggingRef.current = false;
               keyboardDismissDragOriginRef.current = null;
+              reportScrollRest(Math.abs(event.nativeEvent.velocity?.y ?? 0) > 0);
             }}
+            onMomentumScrollEnd={() => reportScrollRest(false)}
             scrollEventThrottle={16}
             ListHeaderComponent={
               <>

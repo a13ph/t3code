@@ -62,6 +62,7 @@ import { collectThreadFindRanges } from "./threadFindHighlights";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { CHAT_LIST_ANCHOR_OFFSET } from "@t3tools/shared/chatList";
 
 const environmentQuery = vi.hoisted(() => ({
   error: "Pull request not found" as string | null,
@@ -1630,6 +1631,292 @@ describe("MessagesTimeline citations", () => {
     expect(String(getSelection()).length).toBeGreaterThan(0);
 
     await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
+  });
+});
+
+describe("MessagesTimeline question box", () => {
+  const RESTING_COMPOSER = 40;
+  const QUESTION_COMPOSER = 200;
+
+  function QuestionTimeline({
+    entries,
+    routeThreadKey,
+    questionId,
+    questionComposer = QUESTION_COMPOSER,
+  }: {
+    entries: Entry[];
+    routeThreadKey: string;
+    questionId: string | null;
+    questionComposer?: number | undefined;
+  }) {
+    const [staticProps] = useState(baseProps);
+    const listRef = useRef<LegendListRef | null>(null);
+    const [, setTimelineAnchor] = useState<{
+      readonly threadKey: string | null;
+      readonly messageId: MessageId | null;
+    }>({ threadKey: routeThreadKey, messageId: null });
+    // The question box is drawn inside the composer, so it is what makes the composer taller.
+    const composerInset = questionId === null ? RESTING_COMPOSER : questionComposer;
+    const follow = useTimelineFollow({
+      legendListRef: listRef,
+      composerTimelineInset: composerInset,
+      routeThreadKey,
+      activeThreadKey: routeThreadKey,
+      isServerThread: false,
+      serverProjection: null,
+      threadStatus: "live",
+      activeActivityRun: null,
+      activeRunningTurnId: null,
+      timelineEntries: entries,
+      timelineAnchorMessageId: null,
+      setTimelineAnchor,
+      pendingUserInputRequestId: questionId,
+    });
+    return (
+      <div className="relative flex h-80 w-[640px] flex-col">
+        <MessagesTimeline
+          {...staticProps}
+          listRef={listRef}
+          routeThreadKey={routeThreadKey}
+          displayThreadKey={routeThreadKey}
+          timelineEntries={entries}
+          contentInsetEndAdjustment={composerInset}
+          liveFollowEnabled={follow.timelineLiveFollowEnabled}
+          onIsAtEndChange={follow.onIsAtEndChangeStable}
+          onViewportAttach={follow.attachTimelineViewport}
+          onFooterGrow={follow.onTimelineFooterGrowStable}
+        />
+      </div>
+    );
+  }
+
+  function conversation(replyParagraphs: number) {
+    const earlier = Array.from({ length: 6 }, (_, index) => [
+      message(`Question ${index}`, {}, `q-user-${index}`),
+      message(
+        `Answer ${index}\n\n${"words ".repeat(80)}`,
+        { role: "assistant" },
+        `q-reply-${index}`,
+      ),
+    ]).flat();
+    const report = Array.from(
+      { length: replyParagraphs },
+      (_, index) => `Report line ${index}: ${"detail ".repeat(30)}`,
+    ).join("\n\n");
+    const reply =
+      replyParagraphs === 0 ? "Short report." : `Report start\n\n${report}\n\nReport end`;
+    return [
+      ...earlier,
+      message("Run the check", {}, "q-user-last"),
+      message(reply, { role: "assistant" }, "q-reply-last"),
+    ];
+  }
+
+  async function renderQuestionTimeline(entries: Entry[], questionId: string | null) {
+    setup();
+    const routeThreadKey = `environment-local:thread-question-${Math.random().toString(36).slice(2)}`;
+    const screen = await renderElement(
+      <QuestionTimeline
+        entries={entries}
+        routeThreadKey={routeThreadKey}
+        questionId={questionId}
+      />,
+    );
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    const row = (id: string) =>
+      screen.container.querySelector<HTMLElement>(`[data-timeline-row-id="${id}"]`);
+    const reply = () => row("entry-q-reply-last");
+    const distanceFromEnd = () =>
+      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    // How far a row's top sits below the top of the view; negative is scrolled past.
+    const topInView = (element: HTMLElement) =>
+      element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    const replyTopInView = () => topInView(reply()!);
+    const showQuestion = (id: string | null, questionComposer?: number) =>
+      screen.rerender(
+        <QuestionTimeline
+          entries={entries}
+          routeThreadKey={routeThreadKey}
+          questionId={id}
+          questionComposer={questionComposer}
+        />,
+      );
+    // Passes once the list has held one offset for several checks in a row.
+    const settle = () => {
+      let last = Number.NaN;
+      let held = 0;
+      return vi.waitFor(() => {
+        held = viewport.scrollTop === last ? held + 1 : 0;
+        last = viewport.scrollTop;
+        expect(held).toBeGreaterThanOrEqual(6);
+      });
+    };
+    return Object.assign(screen, {
+      viewport,
+      row,
+      reply,
+      distanceFromEnd,
+      topInView,
+      replyTopInView,
+      showQuestion,
+      settle,
+    });
+  }
+
+  it("opens a question on the top of the reply it asks about, and follows again once answered", async () => {
+    const entries = conversation(40);
+    await using screen = await renderQuestionTimeline(entries, null);
+    await vi.waitFor(() => {
+      expect(screen.reply()).not.toBeNull();
+      expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1);
+    });
+    // The reply is far taller than the view, so following the end hides its top.
+    expect(screen.replyTopInView()).toBeLessThan(-1000);
+
+    await screen.showQuestion("question-1");
+    await vi.waitFor(() =>
+      expect(Math.abs(screen.replyTopInView() - CHAT_LIST_ANCHOR_OFFSET)).toBeLessThanOrEqual(2),
+    );
+    await screen.settle();
+    expect(Math.abs(screen.replyTopInView() - CHAT_LIST_ANCHOR_OFFSET)).toBeLessThanOrEqual(2);
+
+    await screen.showQuestion(null);
+    await vi.waitFor(() => expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1));
+  });
+
+  it("leaves a reader who scrolled up during the turn where they are", async () => {
+    const entries = conversation(40);
+    await using screen = await renderQuestionTimeline(entries, null);
+    await vi.waitFor(() => {
+      expect(screen.reply()).not.toBeNull();
+      expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1);
+    });
+    await act(() => {
+      screen.viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+      screen.viewport.scrollTop -= 400;
+    });
+    await screen.settle();
+    expect(screen.distanceFromEnd()).toBeGreaterThan(300);
+    const readingAt = screen.viewport.scrollTop;
+
+    await screen.showQuestion("question-1");
+    await screen.settle();
+    expect(Math.abs(screen.viewport.scrollTop - readingAt)).toBeLessThanOrEqual(1);
+  });
+
+  it("stays where the reader scrolled down to while a typed answer grows the composer", async () => {
+    const entries = conversation(40);
+    await using screen = await renderQuestionTimeline(entries, null);
+    await vi.waitFor(() => {
+      expect(screen.reply()).not.toBeNull();
+      expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1);
+    });
+    await screen.showQuestion("question-1");
+    await vi.waitFor(() =>
+      expect(Math.abs(screen.replyTopInView() - CHAT_LIST_ANCHOR_OFFSET)).toBeLessThanOrEqual(2),
+    );
+    await screen.settle();
+
+    await act(() => {
+      screen.viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: 300, bubbles: true }));
+      screen.viewport.scrollTop += 300;
+    });
+    await screen.settle();
+    expect(screen.replyTopInView()).toBeLessThan(-200);
+    const readingAt = screen.viewport.scrollTop;
+
+    await screen.showQuestion("question-1", QUESTION_COMPOSER + 60);
+    await screen.settle();
+    expect(Math.abs(screen.viewport.scrollTop - readingAt)).toBeLessThanOrEqual(1);
+
+    await screen.showQuestion(null);
+    await vi.waitFor(() => expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1));
+  });
+
+  it("opens a question on a report the agent sent as a message", async () => {
+    const report = Array.from(
+      { length: 40 },
+      (_, index) => `Sent line ${index}: ${"detail ".repeat(30)}`,
+    ).join("\n\n");
+    const entries: Entry[] = [
+      ...conversation(2),
+      message("Run it again", {}, "q-user-again"),
+      { id: "q-sent", kind: "sent-message", createdAt: CREATED_AT, runId: null, text: report },
+    ];
+    await using screen = await renderQuestionTimeline(entries, null);
+    await vi.waitFor(() => {
+      expect(screen.row("q-sent")).not.toBeNull();
+      expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1);
+    });
+
+    await screen.showQuestion("question-1");
+    const sentTop = () => screen.topInView(screen.row("q-sent")!);
+    await vi.waitFor(() =>
+      expect(Math.abs(sentTop() - CHAT_LIST_ANCHOR_OFFSET)).toBeLessThanOrEqual(2),
+    );
+    await screen.settle();
+    expect(Math.abs(sentTop() - CHAT_LIST_ANCHOR_OFFSET)).toBeLessThanOrEqual(2);
+  });
+
+  it.each<[string, () => Entry[]]>([
+    ["the user's message", () => [message("Run it again", {}, "q-user-again")]],
+    [
+      "an answered question",
+      () =>
+        deriveTimelineEntriesFromVisibleTurnItems({
+          visibleTurnItems: [
+            v2Item("user_input_request", {
+              updatedAt: DateTime.makeUnsafe(CREATED_AT),
+              requestId: "question-0",
+              questions: [
+                { id: "target", header: "Target", question: "Which target?", options: [] },
+              ],
+              questionAnswer: {
+                requestId: "question-0",
+                answers: { target: "Production" },
+                attachmentsByQuestionId: {},
+                questionTextById: { target: "Which target?" },
+              },
+            }),
+          ],
+          optimisticMessages: [],
+        }),
+    ],
+  ])("stays at the end when the agent wrote nothing since %s", async (_, latest) => {
+    await using screen = await renderQuestionTimeline([...conversation(40), ...latest()], null);
+    await vi.waitFor(() => expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1));
+
+    await screen.showQuestion("question-1");
+    await screen.settle();
+    expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps a short reply's end above the taller composer", async () => {
+    const entries = conversation(0);
+    await using screen = await renderQuestionTimeline(entries, null);
+    await vi.waitFor(() => {
+      expect(screen.reply()).not.toBeNull();
+      expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1);
+    });
+
+    await screen.showQuestion("question-1");
+    await screen.settle();
+    const viewportBottom = screen.viewport.getBoundingClientRect().bottom;
+    expect(screen.reply()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      viewportBottom - QUESTION_COMPOSER + 2,
+    );
+    expect(screen.replyTopInView()).toBeGreaterThanOrEqual(0);
+  });
+
+  it("opens a thread whose question is waiting on the reply it asks about", async () => {
+    const entries = conversation(40);
+    await using screen = await renderQuestionTimeline(entries, "question-1");
+    await vi.waitFor(() => {
+      expect(screen.reply()).not.toBeNull();
+      expect(Math.abs(screen.replyTopInView() - CHAT_LIST_ANCHOR_OFFSET)).toBeLessThanOrEqual(2);
+    });
+    await screen.settle();
+    expect(Math.abs(screen.replyTopInView() - CHAT_LIST_ANCHOR_OFFSET)).toBeLessThanOrEqual(2);
   });
 });
 

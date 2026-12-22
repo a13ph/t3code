@@ -3,6 +3,7 @@ import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3t
 import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
+  collectCitedAssistantSpans,
   expandAssistantCitationsForProvider,
   formatAssistantCitationHref,
   parseAssistantCitationHref,
@@ -147,5 +148,36 @@ describe("assistant citation references", () => {
     expect(assistantCitationsToPlainText(prompt)).toBe(
       `${citation.text}${second.text}\n${citation.text}`,
     );
+  });
+
+  it("groups cited spans by response and acks only a bare + or ok", () => {
+    const quote = (comment: string | undefined, text = citation.text) =>
+      serializeAssistantCitation({
+        ...citation,
+        text,
+        ...(comment === undefined ? {} : { comment }),
+      });
+    const spans = collectCitedAssistantSpans([
+      `${quote("+", "plus")} ${quote(" OK ", "upper ok")} ${quote("ok thanks", "longer")}`,
+      `${quote(undefined, "bare")} ${quote("++", "double plus")} ${quote("+", "mixed")}`,
+      `${quote("why?", "mixed")} ${quote("+", "mixed")} no citations here`,
+      serializeAssistantCitation(legacyCitation),
+    ]);
+
+    expect([...spans.keys()]).toEqual([citation.messageId, legacyCitation.messageId]);
+    expect(
+      spans.get(citation.messageId)?.map(({ citation: { text }, comments, acknowledged }) => ({
+        text,
+        comments,
+        acknowledged,
+      })),
+    ).toEqual([
+      { text: "plus", comments: ["+"], acknowledged: true },
+      { text: "upper ok", comments: ["OK"], acknowledged: true },
+      { text: "longer", comments: ["ok thanks"], acknowledged: false },
+      { text: "bare", comments: [], acknowledged: false },
+      { text: "double plus", comments: ["++"], acknowledged: false },
+      { text: "mixed", comments: ["+", "why?"], acknowledged: false },
+    ]);
   });
 });

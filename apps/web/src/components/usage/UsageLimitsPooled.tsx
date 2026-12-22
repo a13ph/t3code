@@ -9,6 +9,7 @@ import {
   type LimitPoolMember,
   type LimitPoolWindow,
   paceRemainingPercent,
+  poolAnnouncedReset,
   remainingPercent,
   usageLimitDisplayPercent,
   type ResetCreditChoice,
@@ -44,6 +45,7 @@ import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
 import { Alert, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { AnnouncedReset } from "./AnnouncedReset";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
 import {
   collectExternalUsageLinks,
@@ -790,6 +792,7 @@ function PoolSection({
   const color = barColor(pool.driver);
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
   const windows = displayLimitWindows(pool);
+  const announcedReset = poolAnnouncedReset(pool.accounts);
   const m = useMessages();
   return (
     <section className="flex flex-col gap-3">
@@ -804,6 +807,7 @@ function PoolSection({
           />
           {label}
         </h2>
+        {announcedReset ? <AnnouncedReset reset={announcedReset} className="px-1" /> : null}
         {links.map((link) => (
           <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
         ))}

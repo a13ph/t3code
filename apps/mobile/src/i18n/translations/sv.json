@@ -7338,5 +7338,15 @@
   "82ccb4a56c63481d": "Ordning",
   "23ba1f5955bd4462": "Vanlig ordning",
   "312e25bdabd67a7d": "Väntar på dig först",
-  "c908e502608753e3": "Under en timme gamla går först"
+  "c908e502608753e3": "Under en timme gamla går först",
+  "b1775a9d025d8599": "Återställning utannonserad",
+  "3a369c92e3d394e0": "Använd det som är kvar före återställningen och spara dina sparade återställningar.",
+  "f23a06a176ccd534": "Rullning",
+  "0af4422e60fc7c91": "Stanna kvar medan agenten svarar",
+  "96322f070debfc8f": "När du har skickat ett meddelande eller svarat på en fråga ligger chatten kvar tills du rullar till slutet.",
+  "44ece6b986b30cbc": "stanna kvar",
+  "2936e275bdf08775": "automatisk rullning",
+  "11973130e4229a8a": "Gaming PC",
+  "febf738a3e059f81": "Work PC",
+  "6fa8196e82ab0663": "Home server"
 }

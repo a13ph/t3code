@@ -42,6 +42,7 @@ import {
   limitsRefreshFailuresAtom,
   refreshEnvironmentLimits,
 } from "./usageLimitsRefresh";
+import { AnnouncedReset } from "./AnnouncedReset";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
 
 const PACE_LABEL = {
@@ -233,6 +234,7 @@ export function AccountLimits(props: {
           ))}
         </View>
       )}
+      {limits.announcedReset ? <AnnouncedReset reset={limits.announcedReset} /> : null}
       {externalUsage ? (
         <Pressable
           accessibilityRole="link"
