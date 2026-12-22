@@ -1192,6 +1192,12 @@ describe("sidebar thread card layout", () => {
   // Heights per thread state, in the order above, including the li's py-0.5.
   it.each([
     { name: "default", layout: {}, heights: [82, 82, 82, 82, 82] },
+    {
+      name: "status beside the time",
+      layout: { top: ["projectIcon", "projectName", "spacer", "status", "time"] },
+      heights: [82, 82, 82, 82, 82],
+      statusBesideTime: true,
+    },
     // Heights are measured back at the 16px default, so the card must scale with its contents.
     {
       name: "default, 20px interface font",
@@ -1492,6 +1498,17 @@ describe("sidebar thread card layout", () => {
     }
     if (!("hidden" in layout && layout.hidden.includes("pullRequest"))) {
       await expect.element(screen.getByRole("link", { name: /PR #4242/ })).toBeInTheDocument();
+    }
+    if ("statusBesideTime" in row) {
+      const card = (state: string) =>
+        screen.container.querySelector<HTMLElement>(
+          `[data-thread-item$="thread-${state}"] [data-testid=sidebar-row-card]`,
+        )!;
+      const corner = (state: string) =>
+        card(state).querySelector("[class*=sidebar-status-slot] > span")!.textContent;
+      expect(corner("plain")).not.toBe("");
+      expect(corner("working")).toBe(corner("plain"));
+      expect(card("working").textContent).toContain("Working");
     }
     for (const [index, state] of states.entries()) {
       const item = screen.container.querySelector<HTMLElement>(

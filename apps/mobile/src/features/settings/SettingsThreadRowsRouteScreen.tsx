@@ -16,6 +16,7 @@ import {
   isDefaultSidebarRowLayout,
   moveSidebarRowToken,
   resolveSidebarRowLayout,
+  separatesThreadStatus,
   setSidebarRowLineKept,
   setSidebarRowTokenForm,
   sidebarRowItemForms,
@@ -457,7 +458,14 @@ export function SettingsThreadRowsRouteScreen() {
               </Text>
             </Pressable>
           }
-          footer={gt`Touch and hold an item to drag it to another line, or to Hidden to hide it. Tap the title, Branch or Environment to change how it shows. A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.`}
+          footer={
+            separatesThreadStatus(layout)
+              ? gt`Touch and hold an item to drag it to another line, or to Hidden to hide it. Tap the title, Branch or Environment to change how it shows.`
+              : [
+                  gt`Touch and hold an item to drag it to another line, or to Hidden to hide it. Tap the title, Branch or Environment to change how it shows. A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.`,
+                  gt`To see both, drag Status out of Hidden.`,
+                ].join(" ")
+          }
         >
           <ThreadRowLayoutLanes
             layout={layout}
