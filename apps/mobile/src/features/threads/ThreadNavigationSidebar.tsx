@@ -436,6 +436,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     rowPermissionsByEnvironmentId,
     threadSearchMatchByKey,
     workingShelfEnabled,
+    waitingFirst,
     rowLayout,
   };
   useThreadJumpShortcuts(threadListV2Items, handleSelectThread, props.onOpenPendingTask);

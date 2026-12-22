@@ -431,6 +431,7 @@ export function HomeScreen(props: HomeScreenProps) {
     workingShelfEnabled,
     workingShelfExpanded,
     waitingFirst,
+    setWaitingFirst,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
@@ -715,6 +716,7 @@ export function HomeScreen(props: HomeScreenProps) {
     selectedThreadKey,
     threadSearchMatchByKey,
     workingShelfEnabled,
+    waitingFirst,
     rowLayout,
   };
 
@@ -802,6 +804,8 @@ export function HomeScreen(props: HomeScreenProps) {
           selectedEnvironmentId={props.selectedEnvironmentId}
           selectedProjectKey={props.selectedProjectKey}
           onEnvironmentChange={props.onEnvironmentChange}
+          waitingFirst={waitingFirst}
+          onWaitingFirstChange={setWaitingFirst}
           onProjectChange={props.onProjectChange}
         />
       ) : null}

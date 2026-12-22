@@ -15,6 +15,8 @@ export function ThreadListFilters(props: {
   readonly selectedProjectKey: string | null;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
+  readonly waitingFirst: boolean;
+  readonly onWaitingFirstChange: (waitingFirst: boolean) => void;
   /** List padding the scroller bleeds through so pills start where row content does. */
   readonly gutter: number;
 }) {
@@ -86,6 +88,24 @@ export function ThreadListFilters(props: {
             if (project) props.onProjectChange(project.key);
           }
         }}
+      />
+      <ListFilterMenu
+        label={props.waitingFirst ? gt`Waiting on you first` : gt`Usual order`}
+        accessibilityLabel={gt`Order`}
+        active={props.waitingFirst}
+        actions={[
+          {
+            id: "usual",
+            title: gt`Usual order`,
+            state: props.waitingFirst ? "off" : "on",
+          },
+          {
+            id: "waiting",
+            title: gt`Waiting on you first`,
+            state: props.waitingFirst ? "on" : "off",
+          },
+        ]}
+        onSelect={(id) => props.onWaitingFirstChange(id === "waiting")}
       />
       {props.selectedEnvironmentId !== null || props.selectedProjectKey !== null ? (
         <Pressable
