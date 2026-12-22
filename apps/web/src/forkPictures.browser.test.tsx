@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- the app connects through the fake server, as in upstream's ChatView tests.
 // Pictures of the screens the fork's patches touch, compared with the ones committed
 // from the last good build. The chat is made up. After an intended change, delete the
 // old picture, take the new one from the run's artifact and commit it with `git add -f`.
@@ -5,12 +6,14 @@ import {
   MessageId,
   NodeId,
   RuntimeRequestId,
+  TurnItemId,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import {
   createAssistantTextSelector,
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
+import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -21,9 +24,23 @@ import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
   threadWithHistory,
+  type FakeDriver,
   type FakeThread,
 } from "../test/fakeEnvironment";
 import { openApp } from "../test/openApp";
+
+// The app must connect through the fake, or it shows an empty shell.
+vi.mock("../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
+  const [actual, { fakeDriver }, Layer] = await Promise.all([
+    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+    import("../test/fakeEnvironment"),
+    import("effect/Layer"),
+  ]);
+  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+});
+
+type UserItem = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
+type AssistantItem = Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>;
 
 const PLAN = "Copy the database first. Then restart the server.";
 const QUESTION = "When should the server restart?";
@@ -31,7 +48,12 @@ const REQUEST_ID = RuntimeRequestId.make("pictures-question");
 
 function pictureThread(): FakeThread {
   const thread = threadWithHistory("pictures", 2);
-  const [ask, plan, followUp, leadIn] = thread.items;
+  const [ask, plan, followUp, leadIn] = thread.items as [
+    UserItem,
+    AssistantItem,
+    UserItem,
+    AssistantItem,
+  ];
   const selector = createAssistantTextSelector(PLAN, 0, PLAN.indexOf(" Then"))!;
   const citation = serializeAssistantCitation({
     version: 1,
@@ -43,15 +65,25 @@ function pictureThread(): FakeThread {
   });
   // Typed before numbering, so each "type" stays a literal.
   const drafted: OrchestrationV2TurnItem[] = [
-    { ...ask!, text: "Plan the upgrade." },
-    { ...plan!, id: ask!.id + "-note", messageId: MessageId.make("note"), text: "Reading." },
-    { ...plan!, id: ask!.id + "-command", type: "command_execution", input: "ls notes" },
-    { ...plan!, text: PLAN },
-    { ...followUp!, text: `${citation} and see the file` },
-    { ...leadIn!, text: "The steps are in [](</workspace/render/notes/plan.md>)." },
+    { ...ask, text: "Plan the upgrade." },
     {
-      ...leadIn!,
-      id: leadIn!.id + "-question",
+      ...plan,
+      id: TurnItemId.make("pictures-note"),
+      messageId: MessageId.make("note"),
+      text: "Reading.",
+    },
+    {
+      ...plan,
+      id: TurnItemId.make("pictures-command"),
+      type: "command_execution",
+      input: "ls notes",
+    },
+    { ...plan, text: PLAN },
+    { ...followUp, text: `${citation} and see the file` },
+    { ...leadIn, text: "The steps are in [](</workspace/render/notes/plan.md>)." },
+    {
+      ...leadIn,
+      id: TurnItemId.make("pictures-question"),
       type: "user_input_request",
       requestId: REQUEST_ID,
       questions: [
@@ -94,8 +126,8 @@ it.each([
   { name: "phone", width: 390, height: 844, theme: "light" },
   { name: "dark", width: 1280, height: 900, theme: "dark" },
 ])("looks as before: $name", async ({ name, width, height, theme }) => {
-  // Only the clock is fixed, so ages such as "2h" do not change from day to day.
-  vi.useFakeTimers({ toFake: ["Date"] });
+  // Only the date is fixed, so ages such as "2h" do not change from day to day.
+  // Without fake timers: the app needs its real ones to load.
   vi.setSystemTime(new Date("2026-03-17T21:00:00.000Z"));
   localStorage.setItem("t3code:theme", theme);
   try {
