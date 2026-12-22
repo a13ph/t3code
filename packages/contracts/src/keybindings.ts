@@ -51,6 +51,8 @@ const THREAD_KEYBINDING_COMMANDS = [
   "thread.popout",
   "thread.regenerateTitle",
   "thread.undo",
+  "thread.jumpLast",
+  "thread.snooze",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ] as const;
 
@@ -102,6 +104,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "composer.sendAndNewThread",
   "composer.sendAndNextThread",
   "composer.dictation",
+  "composer.sendAndJumpLast",
   "composer.host",
   "composer.cycleHost",
   "composer.effort",
@@ -116,6 +119,10 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "chat.newWithoutProject",
   "chat.find",
   "chat.citeSelection",
+  "chat.turn.previous",
+  "chat.turn.next",
+  "chat.turn.first",
+  "chat.turn.last",
   "editor.openFavorite",
   "usage.cost",
   "usage.tokens",

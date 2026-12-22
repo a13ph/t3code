@@ -30,7 +30,12 @@ export {
   type ComposerTriggerKind,
 } from "@t3tools/shared/composerTrigger";
 export type ComposerSlashCommand = "model" | "secret" | "side" | "btw" | "clear" | "fork";
-export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "alternate";
+export type ComposerSubmissionIntent =
+  | "foreground"
+  | "background"
+  | "next"
+  | "jumpLast"
+  | "alternate";
 
 export function isPathSuggestionCurrent(
   searchTarget: ComposerPathSearchTarget,
@@ -82,7 +87,8 @@ export function composerSubmissionIntentForKey(input: {
             candidate === "composer.sendAlternate" ||
             candidate === "composer.sendBackground" ||
             candidate === "composer.sendAndNewThread" ||
-            candidate === "composer.sendAndNextThread",
+            candidate === "composer.sendAndNextThread" ||
+            candidate === "composer.sendAndJumpLast",
         }),
     readContext: () => ({
       ...(typeof input.context === "function" ? input.context() : input.context),
@@ -97,6 +103,7 @@ export function composerSubmissionIntentForKey(input: {
   if (command === "composer.sendBackground" && input.isDraftThread) return "background";
   if (command === "composer.sendAndNewThread" && !input.isDraftThread) return "background";
   if (command === "composer.sendAndNextThread" && !input.isDraftThread) return "next";
+  if (command === "composer.sendAndJumpLast" && !input.isDraftThread) return "jumpLast";
   // `useChatShortcuts` consumes `thread.steerQueuedMessage` whenever a queued message exists,
   // so reaching here means the queue is empty.
   if (

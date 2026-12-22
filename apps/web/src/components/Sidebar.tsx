@@ -148,6 +148,7 @@ import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
+import { registerJumpToLastThread } from "../jumpToLastThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
@@ -220,6 +221,8 @@ import {
   threadGroupDestinations,
   planSidebarThreadDrop,
   resolveAdjacentThreadId,
+  buildThreadJumpNumbers,
+  resolveLastQueueThreadKey,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
@@ -1672,6 +1675,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     return mapping;
   })();
+  const alwaysShowJumpHints = useClientSettings((s) => s.sidebarAlwaysShowJumpHints);
+  const jumpNumberByKey = buildThreadJumpNumbers(
+    alwaysShowJumpHints ? orderedRowKeys : [],
+    jumpLabelByKey,
+  );
+  // The cards waiting on the user, top to bottom; the last-chat shortcuts
+  // open the bottom one.
+  const queueThreadKeys = [...pinnedKeys, ...activeKeys];
+  const queueThreadKeysRef = useRef(queueThreadKeys);
 
   const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
@@ -1686,6 +1698,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ...(state ? { state } : {}),
     });
   };
+  const openLastQueueThread = useStableCallback((leavingThreadKey: string | null) => {
+    const targetKey = resolveLastQueueThreadKey({
+      queueThreadKeys: queueThreadKeysRef.current,
+      leavingThreadKey,
+    });
+    const target = targetKey ? threadByKeyRef.current.get(targetKey) : undefined;
+    if (!target) return false;
+    void navigateToThread(scopeThreadRef(target.environmentId, target.id));
+    return true;
+  });
+  // The composer's send-and-jump shortcut opens the last chat through this.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's last-thread jump in the module-level jumpToLastThread registry
+  useEffect(() => registerJumpToLastThread(openLastQueueThread), [openLastQueueThread]);
 
   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
     clearSelection();
@@ -2225,6 +2250,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   useLayoutEffect(() => {
     projectGroupsRef.current = projectGroups;
     orderedThreadKeysRef.current = orderedThreadKeys;
+    queueThreadKeysRef.current = queueThreadKeys;
     threadByKeyRef.current = threadByKey;
     settledThreadKeysRef.current = settledThreadKeys;
     snoozedThreadKeysRef.current = snoozedThreadKeys;
@@ -3640,7 +3666,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         matchCommand: (candidate) =>
           capture
             ? threadTraversalDirectionFromCommand(candidate) !== null
-            : threadJumpIndexFromCommand(candidate) !== null,
+            : candidate === "thread.jumpLast" || threadJumpIndexFromCommand(candidate) !== null,
         readContext: () => threadShortcutContext(routeThreadRef),
       });
       const navigateToRowKey = (targetRowKey: string | null) => {
@@ -3659,7 +3685,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       // bubble phase, because focused widgets (the SSH host suggestions) claim them.
       const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
-      if (traversalDirection === null && jumpIndex === null) return;
+      const jumpLast = !capture && command === "thread.jumpLast";
+      if (traversalDirection === null && jumpIndex === null && !jumpLast) return;
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
         navigateToRowKey(
@@ -3668,6 +3695,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             currentThreadId: routeRowKey,
             direction: traversalDirection,
           }),
+        );
+        return;
+      }
+      if (jumpLast) {
+        navigateToRowKey(
+          resolveLastQueueThreadKey({ queueThreadKeys, leavingThreadKey: routeRowThreadKey }),
         );
         return;
       }
@@ -3688,7 +3721,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     navigateToDraft,
     navigateToThread,
     orderedRowKeys,
+    queueThreadKeys,
     routeRowKey,
+    routeRowThreadKey,
     routeThreadRef,
     threadByKey,
   ]);
@@ -4083,6 +4118,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           isRouteThread={routeThreadKey === threadKey}
                           readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
                           jumpLabel={showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null}
+                          jumpNumber={jumpNumberByKey.get(threadKey) ?? null}
                           environmentLabel={environmentLabelById.get(thread.environmentId) ?? null}
                           environmentMachine={
                             environmentMachineById.get(thread.environmentId) ?? "server"
