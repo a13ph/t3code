@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadJumpNumbers, resolveLastQueueThreadKey } from "./Sidebar.logic";
+import { buildThreadJumpNumbers, resolveLastQueueThreadKey } from "./Sidebar.jumpKeys";
 
 describe("buildThreadJumpNumbers", () => {
   it("numbers the first nine rows that have a jump shortcut", () => {

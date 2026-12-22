@@ -18,8 +18,6 @@ import {
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
-  resolveOldestWaitingThread,
-  parkThenMoveOn,
   resolveSidebarSweepKeys,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
@@ -27,8 +25,6 @@ import {
   planSidebarGroupMove,
   planSidebarThreadDrop,
   applySidebarThreadDrop,
-  resolveLastQueueThreadKey,
-  resolveSidebarQueueThreadKeys,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
   shouldNavigateAfterThreadPark,
@@ -39,8 +35,13 @@ import {
   groupSidebarThreadsByProject,
   threadGroupDestinations,
   withoutRemovedCheckout,
-  resolveProjectScopeJumpKeys,
 } from "./Sidebar.logic";
+import {
+  resolveLastQueueThreadKey,
+  resolveProjectScopeJumpKeys,
+  resolveSidebarQueueThreadKeys,
+} from "./Sidebar.jumpKeys";
+import { parkThenMoveOn, resolveOldestWaitingThread } from "./Sidebar.park";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeThreadSortKey,
