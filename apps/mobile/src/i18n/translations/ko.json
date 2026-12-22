@@ -6853,5 +6853,9 @@
   "35191466396e93e0": ["지금 +", ["percent"], "%"],
   "eb1790e015a8b351": ["+", ["percent"], "% 곧 초기화됨"],
   "8e371011c030c973": [["duration"], " 후 +", ["percent"], "%"],
-  "69b9a667f6add019": [["source"], "의 참조"]
+  "69b9a667f6add019": [["source"], "의 참조"],
+  "177173d512eb5616": "Replaced reply",
+  "1216f119452a48e4": ["Replaced reply: ", ["summary"]],
+  "50858dc27f1edcd3": "Double tap to hide the reply.",
+  "580f42cb10fd7bc4": "Double tap to show the reply."
 }

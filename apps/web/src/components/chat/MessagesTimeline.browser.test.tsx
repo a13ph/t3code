@@ -1739,6 +1739,43 @@ describe("MessagesTimeline agent messages", () => {
   });
 });
 
+describe("MessagesTimeline replaced replies", () => {
+  const runId = RunId.make("run-replaced");
+  const entries = [
+    message("A question", { runId }, "question"),
+    message("the cited answer", { role: "assistant", runId }, "cited"),
+    work("work-replaced", { runId, label: "Ran command", tone: "tool" }),
+    message("the cited answer\n\nNow with fixes.", { role: "assistant", runId }, "final"),
+  ];
+
+  it("opens a replaced reply that a citation points into", async () => {
+    setup();
+    await using screen = await renderTimeline(entries, {
+      citationRequest: CITATION_REQUEST,
+      citationHistory: { _tag: "found" },
+    });
+    await vi.waitFor(() => {
+      expect(screen.button(/^Replaced reply/).getAttribute("aria-expanded")).toBe("true");
+      const cited = document.querySelector("[data-citation-highlighted]");
+      expect(cited?.textContent).toContain("the cited answer");
+    });
+  });
+
+  it("opens a replaced reply that holds the active find match", async () => {
+    setup();
+    await using screen = await renderTimeline(entries, {
+      findExpanded: true,
+      findQuery: "cited answer",
+      activeFindMatch: { entryId: "entry-cited", runId: null, occurrence: 0 },
+    });
+    await vi.waitFor(() => {
+      const row = screen.container.querySelector('[data-timeline-row-id="entry-cited"]');
+      expect(row).toBeInstanceOf(HTMLElement);
+      expect(collectThreadFindRanges(row as HTMLElement, "cited answer")).toHaveLength(1);
+    });
+  });
+});
+
 describe("MessagesTimeline attachments", () => {
   const annotation = {
     version: 1 as const,

@@ -25,6 +25,7 @@ import {
 } from "./questionLeadIns.ts";
 import { extractToolActivityPresentation } from "./toolPresentation.ts";
 import { getQuestionAnswerHistory, getQuestionTextPreview } from "./userInput.ts";
+import { replacedReplyIds } from "./replacedReplies.ts";
 import {
   turnItemDetailRevision,
   turnItemHasDetail,
@@ -242,6 +243,8 @@ type RawThreadFeedEntry = (
 export type ThreadFeedEntry = ThreadFeedEntryContent & {
   readonly continuesWorkLog?: boolean;
   readonly historyEndOrdinal?: number | undefined;
+  /** A reply the agent wrote again later in its settled turn; it renders collapsed. */
+  readonly replacedReply?: { readonly groupId: string; readonly expanded: boolean };
 };
 
 export function feedEntryHistoryEndOrdinal(entry: ThreadFeedEntry): number | undefined {
@@ -457,6 +460,20 @@ const runFoldRowsCache = new WeakMap<
   Extract<ThreadFeedEntry, { readonly type: "run-fold" }>
 >();
 let cachedThinkingRow: Extract<ThreadFeedEntry, { readonly type: "thinking" }> | null = null;
+const replacedReplyRowsCache = new WeakMap<ThreadFeedEntry, ThreadFeedEntry>();
+
+function replacedReplyRow(
+  entry: ThreadFeedEntry,
+  expandedWorkGroupIds: ReadonlySet<string>,
+): ThreadFeedEntry {
+  const groupId = `replaced-reply:${entry.id}`;
+  const expanded = expandedWorkGroupIds.has(groupId);
+  const cached = replacedReplyRowsCache.get(entry);
+  if (cached?.replacedReply?.expanded === expanded) return cached;
+  const row = { ...entry, replacedReply: { groupId, expanded } };
+  replacedReplyRowsCache.set(entry, row);
+  return row;
+}
 
 export function isContextCompactionActivityGroup(entry: ThreadFeedActivityGroup): boolean {
   return (
@@ -1429,6 +1446,7 @@ interface ThreadFeedRunFold {
   readonly createdAt: string;
   readonly hiddenEntryIds: ReadonlySet<string>;
   readonly historyEndOrdinal: number | undefined;
+  readonly replacedReplyEntryIds?: ReadonlySet<string>;
   readonly label: string;
 }
 
@@ -1898,6 +1916,7 @@ function deriveThreadFeedRunFolds(
         };
       }),
     ];
+    const replacedIds = replacedReplyIds(group.entries.flatMap(feedEntryReplySteps));
     for (const segment of segments) {
       const firstHiddenEntry = segment.entries.find((entry) => hiddenEntryIds.has(entry.id));
       if (!firstHiddenEntry || !hidesNonCompactionWork(segment.entries)) continue;
@@ -1911,14 +1930,19 @@ function deriveThreadFeedRunFolds(
             )
           : [],
       );
+      const segmentHiddenIds = new Set(
+        segment.entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])),
+      );
+      const replacedReplyEntryIds = new Set(
+        [...segmentHiddenIds].filter((id) => replacedIds.has(id)),
+      );
       foldsByAnchorId.set(firstHiddenEntry.id, {
         ...(deferredWorkItemIds.length > 0 ? { deferredWorkItemIds } : {}),
+        ...(replacedReplyEntryIds.size > 0 ? { replacedReplyEntryIds } : {}),
         runId: segment.runId,
         createdAt: firstHiddenEntry.createdAt,
         historyEndOrdinal: lastHiddenEntry && feedEntryHistoryEndOrdinal(lastHiddenEntry),
-        hiddenEntryIds: new Set(
-          segment.entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])),
-        ),
+        hiddenEntryIds: segmentHiddenIds,
         label: segment.label,
       });
     }
@@ -2568,7 +2592,9 @@ export function deriveThreadFeedPresentation(
         display.hasSubagents === true,
       );
   const collapsedEntryIds = new Set<string>();
+  const replacedReplyEntryIds = new Set<string>();
   for (const fold of foldsByAnchorId.values()) {
+    for (const entryId of fold.replacedReplyEntryIds ?? []) replacedReplyEntryIds.add(entryId);
     if (!expandedRunIds.has(fold.runId)) {
       for (const entryId of fold.hiddenEntryIds) collapsedEntryIds.add(entryId);
     }
@@ -2758,6 +2784,10 @@ export function deriveThreadFeedPresentation(
               : { ...visibleEntry, activities };
       }
       if (visibleEntry === null) continue;
+      if (replacedReplyEntryIds.has(entry.id)) {
+        result.push(replacedReplyRow(entry, expandedWorkGroupIds));
+        continue;
+      }
       appendPresentedFeedEntry(
         result,
         visibleEntry,
