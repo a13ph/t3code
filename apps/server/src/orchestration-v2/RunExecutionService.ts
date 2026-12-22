@@ -73,6 +73,7 @@ import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
+import { reattachedRunWork } from "./reattachedRunWork.ts";
 
 export interface ProviderEventRoutingState {
   readonly ownedThreadIds: ReadonlySet<ThreadId>;
@@ -1440,45 +1441,26 @@ export const layer: Layer.Layer<
         const providerThreadOwnerLost = yield* Ref.make(false);
         const pendingBackgroundProviderTurns = new Set<ProviderTurnId>();
         const activeChildProviderTurns = yield* Ref.make<ReadonlySet<ProviderTurnId>>(new Set());
-        const reattachedOpenSubagents = (input.reattachedSubagents ?? []).filter(
-          (subagent) => !isSettledSubagentStatus(subagent.status),
-        );
-        const activeChildSubagents = yield* Ref.make<ReadonlyMap<NodeId, ThreadId>>(
-          new Map(reattachedOpenSubagents.map((subagent) => [subagent.id, subagent.threadId])),
-        );
+        const activeChildSubagents = yield* Ref.make<ReadonlyMap<NodeId, ThreadId>>(new Map());
         const activeBackgroundTurnItems = yield* Ref.make<
           ReadonlySet<OrchestrationV2TurnItem["id"]>
         >(new Set(inheritedBackgroundTurnItemsById.keys()));
-        const openRunOwnedSubagents = yield* Ref.make<OpenRunOwnedSubagentProjection>({
-          ...emptyOpenRunOwnedSubagentProjection(),
-          subagents: new Map(reattachedOpenSubagents.map((subagent) => [subagent.id, subagent])),
-          turnItems: new Map(
-            (input.reattach?.turnItems ?? []).flatMap((item) =>
-              item.type === "subagent" &&
-              item.origin === "provider_native" &&
-              item.runId === input.run.id &&
-              !isSettledTurnItemStatus(item.status)
-                ? [[item.subagentId, item] as const]
-                : [],
-            ),
-          ),
-          linkedChildThreadIds: new Set(
-            (input.reattachedSubagents ?? []).flatMap((subagent) =>
-              subagent.childThreadId === null ? [] : [subagent.childThreadId],
-            ),
-          ),
-        });
+        const openRunOwnedSubagents = yield* Ref.make(emptyOpenRunOwnedSubagentProjection());
         // Open tool calls on the root thread, to end from their stored rows if the runtime is lost.
-        const openRootToolCalls = new Set<TurnItemId>(
-          (input.reattach?.turnItems ?? []).flatMap((item) =>
-            item.runId === input.run.id &&
-            item.threadId === input.run.threadId &&
-            processBoundToolCallTypes.has(item.type) &&
-            !isSettledTurnItemStatus(item.status)
-              ? [item.id]
-              : [],
-          ),
-        );
+        const openRootToolCalls = new Set<TurnItemId>();
+        if (input.reattach !== undefined) {
+          const work = reattachedRunWork({
+            run: input.run,
+            turnItems: input.reattach.turnItems,
+            subagents: input.reattachedSubagents ?? [],
+            isSettledSubagentStatus,
+            isSettledTurnItemStatus,
+            processBoundToolCallTypes,
+          });
+          yield* Ref.set(activeChildSubagents, work.childThreadBySubagent);
+          yield* Ref.update(openRunOwnedSubagents, (open) => ({ ...open, ...work.open }));
+          for (const id of work.rootToolCallIds) openRootToolCalls.add(id);
+        }
         // The last stored root snapshot still reports background work, by flag or task roster.
         let rootSnapshotPendingWork = false;
         // Owned child threads whose last snapshot reported pending work, such as a queued native
