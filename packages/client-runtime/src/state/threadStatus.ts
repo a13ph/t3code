@@ -26,6 +26,7 @@ export type ThreadListStatusInput = Pick<
   | "blockedOnThreadWait"
   | "connectionPhase"
   | "remoteWorking"
+  | "latestReplyAsks"
 > & {
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
@@ -68,6 +69,20 @@ export function waitsOnlyOnUserAction(
   );
 }
 
+export type ThreadWaitingOnUserInput = Pick<
+  EnvironmentThreadShell,
+  "hasPendingApprovals" | "hasPendingUserInput" | "pendingSubagentRequest"
+>;
+
+/** Whether the agent holds an open request for the user. A guest's request does not count. */
+export function isThreadWaitingOnUser(thread: ThreadWaitingOnUserInput): boolean {
+  return (
+    thread.hasPendingApprovals ||
+    thread.hasPendingUserInput ||
+    (thread.pendingSubagentRequest ?? null) !== null
+  );
+}
+
 export function resolveThreadRequest(thread: ThreadListStatusInput) {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return "approval";
@@ -98,6 +113,10 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
     ["queued", "starting", "running", "waiting"].includes(thread.runtime.status)
   ) {
     return "working";
+  }
+  // A finished turn whose last reply asks the user something waits on them, not on its tasks.
+  if (thread.latestReplyAsks === true && thread.runtime?.status !== "failed") {
+    return "input";
   }
   if (thread.runtime?.status === "idle") {
     return "waiting";

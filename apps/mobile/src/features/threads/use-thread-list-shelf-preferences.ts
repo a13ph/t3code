@@ -29,6 +29,8 @@ export function useThreadListShelfPreferences() {
   const toggledGroups = loaded ? preferencesResult.value.threadListToggledGroups : null;
   const toggledGroupKeys = useMemo(() => new Set(toggledGroups ?? []), [toggledGroups]);
 
+  const waitingFirst = loaded && preferencesResult.value.threadListWaitingFirst === true;
+
   // Transforms read optimistic state so same-frame presses toggle twice.
   const toggleSnoozedShelf = () => {
     if (!loaded) return;
@@ -78,8 +80,14 @@ export function useThreadListShelfPreferences() {
     });
   };
 
+  const setWaitingFirst = (value: boolean) => {
+    void savePreferences({ threadListWaitingFirst: value });
+  };
+
   return {
     loaded,
+    waitingFirst,
+    setWaitingFirst,
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,

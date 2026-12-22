@@ -22,6 +22,7 @@ import {
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
+  sortWaitingOnUserFirst,
   type SettledThreadTimestampInput,
 } from "./threadSort.ts";
 
@@ -174,6 +175,7 @@ export type PartitionableThread = Pick<
   | "lineage"
   | "pendingGuestMessageCount"
   | "pendingSubagentRequest"
+  | "pendingSubagentRequestAt"
   | "pendingUserInputAt"
   | "pinOrderKey"
   | "pinnedAt"
@@ -202,6 +204,11 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly workingShelfEnabled?: boolean | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
+  /**
+   * The current time in epoch ms, to list threads waiting on the user first in the
+   * Pinned and Active sections (see sortWaitingOnUserFirst). Unset keeps each order.
+   */
+  readonly waitingFirstAtMs?: number | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
   readonly sortSettled?: ((threads: readonly T[]) => readonly T[]) | undefined;
@@ -218,6 +225,9 @@ export interface ThreadListPartition<T> {
   readonly visibleThreads: readonly T[];
   readonly pinnedThreads: readonly T[];
   readonly activeThreads: readonly T[];
+  /** Pinned and Active in their usual order, also while waiting threads are listed first. */
+  readonly usualPinnedThreads: readonly T[];
+  readonly usualActiveThreads: readonly T[];
   readonly workingThreads: readonly T[];
   readonly snoozedThreads: readonly T[];
   readonly settledThreads: readonly T[];
@@ -277,11 +287,11 @@ export function partitionThreadList<T extends PartitionableThread>(
   }
 
   placePinnedGroups(pinned, active);
-  const pinnedThreads = adjacentGroupMembers(
+  const usualPinnedThreads = adjacentGroupMembers(
     input.sortSections?.pinned(pinned) ?? sortPinnedThreadsByOrderKey(pinned),
   );
   // Project folders show flat rows, so hidden groups must not change send order.
-  const activeThreads = input.sortActiveBySend
+  const usualActiveThreads = input.sortActiveBySend
     ? sortWorkingThreadsBySend(active)
     : adjacentGroupMembers(
         workingShelfEnabled
@@ -290,6 +300,15 @@ export function partitionThreadList<T extends PartitionableThread>(
               sortActiveThreadsByOrderKey(active, undefined, visibleThreads)),
         true,
       );
+  const { waitingFirstAtMs } = input;
+  const waitingFirst = (threads: readonly T[], flat = false): readonly T[] => {
+    if (waitingFirstAtMs === undefined) return threads;
+    const sorted = sortWaitingOnUserFirst(threads, waitingFirstAtMs);
+    // A group moves as one block to where its first waiting member lists.
+    return flat ? sorted : adjacentGroupMembers(sorted);
+  };
+  const pinnedThreads = waitingFirst(usualPinnedThreads);
+  const activeThreads = waitingFirst(usualActiveThreads, input.sortActiveBySend);
   const workingThreads = adjacentGroupMembers(sortWorkingThreadsBySend(working), true);
   const snoozedByWake = sortSnoozedThreads(snoozed);
   const snoozedThreads = adjacentGroupMembers(snoozedByWake, true);
@@ -303,6 +322,8 @@ export function partitionThreadList<T extends PartitionableThread>(
     visibleThreads,
     pinnedThreads,
     activeThreads,
+    usualPinnedThreads,
+    usualActiveThreads,
     workingThreads,
     snoozedThreads,
     settledThreads,

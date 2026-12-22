@@ -7594,5 +7594,9 @@
   "eb1790e015a8b351": ["+", ["percent"], " % Réinitialisation imminente"],
   "8e371011c030c973": ["+", ["percent"], " % dans ", ["duration"]],
   "69b9a667f6add019": ["Référence dans ", ["source"]],
-  "bd11fcdc29149813": ["on ", ["server"]]
+  "bd11fcdc29149813": ["on ", ["server"]],
+  "82ccb4a56c63481d": "Ordre",
+  "23ba1f5955bd4462": "Ordre habituel",
+  "312e25bdabd67a7d": "Ceux qui vous attendent d’abord",
+  "c908e502608753e3": "Ceux de moins d’une heure en tête"
 }

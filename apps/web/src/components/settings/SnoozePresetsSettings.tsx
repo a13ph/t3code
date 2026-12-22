@@ -25,7 +25,7 @@ import {
 } from "./SnoozePresetsSettings.logic";
 import { formatShortTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import { TimeOfDayInput } from "../TimeOfDayInput";
 import {
   NumberField,
   NumberFieldDecrement,
@@ -416,16 +416,15 @@ function SnoozePresetFields(props: {
           <span className="text-xs text-muted-foreground">
             {gt({ context: "before a time of day, as in: Monday at 09:00" })`at`}
           </span>
-          <Input
-            nativeInput
+          <TimeOfDayInput
             size="sm"
-            type="time"
             className="w-32"
             aria-label={gt({ context: "time of day" })`Time`}
             value={preset.time}
-            onChange={(event) => {
-              if (/^\d{2}:\d{2}$/.test(event.target.value)) {
-                onChange({ ...preset, time: event.target.value });
+            report="commit"
+            onTimeChange={(time) => {
+              if (/^\d{2}:\d{2}$/.test(time)) {
+                onChange({ ...preset, time });
               }
             }}
           />

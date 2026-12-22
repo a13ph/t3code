@@ -18,6 +18,8 @@ import {
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
+  resolveOldestWaitingThread,
+  parkThenMoveOn,
   resolveSidebarSweepKeys,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
@@ -25,6 +27,8 @@ import {
   planSidebarGroupMove,
   planSidebarThreadDrop,
   applySidebarThreadDrop,
+  resolveLastQueueThreadKey,
+  resolveSidebarQueueThreadKeys,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
   shouldNavigateAfterThreadPark,
@@ -35,6 +39,7 @@ import {
   groupSidebarThreadsByProject,
   threadGroupDestinations,
   withoutRemovedCheckout,
+  resolveProjectScopeJumpKeys,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -247,6 +252,49 @@ describe("resolveThreadStatusPill", () => {
     };
     expect(resolveThreadListStatus(blocked)).toBe("waiting");
     expect(resolveThreadStatusPill({ thread: blocked })).toMatchObject({ label: "Waiting" });
+  });
+
+  it("shows input when the last reply asks, ahead of waiting and completed, behind working", () => {
+    const completed = {
+      ...baseThread,
+      interactionMode: "default" as const,
+      latestRun: makeLatestRun(),
+      lastVisitedAt: "2026-03-09T10:04:00.000Z",
+      runtime: { ...baseThread.runtime, status: "completed" as const, activeRunId: null },
+    };
+    const waiting = {
+      ...completed,
+      runtime: { ...completed.runtime, status: "idle" as const },
+      pendingBackgroundTasks: [
+        {
+          taskId: "build",
+          description: "Watch build",
+          kind: "monitor" as const,
+          awaited: true as const,
+        },
+      ],
+    };
+    expect(resolveThreadListStatus(completed)).toBe("ready");
+    expect(resolveThreadStatusPill({ thread: completed })).toMatchObject({ label: "Completed" });
+    expect(resolveThreadListStatus(waiting)).toBe("waiting");
+    expect(resolveThreadStatusPill({ thread: waiting })).toMatchObject({ label: "Waiting" });
+    for (const thread of [completed, waiting]) {
+      const asking = { ...thread, latestReplyAsks: true };
+      expect(resolveThreadListStatus(asking)).toBe("input");
+      expect(resolveThreadStatusPill({ thread: asking })).toMatchObject({
+        label: "Awaiting Input",
+        pulse: false,
+      });
+      expect(isSidebarThreadWorking(asking)).toBe(false);
+    }
+
+    const running = { ...baseThread, interactionMode: "default" as const, latestReplyAsks: true };
+    expect(resolveThreadListStatus(running)).toBe("working");
+    expect(resolveThreadStatusPill({ thread: running })).toMatchObject({
+      label: "Working",
+      pulse: true,
+    });
+    expect(isSidebarThreadWorking(running)).toBe(true);
   });
 });
 
@@ -570,6 +618,52 @@ describe("Working shelf (beta)", () => {
         }),
       ]);
       expect(sorted.map((entry) => entry.id)).toEqual(["old-finished-now", "reopened", "new"]);
+    });
+  });
+
+  describe("resolveOldestWaitingThread", () => {
+    const thread = (id: string, completedAt: string) => ({
+      id: ThreadId.make(id),
+      environmentId: localEnvironmentId,
+      createdAt: "2026-03-01T09:00:00.000Z",
+      unsettledAt: null,
+      latestRun: { ...makeLatestRun({ completedAt }), requestedAt: "2026-03-01T09:00:00.000Z" },
+    });
+    const newest = thread("newest", "2026-03-09T12:00:00.000Z");
+    const middle = thread("middle", "2026-03-09T11:00:00.000Z");
+    const oldest = thread("oldest", "2026-03-09T10:00:00.000Z");
+    const pick = (input: {
+      skip?: ReadonlyArray<string>;
+      working?: ReadonlyArray<string>;
+      returnedAt?: (entry: typeof oldest) => number | undefined;
+    }) =>
+      resolveOldestWaitingThread({
+        inboxThreads: [newest, oldest, middle],
+        skip: (entry) => input.skip?.includes(entry.id) === true,
+        isWorking: (entry) => input.working?.includes(entry.id) === true,
+        ...(input.returnedAt ? { returnedAt: input.returnedAt } : {}),
+      })?.id ?? null;
+
+    it("opens the thread that has waited longest, whatever the list order", () => {
+      expect(pick({})).toBe("oldest");
+    });
+
+    it("passes over the parked thread and threads still working", () => {
+      expect(pick({ skip: ["oldest"] })).toBe("middle");
+      expect(pick({ skip: ["oldest"], working: ["middle"] })).toBe("newest");
+    });
+
+    it("dates a wait from when the thread came back to the inbox", () => {
+      expect(
+        pick({
+          returnedAt: (entry) =>
+            entry === oldest ? Date.parse("2026-03-09T13:00:00.000Z") : undefined,
+        }),
+      ).toBe("middle");
+    });
+
+    it("finds nothing when every thread is parked or working", () => {
+      expect(pick({ skip: ["oldest", "middle"], working: ["newest"] })).toBeNull();
     });
   });
 
@@ -973,6 +1067,101 @@ describe("Working shelf (beta)", () => {
         expect(result.actualOrder).toEqual(result.targetOrder);
       });
     });
+
+    it("writes no order keys while threads waiting on the user are listed first", () => {
+      type SidebarDropTarget = Parameters<typeof planSidebarThreadDrop>[0]["target"];
+      const plan = (waitingFirst: boolean, target: SidebarDropTarget, from: SidebarSection) =>
+        planSidebarThreadDrop({
+          activeKey: from === "pinned" ? "p1" : "a1",
+          activeSection: from,
+          target,
+          pinnedOrder: ["p1", "p2"],
+          pinnedKeysById: new Map([
+            ["p1", "m"],
+            ["p2", "t"],
+          ]),
+          reorderableKeys: new Set(["p1", "p2", "a1", "a2"]),
+          activeOrder: ["a1", "a2"],
+          activeKeysById: new Map([
+            ["a1", "f"],
+            ["a2", "t"],
+          ]),
+          waitingFirst,
+        });
+      const reorderPinned: SidebarDropTarget = {
+        section: "pinned",
+        pinnedOrder: ["p2", "p1"],
+        activeOrder: [],
+      };
+      const reorderActive: SidebarDropTarget = {
+        section: "active",
+        pinnedOrder: [],
+        activeOrder: ["a2", "a1"],
+      };
+      const pinFromActive: SidebarDropTarget = {
+        section: "pinned",
+        pinnedOrder: ["p1", "a1", "p2"],
+        activeOrder: [],
+      };
+      const settle: SidebarDropTarget = { section: "settled", pinnedOrder: [], activeOrder: [] };
+
+      expect(plan(false, reorderPinned, "pinned").kind).toBe("reorder-pinned");
+      expect(plan(false, reorderActive, "active").kind).toBe("move-active");
+      expect(plan(false, pinFromActive, "active").kind).toBe("pin");
+      expect(plan(true, reorderPinned, "pinned")).toEqual({ kind: "none" });
+      expect(plan(true, reorderActive, "active")).toEqual({ kind: "none" });
+      expect(plan(true, pinFromActive, "active")).toEqual({ kind: "none" });
+      expect(plan(true, settle, "active")).toEqual({ kind: "settle" });
+    });
+
+    it("still unpins into Active by drag, writing no order keys", () => {
+      const plan = (waitingFirst: boolean) =>
+        planSidebarThreadDrop({
+          activeKey: "p1",
+          activeSection: "pinned",
+          target: { section: "active", pinnedOrder: [], activeOrder: ["a1", "p1", "a2"] },
+          pinnedOrder: ["p1"],
+          pinnedKeysById: new Map([["p1", "m"]]),
+          reorderableKeys: new Set(["p1", "a1", "a2"]),
+          activeOrder: ["a1", "a2"],
+          activeKeysById: new Map([
+            ["a1", "f"],
+            ["a2", "t"],
+          ]),
+          waitingFirst,
+        });
+      const off = plan(false);
+      expect(off.kind).toBe("move-active");
+      expect(off.kind === "move-active" && off.assignments.length > 0).toBe(true);
+      expect(plan(true)).toEqual({
+        kind: "move-active",
+        order: null,
+        assignments: [],
+        unpin: true,
+        unsettle: false,
+        unsnooze: false,
+      });
+    });
+
+    it("walks the usual order for jump-to-last while waiting threads lead", () => {
+      const lists = {
+        pinnedKeys: ["p-waiting", "p-idle"],
+        activeKeys: ["a-waiting", "a-new", "a-old"],
+        usualPinnedKeys: ["p-idle", "p-waiting"],
+        usualActiveKeys: ["a-new", "a-old", "a-waiting"],
+      };
+      const lastFrom = (waitingFirst: boolean, leavingThreadKey: string | null) =>
+        resolveLastQueueThreadKey({
+          queueThreadKeys: resolveSidebarQueueThreadKeys({ waitingFirst, ...lists }),
+          leavingThreadKey,
+        });
+      expect(resolveSidebarQueueThreadKeys({ waitingFirst: false, ...lists })).toEqual([
+        ...lists.pinnedKeys,
+        ...lists.activeKeys,
+      ]);
+      expect(lastFrom(true, null)).toBe("a-waiting");
+      expect(lastFrom(true, "a-waiting")).toBe("a-old");
+    });
   });
 });
 
@@ -1136,5 +1325,134 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("moving on after a settle or snooze", () => {
+  const success = { _tag: "Success" } as const;
+  const failure = { _tag: "Failure" } as const;
+  type Result = typeof success | typeof failure;
+  // Lets the promise callbacks a step queued run before the next step.
+  const flushPromises = async () => {
+    for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+  };
+
+  function setup(input: { parkedBeforeReply: boolean; parkedAfterReply?: boolean }) {
+    const events: string[] = [];
+    let parked = input.parkedBeforeReply;
+    let location = "/current";
+    let reply: (result: Result) => void = () => {};
+    let land: () => void = () => {};
+    const run = parkThenMoveOn<Result>({
+      park: () =>
+        new Promise<Result>((resolve) => {
+          reply = (result) => {
+            parked = input.parkedAfterReply ?? parked;
+            resolve(result);
+          };
+        }),
+      moveOn: {
+        go: () => {
+          events.push("moved");
+          return new Promise<void>((resolve) => {
+            land = () => {
+              location = "/oldest";
+              resolve();
+            };
+          });
+        },
+      },
+      showsParked: () => parked && location === "/current",
+      location: () => location,
+      returnToThread: () => {
+        events.push("returned");
+        location = "/current";
+      },
+    });
+    return {
+      events,
+      run,
+      reply: (result: Result) => reply(result),
+      land: () => land(),
+      leaveTo: (path: string) => {
+        location = path;
+      },
+    };
+  }
+
+  it("moves on before the server replies when the thread already shows parked", async () => {
+    const park = setup({ parkedBeforeReply: true });
+    expect(park.events).toEqual(["moved"]);
+    park.land();
+    park.reply(success);
+    await park.run;
+    expect(park.events).toEqual(["moved"]);
+  });
+
+  it("waits for the server when the thread cannot show parked yet", async () => {
+    const park = setup({ parkedBeforeReply: false, parkedAfterReply: true });
+    expect(park.events).toEqual([]);
+    park.reply(success);
+    await park.run;
+    expect(park.events).toEqual(["moved"]);
+  });
+
+  it("returns to the thread when the server refuses the park", async () => {
+    const park = setup({ parkedBeforeReply: true });
+    park.land();
+    park.reply(failure);
+    await park.run;
+    expect(park.events).toEqual(["moved", "returned"]);
+  });
+
+  it("returns to the thread when the refusal beats the move", async () => {
+    const park = setup({ parkedBeforeReply: true });
+    park.reply(failure);
+    await flushPromises();
+    park.land();
+    await park.run;
+    expect(park.events).toEqual(["moved", "returned"]);
+  });
+
+  it("stays where the user went when a refusal arrives after they moved again", async () => {
+    const park = setup({ parkedBeforeReply: true });
+    park.land();
+    await flushPromises();
+    park.leaveTo("/settings");
+    park.reply(failure);
+    await park.run;
+    expect(park.events).toEqual(["moved"]);
+  });
+
+  it("stays on the thread when a park it waited for is refused", async () => {
+    const park = setup({ parkedBeforeReply: false });
+    park.reply(failure);
+    await park.run;
+    expect(park.events).toEqual([]);
+  });
+});
+
+describe("resolveProjectScopeJumpKeys", () => {
+  const projectKeys = ["pinned-a", "b", "c"];
+
+  it("filters to the project at the pressed number", () => {
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: [], index: 1 })).toEqual(["b"]);
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: ["c"], index: 0 })).toEqual([
+      "pinned-a",
+    ]);
+  });
+
+  it("narrows a multi-project filter to the pressed project", () => {
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: ["b", "c"], index: 1 })).toEqual([
+      "b",
+    ]);
+  });
+
+  it("shows all projects when the pressed project is already the only filter", () => {
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: ["b"], index: 1 })).toEqual([]);
+  });
+
+  it("does nothing for a number past the last project", () => {
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: ["b"], index: 3 })).toBeNull();
   });
 });

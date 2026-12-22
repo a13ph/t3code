@@ -107,6 +107,7 @@ import {
 import { isElectron } from "../env";
 import { groupIconColor } from "../projectIconColors";
 import {
+  projectScopeJumpIndexFromCommand,
   resolveShortcutCommand,
   shortcutLabelForCommand,
   threadJumpCommandForIndex,
@@ -144,10 +145,12 @@ import {
   useThreadActions,
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useNowMinute } from "../hooks/useNowMinute";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
+import { registerJumpToLastThread } from "../jumpToLastThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
@@ -220,9 +223,16 @@ import {
   threadGroupDestinations,
   planSidebarThreadDrop,
   resolveAdjacentThreadId,
+  buildThreadJumpNumbers,
+  resolveLastQueueThreadKey,
+  resolveOldestWaitingThread,
+  parkThenMoveOn,
+  type ParkNavigation,
+  resolveProjectScopeJumpKeys,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
+  resolveSidebarQueueThreadKeys,
   resolveSidebarReorderableThreadKeys,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
@@ -421,6 +431,7 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const WAITING_FIRST_KEY = "t3code:sidebar:waiting-first";
 
 const inboxReturns = createInboxReturnTracker();
 const sortSettled = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
@@ -449,9 +460,12 @@ interface SidebarThreadPartitionInput {
   readonly workingShelfEnabled: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
+  /** Lists threads waiting on the user first in Pinned and Active. */
+  readonly waitingFirst: boolean;
   // Snooze wakes and the Working shelf's exit grace depend on the clock, so the
   // precise snooze-wake tick and the inbox tracker's expiry version are inputs:
   // a new key repartitions without waking the root on every wall-clock minute.
+  // Only the waiting-first order takes the minute, because a wait ages by it.
   readonly clockKey: string;
 }
 
@@ -545,6 +559,7 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
+  readonly waitingFirst: boolean;
 }) {
   const {
     projectScopeKey,
@@ -558,6 +573,7 @@ function useSidebarThreads(input: {
     departingThreadKey,
     folderGroups,
     keepEmptyFolders: keepEmpty,
+    waitingFirst,
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
   // Folders already separate the work, so boring mode has no Working shelf.
@@ -569,6 +585,7 @@ function useSidebarThreads(input: {
   );
   // Minute-quantized clocks would delay second-precise snooze wakes by up to a minute.
   const snoozeWakeClock = useSnoozeWakeClock(threads);
+  const waitingFirstMinute = useNowMinute(waitingFirst);
   const [settledShelfExpanded, setSettledShelfExpanded] = useLocalStorage(
     SETTLED_SHELF_EXPANDED_KEY,
     false,
@@ -609,7 +626,8 @@ function useSidebarThreads(input: {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend: folderGroups !== null,
-    clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+    waitingFirst,
+    clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}:${waitingFirstMinute}`,
   });
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
@@ -756,6 +774,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend,
+    waitingFirst,
   } = input;
   const preciseNow = new Date().toISOString();
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
@@ -767,6 +786,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     delegatedUnderParent,
     workingShelfEnabled,
     sortActiveBySend,
+    waitingFirstAtMs: waitingFirst ? Date.parse(preciseNow) : undefined,
     isWorking: inboxObservation.isWorking,
     inboxReturnAt: inboxObservation.returnedAt,
     sortSettled,
@@ -838,6 +858,8 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
+    usualPinnedThreads: partition.usualPinnedThreads,
+    usualActiveThreads: partition.usualActiveThreads,
     workingThreads: partition.workingThreads,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
@@ -1113,6 +1135,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const groupTintEnabled = useClientSettings((settings) => settings.sidebarThreadGroupTint);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
+  const afterSettleOrSnooze = useClientSettings((settings) => settings.afterSettleOrSnooze);
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
@@ -1458,8 +1481,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
 
+  const [waitingFirst, setWaitingFirst] = useLocalStorage(WAITING_FIRST_KEY, false, Schema.Boolean);
   const {
     pinnedThreads,
+    usualPinnedThreads,
+    usualActiveThreads,
     draggableThreadKeys,
     activeThreads,
     workingThreads,
@@ -1513,6 +1539,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+    waitingFirst,
   });
 
   const setThreadGroups = useSetThreadGroups();
@@ -1645,6 +1672,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const orderedThreadKeysRef = useRef(orderedThreadKeys);
   // Read changing maps/sets through refs so streamed events preserve row callbacks.
   const threadByKeyRef = useRef(threadByKey);
+  const activeThreadsRef = useRef(activeThreads);
   const settledThreadKeysRef = useRef(settledThreadKeys);
   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
 
@@ -1672,6 +1700,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     return mapping;
   })();
+  const alwaysShowJumpHints = useClientSettings((s) => s.sidebarAlwaysShowJumpHints);
+  const jumpNumberByKey = buildThreadJumpNumbers(
+    alwaysShowJumpHints ? orderedRowKeys : [],
+    jumpLabelByKey,
+  );
+  // The cards waiting on the user, top to bottom; the last-chat shortcuts
+  // open the bottom one.
+  const queueThreadKeys = resolveSidebarQueueThreadKeys({
+    waitingFirst,
+    pinnedKeys,
+    activeKeys,
+    usualPinnedKeys: usualPinnedThreads.map(threadShellKey),
+    usualActiveKeys: usualActiveThreads.map(threadShellKey),
+  });
+  const queueThreadKeysRef = useRef(queueThreadKeys);
+  // The unpinned cards as the list shows them, so the waiting-first order applies.
+  const unpinnedThreadKeys = orderedThreadKeys.filter(
+    (threadKey) => sectionByThreadKey.get(threadKey) === "active",
+  );
+  const unpinnedThreadKeysRef = useRef(unpinnedThreadKeys);
 
   const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
@@ -1686,6 +1734,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ...(state ? { state } : {}),
     });
   };
+  const openLastQueueThread = useStableCallback((leavingThreadKey: string | null) => {
+    // Waiting-first puts the next thing to do on top, so go there, past working threads.
+    const targetKey = waitingFirst
+      ? unpinnedThreadKeysRef.current.find((threadKey) => {
+          const thread = threadByKeyRef.current.get(threadKey);
+          return threadKey !== leavingThreadKey && thread && !isThreadWorking(thread);
+        })
+      : resolveLastQueueThreadKey({
+          queueThreadKeys: queueThreadKeysRef.current,
+          leavingThreadKey,
+        });
+    const target = targetKey ? threadByKeyRef.current.get(targetKey) : undefined;
+    if (!target) return false;
+    void navigateToThread(scopeThreadRef(target.environmentId, target.id));
+    return true;
+  });
+  // The composer's send-and-jump shortcut moves on through this.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's last-thread jump in the module-level jumpToLastThread registry
+  useEffect(() => registerJumpToLastThread(openLastQueueThread), [openLastQueueThread]);
 
   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
     clearSelection();
@@ -1886,7 +1953,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadKey: string,
     coParkingKeys?: ReadonlySet<string>,
     wrap = true,
-  ): (() => void) | null => {
+  ): ParkNavigation | null => {
     if (readRouteThreadKey(router) !== threadKey) return null;
     const shell = threadByKeyRef.current.get(threadKey);
     const orderedKeys = orderedThreadKeysRef.current;
@@ -1909,24 +1976,86 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ? [scopeThreadRef(thread.environmentId, thread.id)]
               : [];
           });
-    return () => {
+    const topCardRefs = unpinnedThreadKeysRef.current.flatMap((key) => {
+      const thread = threadByKeyRef.current.get(key);
+      return thread && key !== threadKey && !coParkingKeys?.has(key)
+        ? [scopeThreadRef(thread.environmentId, thread.id)]
+        : [];
+    });
+    // Send-and-next, which does not wrap, always takes the next row.
+    const opensTopCard = wrap && waitingFirst;
+    const opensOldestWaiting = wrap && !waitingFirst && afterSettleOrSnooze === "oldest_waiting";
+    const go = () => {
       // Another client can delete, settle or snooze a candidate while the park is pending.
       const now = new Date().toISOString();
-      const nextRef = nextCardRefs.find((ref) => {
+      const stillWaiting = (ref: ScopedThreadRef) => {
         const thread = readThreadShell(ref);
         return (
           thread !== null &&
           thread.settledOverride !== "settled" &&
           !effectiveSnoozed(thread, { now })
         );
-      });
-      if (nextRef) navigateToThread(nextRef);
-      else if (shell) {
-        void handleNewThread(
+      };
+      // With nothing waiting, oldest-waiting skips the next row, which may be pinned or working.
+      const oldestWaiting = opensOldestWaiting
+        ? resolveOldestWaitingThread({
+            inboxThreads: activeThreadsRef.current,
+            skip: (thread) => {
+              const key = threadShellKey(thread);
+              return (
+                key === threadKey ||
+                coParkingKeys?.has(key) === true ||
+                !stillWaiting(scopeThreadRef(thread.environmentId, thread.id))
+              );
+            },
+            isWorking: inboxReturns.isWorking,
+            returnedAt: inboxReturns.returnedAt,
+          })
+        : null;
+      const nextRef = opensTopCard
+        ? topCardRefs.find((ref) => {
+            const thread = readThreadShell(ref);
+            return stillWaiting(ref) && thread !== null && !isThreadWorking(thread);
+          })
+        : opensOldestWaiting
+          ? oldestWaiting && scopeThreadRef(oldestWaiting.environmentId, oldestWaiting.id)
+          : nextCardRefs.find(stillWaiting);
+      if (nextRef) return navigateToThread(nextRef);
+      if (shell) {
+        return handleNewThread(
           readNewThreadProjectRef(scopeProjectRef(shell.environmentId, shell.projectId)),
         );
-      } else void router.navigate({ to: "/" });
+      }
+      return router.navigate({ to: "/" });
     };
+    return { go };
+  };
+
+  const parkAndMoveOn = async <R extends { readonly _tag: string }>(input: {
+    readonly threadRef: ScopedThreadRef;
+    readonly action: "settle" | "snooze";
+    readonly moveOn: ParkNavigation | null;
+    readonly park: () => Promise<R>;
+  }): Promise<R> => {
+    const threadKey = scopedThreadKey(input.threadRef);
+    const showsParked = () =>
+      shouldNavigateAfterThreadPark({
+        threadKey,
+        currentThreadKey: readRouteThreadKey(router),
+        action: input.action,
+        now: new Date().toISOString(),
+        thread: readThreadShell(input.threadRef),
+      });
+    if (input.moveOn) departRouteThread(threadKey);
+    const result = await parkThenMoveOn({
+      park: input.park,
+      moveOn: input.moveOn,
+      location: () => router.state.location.href,
+      showsParked,
+      returnToThread: () => navigateToThread(input.threadRef),
+    });
+    if (result._tag !== "Success" || !showsParked()) stayOnRouteThread(threadKey);
+    return result;
   };
 
   const attemptSettle = (
@@ -1937,36 +2066,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const threadKey = scopedThreadKey(threadRef);
       if (settlingThreadKeysRef.current.has(threadKey)) return;
       settlingThreadKeysRef.current.add(threadKey);
-      const navigateAfterSettle = planForwardNavigation(threadKey, opts.coSettlingKeys);
-      if (navigateAfterSettle) departRouteThread(threadKey);
-      const result = await settleThread(threadRef);
+      const result = await parkAndMoveOn({
+        threadRef,
+        action: "settle",
+        moveOn: planForwardNavigation(threadKey, opts.coSettlingKeys),
+        park: () => settleThread(threadRef),
+      });
       settlingThreadKeysRef.current.delete(threadKey);
-      if (result._tag === "Failure") {
-        stayOnRouteThread(threadKey);
-        if (!isAtomCommandInterrupted(result)) {
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: gt`Failed to settle thread`,
-              description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
-            }),
-          );
-        }
-        return;
-      }
-      if (
-        shouldNavigateAfterThreadPark({
-          threadKey,
-          currentThreadKey: readRouteThreadKey(router),
-          action: "settle",
-          now: new Date().toISOString(),
-          thread: readThreadShell(threadRef),
-        })
-      ) {
-        navigateAfterSettle?.();
-      } else {
-        stayOnRouteThread(threadKey);
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Failed to settle thread`,
+            description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+          }),
+        );
       }
     })();
   };
@@ -1974,10 +2089,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's settle handler in the module-level settleAndAdvance registry
   useEffect(() => registerSettleAndAdvance(attemptSettleStable), [attemptSettleStable]);
   // Send-and-next stops at the end of the list (new thread) instead of wrapping to the top.
-  const planNextThreadStable = useStableCallback(
-    (threadRef: ScopedThreadRef) =>
-      planForwardNavigation(scopedThreadKey(threadRef), undefined, false) ?? (() => {}),
-  );
+  const planNextThreadStable = useStableCallback((threadRef: ScopedThreadRef) => {
+    const next = planForwardNavigation(scopedThreadKey(threadRef), undefined, false);
+    return () => void next?.go();
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's list order in the module-level advanceToNextThread registry
   useEffect(() => registerAdvanceToNextThread(planNextThreadStable), [planNextThreadStable]);
   const settleThreads = (threadKeys: readonly string[]) => {
@@ -2225,7 +2340,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   useLayoutEffect(() => {
     projectGroupsRef.current = projectGroups;
     orderedThreadKeysRef.current = orderedThreadKeys;
+    queueThreadKeysRef.current = queueThreadKeys;
+    unpinnedThreadKeysRef.current = unpinnedThreadKeys;
     threadByKeyRef.current = threadByKey;
+    activeThreadsRef.current = activeThreads;
     settledThreadKeysRef.current = settledThreadKeys;
     snoozedThreadKeysRef.current = snoozedThreadKeys;
     sectionByThreadKeyRef.current = sectionByThreadKey;
@@ -2652,6 +2770,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (target === null) return null;
     const outline = groupOutlines.get(activeKey);
     if (outline) {
+      if (waitingFirst) return null;
       const pinned = target.section === "pinned";
       const order = pinned ? target.pinnedOrder : target.activeOrder;
       const current = pinned ? pinnedKeys : activeKeys;
@@ -2700,6 +2819,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       reorderableKeys,
       activeOrder: activeKeys,
       activeKeysById,
+      waitingFirst,
     });
     // A pin with no key goes to the top of Pinned, and the thread's group would go with it.
     if (
@@ -2821,23 +2941,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       switch (plan.kind) {
         case "settle": {
           settlingThreadKeysRef.current.add(activeKey);
-          const navigateAfterSettle = planForwardNavigation(activeKey);
-          if (navigateAfterSettle) departRouteThread(activeKey);
-          const settled = await run(settleThread(threadRef), gt`Failed to settle thread`).finally(
-            () => settlingThreadKeysRef.current.delete(activeKey),
-          );
-          if (
-            settled &&
-            shouldNavigateAfterThreadPark({
-              threadKey: activeKey,
-              currentThreadKey: readRouteThreadKey(router),
+          await run(
+            parkAndMoveOn({
+              threadRef,
               action: "settle",
-              now: new Date().toISOString(),
-              thread: readThreadShell(threadRef),
-            })
-          )
-            navigateAfterSettle?.();
-          else stayOnRouteThread(activeKey);
+              moveOn: planForwardNavigation(activeKey),
+              park: () => settleThread(threadRef),
+            }),
+            gt`Failed to settle thread`,
+          ).finally(() => settlingThreadKeysRef.current.delete(activeKey));
           return;
         }
         case "move-active":
@@ -2910,28 +3022,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return { status: "skipped" } as const;
     }
     snoozingThreadKeysRef.current.add(threadKey);
-    const navigateAfterSnooze = planForwardNavigation(threadKey, opts.coSnoozingKeys);
-    if (navigateAfterSnooze) departRouteThread(threadKey);
-    const result = await snoozeThread(threadRef, preset.snoozedUntil);
+    const result = await parkAndMoveOn({
+      threadRef,
+      action: "snooze",
+      moveOn: planForwardNavigation(threadKey, opts.coSnoozingKeys),
+      park: () => snoozeThread(threadRef, preset.snoozedUntil),
+    });
     snoozingThreadKeysRef.current.delete(threadKey);
     if (result._tag === "Failure") {
-      stayOnRouteThread(threadKey);
       return isAtomCommandInterrupted(result)
         ? ({ status: "interrupted" } as const)
         : ({ status: "failure", error: squashAtomCommandFailure(result) } as const);
-    }
-    if (
-      shouldNavigateAfterThreadPark({
-        threadKey,
-        currentThreadKey: readRouteThreadKey(router),
-        action: "snooze",
-        now: new Date().toISOString(),
-        thread: readThreadShell(threadRef),
-      })
-    ) {
-      navigateAfterSnooze?.();
-    } else {
-      stayOnRouteThread(threadKey);
     }
     return { status: "success" } as const;
   };
@@ -3218,12 +3319,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return;
       }
       if (clicked.value === "settle") {
+        // Cleared first: settling the open thread moves on at once and anchors the new row.
+        clearSelection();
         settleThreads(
           actionTargets.map((thread) =>
             scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
           ),
         );
-        clearSelection();
         return;
       }
       if (clicked.value === "mark-unread") {
@@ -3640,7 +3742,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         matchCommand: (candidate) =>
           capture
             ? threadTraversalDirectionFromCommand(candidate) !== null
-            : threadJumpIndexFromCommand(candidate) !== null,
+            : candidate === "thread.jumpLast" ||
+              candidate === "thread.jumpFirstUnpinned" ||
+              threadJumpIndexFromCommand(candidate) !== null,
         readContext: () => threadShortcutContext(routeThreadRef),
       });
       const navigateToRowKey = (targetRowKey: string | null) => {
@@ -3659,7 +3763,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       // bubble phase, because focused widgets (the SSH host suggestions) claim them.
       const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
-      if (traversalDirection === null && jumpIndex === null) return;
+      const jumpLast = !capture && command === "thread.jumpLast";
+      const jumpFirst = !capture && command === "thread.jumpFirstUnpinned";
+      if (traversalDirection === null && jumpIndex === null && !jumpLast && !jumpFirst) return;
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
         navigateToRowKey(
@@ -3668,6 +3774,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             currentThreadId: routeRowKey,
             direction: traversalDirection,
           }),
+        );
+        return;
+      }
+      if (jumpLast) {
+        navigateToRowKey(
+          resolveLastQueueThreadKey({ queueThreadKeys, leavingThreadKey: routeRowThreadKey }),
+        );
+        return;
+      }
+      if (jumpFirst) {
+        navigateToRowKey(
+          unpinnedThreadKeys.find((threadKey) => threadKey !== routeRowThreadKey) ?? null,
         );
         return;
       }
@@ -3688,10 +3806,47 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     navigateToDraft,
     navigateToThread,
     orderedRowKeys,
+    queueThreadKeys,
     routeRowKey,
+    routeRowThreadKey,
     routeThreadRef,
     threadByKey,
+    unpinnedThreadKeys,
   ]);
+
+  // "Filter to project N" counts the picker's project rows; the key of the only scoped
+  // project returns to all projects. Bubble phase, like thread jumps.
+  const onProjectScopeJumpKeyDown = useStableCallback((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.repeat || isCommandPaletteOpen() || isModelPickerOpen()) {
+      return;
+    }
+    if (isInsideKeybindingCapture(event.target)) return;
+    const command = resolveShortcutCommand(event, keybindings, {
+      platform: navigator.platform,
+      // Every command counts, so the usage page's period keys win on that page.
+      readContext: () => ({
+        ...threadShortcutContext(routeThreadRef),
+        usagePageOpen: router.state.location.pathname === "/usage",
+      }),
+    });
+    const index = projectScopeJumpIndexFromCommand(command ?? "");
+    if (index === null) return;
+    const nextKeys = resolveProjectScopeJumpKeys({
+      projectKeys: scopeGroups.map((project) => project.projectKey),
+      scopeKeys: projectScopeKeys,
+      index,
+    });
+    if (nextKeys === null) return;
+    if (blockConfirmationShortcut(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setProjectScopeKeys(nextKeys);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown for the project filter shortcuts
+  useEffect(() => {
+    window.addEventListener("keydown", onProjectScopeJumpKeyDown);
+    return () => window.removeEventListener("keydown", onProjectScopeJumpKeyDown);
+  }, [onProjectScopeJumpKeyDown]);
 
   const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
   const draftJumpLabelById = showJumpHints
@@ -3811,6 +3966,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchResultKeys={searchResultKeys}
               searchHighlight={searchHighlight}
               onClearSearch={clearThreadSearch}
+              waitingFirst={waitingFirst}
+              onToggleWaitingFirst={() => setWaitingFirst((value) => !value)}
             />
           </SidebarGroup>
         }
@@ -4083,6 +4240,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           isRouteThread={routeThreadKey === threadKey}
                           readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
                           jumpLabel={showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null}
+                          jumpNumber={jumpNumberByKey.get(threadKey) ?? null}
                           environmentLabel={environmentLabelById.get(thread.environmentId) ?? null}
                           environmentMachine={
                             environmentMachineById.get(thread.environmentId) ?? "server"

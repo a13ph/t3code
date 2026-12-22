@@ -2,8 +2,10 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
+  type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { inboxActiveOrder } from "@t3tools/client-runtime/state/thread-inbox";
 import { type ThreadListSection } from "@t3tools/client-runtime/state/thread-list";
 import {
   hasUnseenCompletion,
@@ -79,6 +81,70 @@ export function shouldNavigateAfterThreadPark(input: {
       ? input.thread.settledOverride === "settled"
       : effectiveSnoozed(input.thread, { now: input.now }))
   );
+}
+
+/** Where a settle or snooze moves on to; `go` settles once the route has changed. */
+export type ParkNavigation = { readonly go: () => Promise<unknown> | void };
+
+/**
+ * Settles or snoozes the open thread and moves on once it shows parked, which the
+ * optimistic state does before the server replies; otherwise after the server accepts.
+ * A refused park returns to the thread unless the user has left where it moved on to.
+ */
+export async function parkThenMoveOn<R extends { readonly _tag: string }>(input: {
+  readonly park: () => Promise<R>;
+  readonly moveOn: ParkNavigation | null;
+  readonly showsParked: () => boolean;
+  readonly location: () => string;
+  readonly returnToThread: () => void;
+}): Promise<R> {
+  const moveOn = input.moveOn;
+  const go = async () => {
+    await moveOn?.go();
+  };
+  const parking = input.park();
+  if (moveOn === null || !input.showsParked()) {
+    const result = await parking;
+    if (result._tag === "Success" && input.showsParked()) void go().catch(() => {});
+    return result;
+  }
+  // Where the move landed, or null when it failed.
+  const landed = go().then(
+    () => input.location(),
+    () => null,
+  );
+  const result = await parking;
+  if (result._tag !== "Success") {
+    const at = await landed;
+    if (at !== null && input.location() === at) input.returnToThread();
+  }
+  return result;
+}
+
+/**
+ * The inbox thread that has waited longest for the user, for the "Oldest waiting" choice after a
+ * settle or snooze. Inbox keys sort newest return first, so it has the highest one. Read per
+ * thread, because the sorted list places a whole group at its first thread.
+ */
+export function resolveOldestWaitingThread<
+  T extends Pick<
+    EnvironmentThreadShell,
+    "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun"
+  >,
+>(input: {
+  readonly inboxThreads: readonly T[];
+  readonly skip: (thread: T) => boolean;
+  readonly isWorking: (thread: T) => boolean;
+  readonly returnedAt?: (thread: T) => number | undefined;
+}): T | null {
+  const order = inboxActiveOrder(input.returnedAt);
+  let oldest: { readonly thread: T; readonly key: string } | null = null;
+  for (const thread of input.inboxThreads) {
+    if (input.skip(thread) || input.isWorking(thread)) continue;
+    const key = order.key(thread);
+    if (oldest === null || key > oldest.key) oldest = { thread, key };
+  }
+  return oldest?.thread ?? null;
 }
 
 export const THREAD_JUMP_HINT_SHOW_DELAY_MS = 200;
@@ -454,7 +520,8 @@ type SidebarThreadDropPlan =
     }
   | {
       readonly kind: "move-active";
-      readonly order: readonly string[];
+      /** Null when Active places the thread itself. */
+      readonly order: readonly string[] | null;
       readonly assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>;
       readonly unpin: boolean;
       readonly unsettle: boolean;
@@ -569,6 +636,22 @@ export function planSidebarGroupMove(input: {
   return keys && keys.map((orderKey, index) => ({ id: members[index]!, orderKey }));
 }
 
+/**
+ * The thread order the jump-to-last shortcuts walk: the list's usual order, so they
+ * land where they would with the waiting-first order off.
+ */
+export function resolveSidebarQueueThreadKeys(input: {
+  readonly waitingFirst: boolean;
+  readonly pinnedKeys: readonly string[];
+  readonly activeKeys: readonly string[];
+  readonly usualPinnedKeys: readonly string[];
+  readonly usualActiveKeys: readonly string[];
+}): string[] {
+  return input.waitingFirst
+    ? [...input.usualPinnedKeys, ...input.usualActiveKeys]
+    : [...input.pinnedKeys, ...input.activeKeys];
+}
+
 export function planSidebarThreadDrop(input: {
   readonly activeKey: string;
   readonly activeSection: SidebarSection;
@@ -584,6 +667,11 @@ export function planSidebarThreadDrop(input: {
   readonly reorderableKeys: ReadonlySet<string>;
   readonly activeOrder: readonly string[];
   readonly activeKeysById: ReadonlyMap<string, string | null | undefined>;
+  /**
+   * The waiting-first order is not the stored one, so a drop writes no order keys: rows move
+   * into Active or Settled, but do not reorder or pin.
+   */
+  readonly waitingFirst?: boolean;
 }): SidebarThreadDropPlan {
   const {
     activeKey,
@@ -602,6 +690,17 @@ export function planSidebarThreadDrop(input: {
   if (activeSection === "working" || target.stays) return { kind: "none" };
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
     return { kind: "none" };
+  }
+  if (input.waitingFirst && target.section !== "settled") {
+    if (target.section === "pinned" || activeSection === "active") return { kind: "none" };
+    return {
+      kind: "move-active",
+      order: null,
+      assignments: [],
+      unpin: activePinned,
+      unsettle: activeSettled,
+      unsnooze: activeSection === "snoozed",
+    };
   }
   // With an heir, a drop that keeps the thread order still writes keys: see `arrange`.
   const arrange = (
@@ -893,6 +992,7 @@ type ThreadStatusInput = Pick<
   | "runtime"
   | "connectionPhase"
   | "remoteWorking"
+  | "latestReplyAsks"
 > & {
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
@@ -1117,6 +1217,39 @@ export function orderItemsByPreferredIds<TItem, TId>(input: {
   return [...ordered, ...remaining];
 }
 
+/**
+ * The digit each of the first nine rows shows when jump numbers are always
+ * on. A row gets one only while its jump command has a shortcut, so the
+ * digit never promises a key that does nothing.
+ */
+export function buildThreadJumpNumbers(
+  orderedThreadKeys: readonly string[],
+  jumpLabelByKey: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  const numbers = new Map<string, string>();
+  for (const [index, threadKey] of orderedThreadKeys.slice(0, 9).entries()) {
+    if (jumpLabelByKey.has(threadKey)) numbers.set(threadKey, String(index + 1));
+  }
+  return numbers;
+}
+
+/**
+ * The thread the "last chat" shortcuts open: the bottom card of the queue
+ * (pinned, then active threads; never working, snoozed or settled ones),
+ * which in time order is the oldest thread waiting on the user. The thread
+ * being left is skipped, so the shortcut always moves somewhere else.
+ */
+export function resolveLastQueueThreadKey(input: {
+  queueThreadKeys: readonly string[];
+  leavingThreadKey: string | null;
+}): string | null {
+  for (let index = input.queueThreadKeys.length - 1; index >= 0; index -= 1) {
+    const threadKey = input.queueThreadKeys[index];
+    if (threadKey !== undefined && threadKey !== input.leavingThreadKey) return threadKey;
+  }
+  return null;
+}
+
 export function resolveAdjacentThreadId<T>(input: {
   threadIds: readonly T[];
   currentThreadId: T | null;
@@ -1234,6 +1367,21 @@ export function pullRequestMatchesSearchQuery(
 
 export const ADD_PROJECT_SCOPE_ITEM_VALUE = "add-project";
 
+/**
+ * The scope a "filter to project N" shortcut sets. N counts the picker's project rows,
+ * so pinned projects take the low numbers. Pressing the key of the only scoped project
+ * returns to all projects. Null when no project sits at N.
+ */
+export function resolveProjectScopeJumpKeys(input: {
+  readonly projectKeys: readonly string[];
+  readonly scopeKeys: readonly string[];
+  readonly index: number;
+}): readonly string[] | null {
+  const key = input.projectKeys[input.index];
+  if (key === undefined) return null;
+  return input.scopeKeys.length === 1 && input.scopeKeys[0] === key ? [] : [key];
+}
+
 interface SidebarProjectScopeMenuState {
   readonly open: boolean;
   readonly query: string;
@@ -1278,13 +1426,16 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
+  const awaitingInput = {
+    label: msg("Awaiting Input"),
+    colorClass: "text-indigo-600 dark:text-indigo-300/90",
+    dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
+    pulse: false,
+  };
   if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
-    return {
-      label: waitsOnlyOnUserAction(thread) ? msg("Needs you") : msg("Awaiting Input"),
-      colorClass: "text-indigo-600 dark:text-indigo-300/90",
-      dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
-      pulse: false,
-    };
+    return waitsOnlyOnUserAction(thread)
+      ? { ...awaitingInput, label: msg("Needs you") }
+      : awaitingInput;
   }
 
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
@@ -1353,6 +1504,10 @@ export function resolveThreadStatusPill(input: {
       dotClass: "bg-red-500 dark:bg-red-300/90",
       pulse: false,
     };
+  }
+
+  if (thread.latestReplyAsks === true && thread.runtime?.status !== "failed") {
+    return awaitingInput;
   }
 
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return waiting;

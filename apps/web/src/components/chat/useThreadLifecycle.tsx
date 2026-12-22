@@ -36,7 +36,8 @@ import {
   isBackgroundWorkStopPending,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { useMarkThreadVisited, useThreadActions } from "../../hooks/useThreadActions";
-import { settleAndAdvance } from "../../settleAndAdvance";
+import { settleAndAdvance, snoozeAndAdvance } from "../../settleAndAdvance";
+import { pickSnoozeChoice } from "../snoozeShortcut";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
 import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "./composerFocusRedirect";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -208,7 +209,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const navigate = useNavigate();
   const view = useOwnerWindow();
   const router = useRouter();
-  const { settleThread, pinThread, confirmAndUnpinThread, markThreadUnread } = useThreadActions();
+  const { settleThread, snoozeThread, pinThread, confirmAndUnpinThread, markThreadUnread } =
+    useThreadActions();
   const returnToMainWindow = useReturnToMainWindow();
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const canTriageThread = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
@@ -834,6 +836,32 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       }).then((result) => {
         const toast = titleRegenerationToast([result], messages);
         if (toast) toastManager.add(toast);
+      });
+    },
+    "thread.snooze": ({ event }) => {
+      const doc = eventDocument(event);
+      if (doc.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
+      if (!threadTriagePermitted(environmentId)) return false;
+      if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
+      // Snoozed: the same key wakes it, as the thread menu's Wake item does.
+      if (activeThreadSnoozed) {
+        void handleUnsnoozeActiveThread();
+        return;
+      }
+      const threadRef = activeThreadRef;
+      const headerRect = doc.querySelector("[data-thread-title-chevron]")?.getBoundingClientRect();
+      void pickSnoozeChoice(
+        headerRect
+          ? { x: headerRect.left, y: headerRect.bottom + 4 }
+          : { x: Math.round((doc.defaultView ?? window).innerWidth / 2), y: 64 },
+        getClientSettings().timestampFormat,
+        threadRef.environmentId,
+        messages,
+      ).then((choice) => {
+        if (!choice || snoozeAndAdvance(threadRef, choice)) return;
+        void snoozeThread(threadRef, choice.snoozedUntil).then(
+          toastThreadActionFailure(messages(msg("Failed to snooze thread"))),
+        );
       });
     },
   } satisfies ChatShortcutCommands;
