@@ -178,7 +178,6 @@ export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
       const attachment = panel.kind === "file" ? panel.attachment : undefined;
       return {
         panel,
-        attachment,
         key: `${filePanelEnvironmentId(panel, props.environmentId)}:${
           attachment
             ? `attachment:${attachment.id}`
@@ -192,7 +191,7 @@ export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
   return (
     <>
       <SelectedSurface key="selected" {...props} />
-      {panels.map(({ panel, attachment, key }) => {
+      {panels.map(({ panel, key }) => {
         const shown = panel.id === surface?.id;
         return (
           // The wrapper is there for every file panel, shown or not, so keeping a document
