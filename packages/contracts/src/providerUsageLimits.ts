@@ -110,7 +110,7 @@ export const UsageLimitSourceSnapshot = Schema.Struct({
   id: UsageLimitSourceId,
   kind: Schema.Literals(["cliproxy", "http"]),
   label: TrimmedNonEmptyString,
-  /** Origin of the hub, which also serves the agents sent through it. */
+  /** Origin agents send turns to: the hub's own, or its configured proxy's. */
   origin: Schema.optional(TrimmedNonEmptyString),
   /** Origin and base path of the hub, which tell apart hubs served from one origin. */
   endpoint: Schema.optional(TrimmedNonEmptyString),
