@@ -7539,5 +7539,10 @@
   "8e371011c030c973": ["+", ["percent"], "% em ", ["duration"]],
   "69b9a667f6add019": ["Referência em ", ["source"]],
   "b1775a9d025d8599": "Redefinição anunciada",
-  "3a369c92e3d394e0": "Use o que resta antes da redefinição e guarde as redefinições acumuladas."
+  "3a369c92e3d394e0": "Use o que resta antes da redefinição e guarde as redefinições acumuladas.",
+  "f23a06a176ccd534": "Rolagem",
+  "0af4422e60fc7c91": "Ficar no lugar enquanto o agente responde",
+  "96322f070debfc8f": "Depois de enviar uma mensagem ou responder a uma pergunta, o chat mantém a posição até você rolar até o fim.",
+  "44ece6b986b30cbc": "ficar no lugar",
+  "2936e275bdf08775": "rolagem automática"
 }

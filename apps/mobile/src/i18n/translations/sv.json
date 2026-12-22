@@ -7335,5 +7335,10 @@
   "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]],
   "69b9a667f6add019": ["Referens i ", ["source"]],
   "b1775a9d025d8599": "Återställning utannonserad",
-  "3a369c92e3d394e0": "Använd det som är kvar före återställningen och spara dina sparade återställningar."
+  "3a369c92e3d394e0": "Använd det som är kvar före återställningen och spara dina sparade återställningar.",
+  "f23a06a176ccd534": "Rullning",
+  "0af4422e60fc7c91": "Stanna kvar medan agenten svarar",
+  "96322f070debfc8f": "När du har skickat ett meddelande eller svarat på en fråga ligger chatten kvar tills du rullar till slutet.",
+  "44ece6b986b30cbc": "stanna kvar",
+  "2936e275bdf08775": "automatisk rullning"
 }

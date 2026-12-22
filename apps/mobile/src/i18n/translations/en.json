@@ -7083,5 +7083,10 @@
   "8e371011c030c973": ["+", ["percent"], "% in ", ["duration"]],
   "69b9a667f6add019": ["Reference in ", ["source"]],
   "b1775a9d025d8599": "Reset announced",
-  "3a369c92e3d394e0": "Use what is left before the reset, and keep banked resets."
+  "3a369c92e3d394e0": "Use what is left before the reset, and keep banked resets.",
+  "f23a06a176ccd534": "Scrolling",
+  "0af4422e60fc7c91": "Stay put while the agent replies",
+  "96322f070debfc8f": "After you send a message or answer a question, the chat keeps its place until you scroll to the end.",
+  "44ece6b986b30cbc": "stay put",
+  "2936e275bdf08775": "auto-scroll"
 }

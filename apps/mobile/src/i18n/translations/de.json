@@ -7735,5 +7735,10 @@
   "8e371011c030c973": ["+", ["percent"], " % in ", ["duration"]],
   "69b9a667f6add019": ["Referenz in ", ["source"]],
   "b1775a9d025d8599": "Reset angekündigt",
-  "3a369c92e3d394e0": "Verbrauche den Rest vor dem Reset und behalte angesparte Resets."
+  "3a369c92e3d394e0": "Verbrauche den Rest vor dem Reset und behalte angesparte Resets.",
+  "f23a06a176ccd534": "Scrollen",
+  "0af4422e60fc7c91": "An Ort und Stelle bleiben, während der Agent antwortet",
+  "96322f070debfc8f": "Nachdem du eine Nachricht gesendet oder eine Frage beantwortet hast, behält der Chat seine Position, bis du ans Ende scrollst.",
+  "44ece6b986b30cbc": "stehen bleiben",
+  "2936e275bdf08775": "automatisches Scrollen"
 }

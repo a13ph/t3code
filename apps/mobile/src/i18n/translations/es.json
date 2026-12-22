@@ -7575,5 +7575,10 @@
   "8e371011c030c973": ["+", ["percent"], " % en ", ["duration"]],
   "69b9a667f6add019": ["Referencia en ", ["source"]],
   "b1775a9d025d8599": "Restablecimiento anunciado",
-  "3a369c92e3d394e0": "Usa lo que queda antes del restablecimiento y guarda los restablecimientos acumulados."
+  "3a369c92e3d394e0": "Usa lo que queda antes del restablecimiento y guarda los restablecimientos acumulados.",
+  "f23a06a176ccd534": "Desplazamiento",
+  "0af4422e60fc7c91": "No moverse mientras responde el agente",
+  "96322f070debfc8f": "Después de enviar un mensaje o responder una pregunta, el chat mantiene su posición hasta que te desplazas hasta el final.",
+  "44ece6b986b30cbc": "quedarse quieto",
+  "2936e275bdf08775": "desplazamiento automático"
 }

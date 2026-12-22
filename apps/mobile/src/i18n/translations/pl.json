@@ -8192,5 +8192,10 @@
   "8e371011c030c973": ["+", ["percent"], "% za ", ["duration"]],
   "69b9a667f6add019": ["Odwołanie w ", ["source"]],
   "b1775a9d025d8599": "Zapowiedziano reset",
-  "3a369c92e3d394e0": "Wykorzystaj resztę limitu przed resetem i zachowaj odłożone resety."
+  "3a369c92e3d394e0": "Wykorzystaj resztę limitu przed resetem i zachowaj odłożone resety.",
+  "f23a06a176ccd534": "Przewijanie",
+  "0af4422e60fc7c91": "Nie przewijaj, gdy agent odpowiada",
+  "96322f070debfc8f": "Po wysłaniu wiadomości lub udzieleniu odpowiedzi na pytanie czat pozostaje w miejscu, dopóki nie przewiniesz na koniec.",
+  "44ece6b986b30cbc": "pozostań w miejscu",
+  "2936e275bdf08775": "automatyczne przewijanie"
 }
