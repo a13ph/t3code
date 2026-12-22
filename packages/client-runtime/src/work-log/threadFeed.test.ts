@@ -1,4 +1,5 @@
 import {
+  ChatAttachmentId,
   CheckpointId,
   CheckpointScopeId,
   EnvironmentId,
@@ -35,6 +36,7 @@ import {
   deriveThreadFeedPresentation,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
+  threadFeedQuestionAnswers,
   type ThreadFeedCache,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -875,6 +877,275 @@ describe("buildThreadFeed", () => {
     },
   );
 
+  it("marks replaced replies inside an opened fold", () => {
+    const reply = (id: string, text: string, ordinal: number) =>
+      projected(
+        {
+          ...assistantMessage(`2026-06-20T00:00:0${ordinal}.000Z`),
+          ...base(id, `2026-06-20T00:00:0${ordinal}.000Z`, ordinal),
+          type: "assistant_message",
+          messageId: MessageId.make(`message-${id}`),
+          text,
+          streaming: false,
+        },
+        ordinal,
+      );
+    const feed = buildThreadFeed([
+      projected(userMessage("2026-06-20T00:00:00.000Z"), 0),
+      reply("report", "Context. A or B?", 1),
+      projected(
+        {
+          ...base("ask", "2026-06-20T00:00:02.000Z", 2),
+          status: "failed",
+          type: "dynamic_tool",
+          toolName: "AskUserQuestion",
+          input: {},
+          output: { text: "Refused by hook" },
+        },
+        2,
+      ),
+      reply("resent", "Summary: done\nContext. A or B?", 3),
+      projected(command("2026-06-20T00:00:04.000Z"), 4),
+      reply("kept", "Unrelated", 5),
+      reply("final", "Summary: done\nContext. A or B?", 6),
+    ]);
+    const replaced = (expandedWorkGroupIds: ReadonlySet<string>) =>
+      deriveThreadFeedPresentation(feed, null, new Set([runId]), expandedWorkGroupIds).flatMap(
+        (entry) =>
+          entry.type === "message" && entry.replacedReply
+            ? [[entry.message.text, entry.replacedReply.expanded]]
+            : [],
+      );
+    expect(replaced(new Set())).toEqual([
+      ["Context. A or B?", false],
+      ["Summary: done\nContext. A or B?", false],
+    ]);
+    const groupId = deriveThreadFeedPresentation(feed, null, new Set([runId])).find(
+      (entry) => entry.replacedReply,
+    )?.replacedReply?.groupId;
+    expect(replaced(new Set([groupId!]))[0]).toEqual(["Context. A or B?", true]);
+  });
+
+  // Claude's reply is marked final when a Stop hook stops it; the hook then
+  // has it send the reply again with fixes.
+  const brief =
+    "Three fixes, ranked.\n1. The parser accepts tabs\n2. The cache drops stale keys\n3. The tests run in parallel";
+  it.each([
+    ["the same first line", brief, true],
+    ["a fixed first line", brief.replace("ranked.", "ranked by cost."), true],
+    ["different text", "Picked the parser first, since it costs least.", false],
+  ])(
+    "after a Stop hook, a later reply with %s folds the final reply only when it restates it",
+    (_, resent, folds) => {
+      const at = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
+      const reply = (id: string, text: string, ordinal: number, final: boolean) => ({
+        ...assistantMessage(at(ordinal)),
+        ...base(id, at(ordinal), ordinal),
+        type: "assistant_message" as const,
+        messageId: MessageId.make(`message-${id}`),
+        text,
+        streaming: false,
+        ...(final ? { phase: "final_answer" as const } : {}),
+      });
+      const stopHook: OrchestrationV2TurnItem = {
+        ...base("stop-hook", at(3), 3),
+        type: "notification",
+        source: { kind: "system" },
+        outcome: "updated",
+        summary: "Stop hook asked Claude to continue",
+      };
+      const feed = buildThreadFeed(
+        [
+          userMessage(at(0)),
+          command(at(1)),
+          reply("first", brief, 2, true),
+          stopHook,
+          reply("resent", resent, 4, false),
+        ].map((item, index) => projected(item, index)),
+      );
+      const present = (
+        expandedRunIds: ReadonlySet<RunId>,
+        toolCallVisibility?: "zen",
+      ): ReadonlyArray<ThreadFeedEntry> =>
+        deriveThreadFeedPresentation(
+          feed,
+          null,
+          expandedRunIds,
+          new Set(),
+          null,
+          false,
+          undefined,
+          toolCallVisibility ? { toolCallVisibility, revealedMessageId: null } : undefined,
+        );
+      const isFirst = (entry: ThreadFeedEntry) =>
+        entry.type === "message" && entry.message.id === MessageId.make("message-first");
+      expect(present(new Set()).some(isFirst)).toBe(!folds);
+      expect(present(new Set(), "zen").some(isFirst)).toBe(!folds);
+      expect(present(new Set([runId])).find(isFirst)?.replacedReply !== undefined).toBe(folds);
+    },
+  );
+
+  it("keeps the final reply when only a reply inside the fold restates it", () => {
+    const at = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
+    const reply = (id: string, text: string, ordinal: number, final: boolean) => ({
+      ...assistantMessage(at(ordinal)),
+      ...base(id, at(ordinal), ordinal),
+      type: "assistant_message" as const,
+      messageId: MessageId.make(`message-${id}`),
+      text,
+      streaming: false,
+      ...(final ? { phase: "final_answer" as const } : {}),
+    });
+    const stopHook: OrchestrationV2TurnItem = {
+      ...base("stop-hook", at(3), 3),
+      type: "notification",
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: "Stop hook asked Claude to continue",
+    };
+    const feed = buildThreadFeed(
+      [
+        userMessage(at(0)),
+        command(at(1)),
+        reply("first", brief, 2, true),
+        stopHook,
+        reply("restated", brief, 4, false),
+        command(at(5)),
+        reply("done", "Done.", 6, false),
+      ].map((item, index) => projected(item, index)),
+    );
+    const shown = deriveThreadFeedPresentation(feed, null, new Set(), new Set(), null, false);
+    expect(
+      shown.some(
+        (entry) => entry.type === "message" && entry.message.id === MessageId.make("message-first"),
+      ),
+    ).toBe(true);
+  });
+
+  describe("a report sent with send_to_user", () => {
+    const at = (ordinal: number) => `2026-06-20T00:00:0${ordinal}.000Z`;
+    const sent = (id: string, text: string, ordinal: number) =>
+      projected(
+        {
+          ...base(id, at(ordinal), ordinal),
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__send_to_user",
+          status: "completed",
+          input: {},
+          output: [{ type: "text", text: JSON.stringify({ sentMessage: text }) }],
+        },
+        ordinal,
+      );
+    const refusedAsk = (id: string, ordinal: number) =>
+      projected(
+        {
+          ...base(id, at(ordinal), ordinal),
+          status: "failed",
+          type: "dynamic_tool",
+          toolName: "AskUserQuestion",
+          input: {},
+          output: { text: "Refused by hook" },
+        },
+        ordinal,
+      );
+    const answeredAsk = (ordinal: number) => {
+      const requestId = RuntimeRequestId.make("sent-report-question");
+      return projected(
+        {
+          ...base("answered-ask", at(ordinal), ordinal),
+          type: "user_input_request",
+          requestId,
+          questions: [],
+          questionAnswer: {
+            requestId,
+            questionTextById: { pick: "A or B?" },
+            answers: { pick: "A" },
+            attachmentsByQuestionId: {},
+          },
+        },
+        ordinal,
+      );
+    };
+    const final = (ordinal: number) =>
+      projected(
+        {
+          ...assistantMessage(at(ordinal)),
+          ...base("final", at(ordinal), ordinal),
+          type: "assistant_message",
+          messageId: MessageId.make("message-final"),
+          text: "Picked A.",
+          streaming: false,
+        },
+        ordinal,
+      );
+    const report = "Report for the team.\nThe parser broke on line four. A or B?";
+    const sentRows = (rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed([projected(userMessage(at(0)), 0), ...rows]),
+        null,
+        new Set(),
+      ).flatMap((entry) =>
+        entry.type === "sent-message"
+          ? [[entry.text, entry.replacedReply?.expanded ?? "shown"] as const]
+          : [],
+      );
+
+    it.each([
+      [
+        "resent whole after a refused question",
+        [sent("report", report, 1), refusedAsk("ask-1", 2), sent("resent", report, 3)],
+      ],
+      [
+        "resent between two refused questions",
+        [
+          refusedAsk("ask-1", 1),
+          sent("report", report, 2),
+          refusedAsk("ask-2", 3),
+          sent("resent", report, 4),
+        ],
+      ],
+    ])("shows once when %s", (_, rows) => {
+      expect(sentRows([...rows, answeredAsk(5), final(6)])).toEqual([[report, "shown"]]);
+    });
+
+    it("shows the folded copy as a replaced reply when its fold is opened", () => {
+      const feed = buildThreadFeed([
+        projected(userMessage(at(0)), 0),
+        sent("report", report, 1),
+        refusedAsk("ask-1", 2),
+        sent("resent", report, 3),
+        answeredAsk(4),
+        final(5),
+      ]);
+      const opened = (expandedWorkGroupIds: ReadonlySet<string>) =>
+        deriveThreadFeedPresentation(feed, null, new Set([runId]), expandedWorkGroupIds).flatMap(
+          (entry) =>
+            entry.type === "sent-message" ? [entry.replacedReply?.expanded ?? "shown"] : [],
+        );
+      expect(opened(new Set())).toEqual([false, "shown"]);
+      const groupId = deriveThreadFeedPresentation(feed, null, new Set([runId])).find(
+        (entry) => entry.type === "sent-message" && entry.replacedReply,
+      )?.replacedReply?.groupId;
+      expect(opened(new Set([groupId!]))).toEqual([true, "shown"]);
+    });
+
+    it("keeps two different reports around a refused question", () => {
+      const other = "Second report.\nA different finding.";
+      expect(
+        sentRows([
+          sent("report", report, 1),
+          refusedAsk("ask-1", 2),
+          sent("other", other, 3),
+          answeredAsk(4),
+          final(5),
+        ]),
+      ).toEqual([
+        [report, "shown"],
+        [other, "shown"],
+      ]);
+    });
+  });
+
   it("returns the cached feed when its rows have not changed", () => {
     const message = (id: string, role: "user" | "assistant"): OrchestrationV2TurnItem => ({
       ...(role === "user" ? userMessage() : assistantMessage()),
@@ -940,6 +1211,46 @@ describe("buildThreadFeed", () => {
       ).toEqual(["message", "run-fold", "activity-group", "activity-group", "message"]);
     },
   );
+
+  it("keeps a question and the text before it outside settled work when no answer came", () => {
+    const reply = (id: string, ordinal: number): OrchestrationV2TurnItem => ({
+      ...assistantMessage(),
+      ...base(id, `2026-06-20T00:00:0${ordinal}.000Z`, ordinal),
+      type: "assistant_message",
+      messageId: MessageId.make(id),
+      text: id,
+      streaming: false,
+    });
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(reply("narration", 1), 1),
+      projected(command("2026-06-20T00:00:02.000Z"), 2),
+      projected(reply("lead-in", 3), 3),
+      projected(
+        {
+          ...base("question", "2026-06-20T00:00:04.000Z", 4),
+          type: "user_input_request",
+          requestId: RuntimeRequestId.make("question"),
+          questions: [],
+        },
+        4,
+      ),
+      projected(
+        { ...command("2026-06-20T00:00:05.000Z"), id: TurnItemId.make("after"), ordinal: 5 },
+        5,
+      ),
+      projected(reply("final", 6), 6),
+    ]);
+    expect(
+      deriveThreadFeedPresentation(feed, null, new Set()).flatMap((entry) =>
+        entry.type === "message" && entry.message.role === "assistant"
+          ? [entry.message.text]
+          : entry.type === "activity-group"
+            ? entry.activities.map(({ projectedItem }) => String(projectedItem.item.id))
+            : [],
+      ),
+    ).toEqual(["lead-in", "question", "final"]);
+  });
 
   it("omits cached tool output and patch bodies from expanded and copied activity", () => {
     const rawOutput = "RAW_TOOL_OUTPUT";
@@ -2166,6 +2477,179 @@ describe("buildThreadFeed", () => {
       "wake",
       "thinking:",
     ]);
+  });
+
+  describe("an answered question drawn as the user's reply", () => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const requestId = RuntimeRequestId.make("bubble-question");
+    const screenshot = {
+      type: "image" as const,
+      id: ChatAttachmentId.make("bubble-screenshot"),
+      name: "screen.png",
+      mimeType: "image/png",
+      sizeBytes: 10,
+    };
+    const questions = [
+      {
+        id: "scope",
+        header: "Scope",
+        question: "Which color?",
+        options: [{ label: "Blue", description: "A cool tone", value: "blue" }],
+      },
+      {
+        id: "notes",
+        header: "Notes",
+        question: "Anything else?",
+        options: [{ label: "Nothing", description: "Go ahead" }],
+        allowCustomAnswer: true,
+      },
+      {
+        id: "screen",
+        header: "Screenshot",
+        question: "What does it look like?",
+        options: [{ label: "Skip", description: "No screenshot" }],
+      },
+    ];
+    type Answer = "answered" | "pending" | "empty";
+    const question = (answer: Answer): OrchestrationV2TurnItem => ({
+      ...base("question", at(3), 2),
+      ...(answer === "pending" ? { status: "waiting" as const, completedAt: null } : {}),
+      type: "user_input_request",
+      requestId,
+      questions,
+      ...(answer === "pending"
+        ? {}
+        : {
+            questionAnswer: {
+              requestId,
+              questionTextById: Object.fromEntries(questions.map((q) => [q.id, q.question])),
+              // "Other" is the free text the user typed instead of picking an option.
+              answers: answer === "answered" ? { scope: "blue", notes: "Use a matte finish" } : {},
+              attachmentsByQuestionId: answer === "answered" ? { screen: [screenshot] } : {},
+            },
+          }),
+    });
+    const turn = (answer: Answer) => [
+      userMessage(at(1)),
+      { ...command(at(2)), id: TurnItemId.make("before") },
+      question(answer),
+      ...(answer === "pending"
+        ? []
+        : [
+            { ...command(at(4)), id: TurnItemId.make("after"), ordinal: 3 },
+            { ...assistantMessage(at(5)), ordinal: 4 },
+          ]),
+    ];
+    const rows = (answer: Answer, toolCallVisibility: "showAll" | "hideAll" | "zen") =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed(turn(answer).map((item, index) => projected(item, index))),
+        answer === "pending"
+          ? { runId, status: "running", startedAt: at(1), completedAt: null }
+          : null,
+        new Set(),
+        new Set(),
+        answer === "pending" ? at(1) : null,
+        false,
+        undefined,
+        { toolCallVisibility, revealedMessageId: null },
+      );
+    const bubbles = (feed: ReadonlyArray<ThreadFeedEntry>) =>
+      feed.flatMap((entry) => {
+        const answers = entry.type === "activity-group" ? threadFeedQuestionAnswers(entry) : null;
+        return answers === null ? [] : [answers];
+      });
+
+    it.each(["showAll", "hideAll", "zen"] as const)(
+      "lists each question and answer in one bubble (%s)",
+      (visibility) => {
+        expect(bubbles(rows("answered", visibility))).toEqual([
+          [
+            {
+              id: "scope",
+              question: "Which color?",
+              text: "Blue",
+              attachments: [],
+            },
+            {
+              id: "notes",
+              question: "Anything else?",
+              text: "Use a matte finish",
+              attachments: [],
+            },
+            {
+              id: "screen",
+              question: "What does it look like?",
+              text: "",
+              attachments: [screenshot],
+            },
+          ],
+        ]);
+      },
+    );
+
+    it("stays a bubble after the fold of a settled turn", () => {
+      const feed = rows("answered", "showAll");
+      const fold = feed.findIndex((entry) => entry.type === "run-fold");
+      const bubble = feed.findIndex(
+        (entry) => entry.type === "activity-group" && threadFeedQuestionAnswers(entry) !== null,
+      );
+      expect(fold).toBeGreaterThanOrEqual(0);
+      expect(bubble).toBeGreaterThan(fold);
+    });
+
+    it.each(["showAll", "hideAll", "zen"] as const)(
+      "draws no bubble for a question still waiting (%s)",
+      (visibility) => {
+        expect(bubbles(rows("pending", visibility))).toEqual([]);
+      },
+    );
+
+    it("draws the answer once when it was sent later as its own message", () => {
+      const lateAnswer: OrchestrationV2TurnItem = {
+        ...userMessage(at(9)),
+        id: TurnItemId.make("late-answer"),
+        runId: RunId.make("run-later"),
+        ordinal: 5,
+        messageId: MessageId.make(`async-answer:${requestId}`),
+        text: "> Which color?\n\nBlue",
+      };
+      const items = [...turn("answered"), lateAnswer].map((item, index) => projected(item, index));
+      const feed = buildThreadFeed(items);
+      expect(bubbles(feed)).toEqual([]);
+      expect(
+        feed.filter((entry) => entry.type === "message" && entry.id === lateAnswer.messageId),
+      ).toHaveLength(1);
+      // Without the later message the same question is a bubble.
+      expect(bubbles(buildThreadFeed(items.slice(0, -1)))).toHaveLength(1);
+    });
+
+    it("returns the cached feed for unchanged rows when an answer was sent later", () => {
+      const lateAnswer: OrchestrationV2TurnItem = {
+        ...userMessage(at(9)),
+        id: TurnItemId.make("late-answer"),
+        runId: RunId.make("run-later"),
+        ordinal: 5,
+        messageId: MessageId.make(`async-answer:${requestId}`),
+        text: "> Which color?\n\nBlue",
+      };
+      const items = [...turn("answered"), lateAnswer].map((item, index) => projected(item, index));
+      const cache = createThreadFeedCache();
+      const feed = buildThreadFeed(items, { cache });
+      expect(bubbles(feed)).toEqual([]);
+      expect(buildThreadFeed(items, { cache })).toBe(feed);
+    });
+
+    it("keeps the row for a question closed with no answer", () => {
+      const feed = rows("empty", "showAll");
+      expect(bubbles(feed)).toEqual([]);
+      expect(
+        feed.some(
+          (entry) =>
+            entry.type === "activity-group" &&
+            entry.activities.some((activity) => activity.projectedItem.item.id === "question"),
+        ),
+      ).toBe(true);
+    });
   });
 });
 

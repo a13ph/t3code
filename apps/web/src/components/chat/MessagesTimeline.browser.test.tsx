@@ -878,6 +878,32 @@ describe("MessagesTimeline work rows", () => {
     });
   });
 
+  it("opens a notice holding a thread link into its markdown body", async () => {
+    setup();
+    const message =
+      "UserPromptSubmit operation blocked by hook:\nBlocked by a test hook. See [Other thread](t3-thread://v1/other-thread)";
+    await using screen = await renderTimeline(
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          v2Item("system_notice", {
+            id: "hook-block",
+            title: message,
+            message,
+            updatedAt: DateTime.makeUnsafe(CREATED_AT),
+          }),
+        ],
+        optimisticMessages: [],
+      }),
+    );
+    const toggle = screen.button(/^UserPromptSubmit operation blocked by hook/);
+    await click(toggle);
+    const details = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    await vi.waitFor(() => {
+      expect(details?.textContent).toContain("Other thread");
+      expect(details?.textContent).not.toContain("t3-thread://");
+    });
+  });
+
   it.each([
     {
       provider: "Cursor SDK",
@@ -967,7 +993,7 @@ describe("MessagesTimeline work rows", () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
-  it("shows empty answers to a question in the row and its details", async () => {
+  it("shows empty answers to a question under their questions", async () => {
     setup();
     await using screen = await renderTimeline(
       deriveTimelineEntriesFromVisibleTurnItems({
@@ -1001,10 +1027,11 @@ describe("MessagesTimeline work rows", () => {
         optimisticMessages: [],
       }),
     );
-    const row = screen.button(/Which target\?/);
-    expect(row.textContent).toContain("Submit empty value · None selected");
-    await click(row);
-    await vi.waitFor(() => expect(screen.text()).toContain("Which extras?None selected"));
+    await vi.waitFor(() => {
+      const bubble = document.querySelector("[data-question-answer]")?.textContent;
+      expect(bubble).toMatch(/Which target\?\s*Submit empty value/);
+      expect(bubble).toMatch(/Which extras\?\s*None selected/);
+    });
   });
 });
 
@@ -2023,6 +2050,43 @@ describe("MessagesTimeline agent messages", () => {
     expect(
       range.startContainer.parentElement?.closest("[data-thread-find-highlights]"),
     ).not.toBeNull();
+  });
+});
+
+describe("MessagesTimeline replaced replies", () => {
+  const runId = RunId.make("run-replaced");
+  const entries = [
+    message("A question", { runId }, "question"),
+    message("the cited answer", { role: "assistant", runId }, "cited"),
+    work("work-replaced", { runId, label: "Ran command", tone: "tool" }),
+    message("the cited answer\n\nNow with fixes.", { role: "assistant", runId }, "final"),
+  ];
+
+  it("opens a replaced reply that a citation points into", async () => {
+    setup();
+    await using screen = await renderTimeline(entries, {
+      citationRequest: CITATION_REQUEST,
+      citationHistory: { _tag: "found" },
+    });
+    await vi.waitFor(() => {
+      expect(screen.button(/^Replaced reply/).getAttribute("aria-expanded")).toBe("true");
+      const cited = document.querySelector("[data-citation-highlighted]");
+      expect(cited?.textContent).toContain("the cited answer");
+    });
+  });
+
+  it("opens a replaced reply that holds the active find match", async () => {
+    setup();
+    await using screen = await renderTimeline(entries, {
+      findExpanded: true,
+      findQuery: "cited answer",
+      activeFindMatch: { entryId: "entry-cited", runId: null, occurrence: 0 },
+    });
+    await vi.waitFor(() => {
+      const row = screen.container.querySelector('[data-timeline-row-id="entry-cited"]');
+      expect(row).toBeInstanceOf(HTMLElement);
+      expect(collectThreadFindRanges(row as HTMLElement, "cited answer")).toHaveLength(1);
+    });
   });
 });
 

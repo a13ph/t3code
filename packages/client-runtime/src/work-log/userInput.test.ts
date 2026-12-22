@@ -2,7 +2,19 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { getQuestionAnswerText } from "@t3tools/shared/questionAnswers";
 
-import { getQuestionAnswerHistory } from "./userInput.js";
+import { getQuestionAnswerHistory, questionAnswerMarkdown } from "./userInput.js";
+
+describe("an answer shown with its question", () => {
+  it("quotes every line of the question above the answer", () => {
+    expect(
+      questionAnswerMarkdown({ question: "Which branch?\n\nPick one.", text: "main" }),
+    ).toBe("> Which branch?\n>\n> Pick one.\n\nmain");
+  });
+
+  it("shows only the quote when the answer is an attachment", () => {
+    expect(questionAnswerMarkdown({ question: "Screenshot?", text: "" })).toBe("> Screenshot?");
+  });
+});
 
 // agy's ask_question submits 1-based option values that differ from the labels shown.
 const numberedQuestion = {

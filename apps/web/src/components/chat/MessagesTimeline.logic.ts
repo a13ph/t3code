@@ -1,7 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import { type M, mSource, msg, plural, part } from "gt-react";
 import {
-  selectRetainedTurnFoldAssistantIds,
   turnItemFoldReplyEntry,
   type TurnFoldReplyEntry,
 } from "@t3tools/client-runtime/turn-fold-replies";
@@ -19,6 +18,11 @@ import {
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
+import {
+  questionAnswerItems,
+  userInputRequestQuestions,
+  type QuestionAnswerItem,
+} from "@t3tools/client-runtime/work-log/user-input";
 import {
   IDLE_COMPACTING_LABELS,
   IDLE_COMPACTION_TITLES,
@@ -51,6 +55,18 @@ import {
   workEntryHiddenByToolCallVisibility,
   workEntryIsFoldableTrailingActivity,
 } from "@t3tools/client-runtime/work-log/presentation";
+import {
+  selectTurnFoldReplies,
+  type TurnFoldReplies,
+} from "@t3tools/client-runtime/work-log/fold-replies";
+import {
+  workEntryReplyStep,
+  type ReplyTimelineStep,
+} from "@t3tools/client-runtime/work-log/question-lead-ins";
+import {
+  restatedFinalAnswerIds,
+  type FinalAnswerCandidate,
+} from "@t3tools/client-runtime/work-log/replaced-replies";
 import {
   deriveRevertTurnCountByUserMessageId,
   isStreamingMessageTextUpdate,
@@ -718,6 +734,16 @@ type MessagesTimelineRowContent =
       groupedWithPrevious?: boolean;
       /** Set when the message above is a steer too, so the label shows once. */
       continuesSteer?: boolean;
+      /** A reply the agent wrote again later in its settled turn; it renders collapsed. */
+      replacedReply?: { groupId: string; expanded: boolean };
+    }
+  | {
+      /** An answered question, drawn as the user's own reply so it reads as a turn boundary. */
+      kind: "question-answer";
+      id: string;
+      createdAt: string;
+      entry: WorkLogEntry;
+      answers: ReadonlyArray<QuestionAnswerItem>;
     }
   | {
       kind: "assistant-meta";
@@ -861,6 +887,7 @@ interface TurnFold {
   hiddenEntryIds: ReadonlySet<string>;
   /** Every entry in the segment, including the cards a fold never hides. */
   entryIds: ReadonlySet<string>;
+  replacedReplyEntryIds: ReadonlySet<string>;
   label: string;
 }
 
@@ -873,17 +900,38 @@ interface SupersededAttemptFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
 }
 
+function timelineEntryFinalAnswerCandidate(entry: TimelineEntry): FinalAnswerCandidate[] {
+  if (entry.kind === "sent-message") {
+    return [{ id: entry.id, runId: entry.runId, text: entry.text, finalAnswer: false, sent: true }];
+  }
+  if (entry.kind !== "message" || entry.message.role !== "assistant") return [];
+  const item = entry.projectedItem?.item;
+  return [
+    {
+      id: entry.id,
+      runId: entry.message.runId ?? null,
+      text: entry.message.text,
+      finalAnswer: item?.type === "assistant_message" && item.phase === "final_answer",
+      sent: false,
+    },
+  ];
+}
+
 // Only an explicit final phase proves a reply cut short by steering was an answer.
 function retainedAssistantReplyEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlySet<string> {
   const replyEntryIds = new Set<string>();
   const lastOutputByAttemptId = new Map<RunAttemptId, TimelineEntry>();
+  const restatedFinalIds = restatedFinalAnswerIds(
+    timelineEntries.flatMap(timelineEntryFinalAnswerCandidate),
+  );
   for (const entry of timelineEntries) {
     if (
       entry.kind === "message" &&
       entry.projectedItem?.item.type === "assistant_message" &&
-      entry.projectedItem.item.phase === "final_answer"
+      entry.projectedItem.item.phase === "final_answer" &&
+      !restatedFinalIds.has(entry.id)
     )
       replyEntryIds.add(entry.id);
 
@@ -1040,6 +1088,7 @@ function timelineEntryFoldRunId(entry: TimelineEntry, runlessKey: RunId | null):
   if (entry.kind === "message" && entry.message.role === "assistant") {
     return entry.message.runId ?? runlessKey;
   }
+  if (entry.kind === "sent-message") return entry.runId ?? runlessKey;
   if (entry.kind === "work") {
     return entry.entry.runId ?? runlessKey;
   }
@@ -1211,6 +1260,22 @@ function timelineEntryToTurnFoldReplyEntry(entry: TimelineEntry): TurnFoldReplyE
   return turnItemFoldReplyEntry(entry.kind === "event" ? entry.projectedItem.item : undefined);
 }
 
+/** The entry as the question lead-in rules read it; a blank reply says nothing. */
+function timelineEntryReplySteps(entry: TimelineEntry): ReplyTimelineStep[] {
+  if (entry.kind === "message" && entry.message.role === "assistant") {
+    return isBlankSettledReply(entry.message)
+      ? []
+      : [{ kind: "reply", id: entry.id, text: entry.message.text }];
+  }
+  if (entry.kind === "work") {
+    return [workEntryReplyStep(entry.entry, entry.entry.projectedItem?.item, entry.id)];
+  }
+  if (entry.kind === "sent-message") {
+    return [{ kind: "reply", id: entry.id, text: entry.text, sent: true }];
+  }
+  return [{ kind: "other" }];
+}
+
 interface TurnGroup {
   entries: Array<TimelineEntry>;
   /** An imported V1 turn, keyed by its prompt instead of a run. */
@@ -1219,12 +1284,18 @@ interface TurnGroup {
   startBoundary: string | null;
   anchorEntryId: string;
   /**
-   * Each steer after the turn has produced output starts a new segment at
-   * this index into `entries`, so the steer sits between the work it split.
+   * Each steer after the turn has produced output, and each answered question after
+   * earlier work, starts a new segment at this index into `entries`, so the steer or
+   * answer sits between the work it split.
    */
-  steerSegments: Array<{ startIndex: number; steer: TimelineEntry }>;
+  segments: Array<{ startIndex: number; key: string; startedAt: string }>;
   /** Each subagent wake run folded into this turn starts at this index into `entries`. */
   wakeSegments: Array<{ startIndex: number; runId: RunId }>;
+}
+
+function workEntryAnsweredAt(entry: WorkLogEntry): string {
+  const completedAt = entry.projectedItem?.item.completedAt;
+  return completedAt ? DateTime.formatIso(completedAt) : entry.createdAt;
 }
 
 /**
@@ -1293,10 +1364,14 @@ function groupTimelineEntriesByTurn(
       const group = steerRunId === null ? undefined : groupsByRunId.get(steerRunId);
       if (group !== undefined && group.entries.length > 0) {
         // Back-to-back steers split once, after the last of them.
-        if (group.steerSegments.at(-1)?.startIndex === group.entries.length) {
-          group.steerSegments.pop();
+        if (group.segments.at(-1)?.startIndex === group.entries.length) {
+          group.segments.pop();
         }
-        group.steerSegments.push({ startIndex: group.entries.length, steer: entry });
+        group.segments.push({
+          startIndex: group.entries.length,
+          key: `steer:${entry.id}`,
+          startedAt: entry.createdAt,
+        });
       }
       continue;
     }
@@ -1319,7 +1394,7 @@ function groupTimelineEntriesByTurn(
         runless: runId === runlessKey,
         startBoundary: pendingBoundary?.createdAt ?? null,
         anchorEntryId: pendingBoundary?.anchorEntryId ?? entry.id,
-        steerSegments: [],
+        segments: [],
         wakeSegments: [],
       };
       pendingBoundary = null;
@@ -1329,6 +1404,28 @@ function groupTimelineEntriesByTurn(
       group.wakeSegments.push({ startIndex: group.entries.length, runId: resolvedRunId });
     }
     group.entries.push(entry);
+    if (
+      entry.kind === "work" &&
+      entry.entry.questionAnswer !== undefined &&
+      group.entries.length > 1
+    ) {
+      // Back-to-back questions split once, after the last answer.
+      const previous = group.segments.at(-1);
+      if (
+        previous?.key.startsWith("answer:") === true &&
+        group.entries
+          .slice(previous.startIndex, -1)
+          .flatMap(timelineEntryReplySteps)
+          .every((step) => step.kind !== "other")
+      ) {
+        group.segments.pop();
+      }
+      group.segments.push({
+        startIndex: group.entries.length,
+        key: `answer:${entry.id}`,
+        startedAt: workEntryAnsweredAt(entry.entry),
+      });
+    }
   }
   return { groupsByRunId, runlessKey, completedWakeIds };
 }
@@ -1338,13 +1435,13 @@ function turnGroupIsStreaming(group: TurnGroup): boolean {
 }
 
 /**
- * Replies the shared fold rules keep visible in settled turns. Pass the entries
+ * How the shared fold rules treat the replies of settled turns. Pass the entries
  * before tool visibility filtering: hidden tools still count as work.
  */
-function deriveFoldRetainedAssistantEntryIds(
+function deriveFoldReplies(
   timelineEntries: ReadonlyArray<TimelineEntry>,
   separateWakeRunIds?: ReadonlySet<RunId>,
-): ReadonlySet<string> {
+): TurnFoldReplies {
   // Cards and events that never fold are still work in the response they sit in.
   const { groupsByRunId } = groupTimelineEntriesByTurn(
     timelineEntries,
@@ -1353,10 +1450,16 @@ function deriveFoldRetainedAssistantEntryIds(
       (entry.kind === "work" || entry.kind === "message" ? null : responseKey),
     separateWakeRunIds,
   );
-  const retained = new Set<string>();
+  const retainedIds = new Set<string>();
+  const replacedIds = new Set<string>();
+  const restatedIds = new Set<string>();
   for (const group of groupsByRunId.values()) {
     if (turnGroupIsStreaming(group)) continue;
-    const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
+    const steerIndexes = new Set(
+      group.segments.flatMap((segment) =>
+        segment.key.startsWith("steer:") ? [segment.startIndex] : [],
+      ),
+    );
     const wakeIndexes = new Set(group.wakeSegments.map((segment) => segment.startIndex));
     const replies: TurnFoldReplyEntry[] = [];
     for (let index = 0; index <= group.entries.length; index += 1) {
@@ -1366,9 +1469,14 @@ function deriveFoldRetainedAssistantEntryIds(
       const reply = entry === undefined ? null : timelineEntryToTurnFoldReplyEntry(entry);
       if (reply !== null) replies.push(reply);
     }
-    for (const id of selectRetainedTurnFoldAssistantIds(replies)) retained.add(id);
+    const fold = selectTurnFoldReplies(replies, group.entries.flatMap(timelineEntryReplySteps));
+    for (const id of fold.retainedIds) retainedIds.add(id);
+    for (const id of fold.replacedIds) replacedIds.add(id);
+    for (const id of fold.restatedIds) restatedIds.add(id);
+    const finals = group.entries.flatMap(timelineEntryFinalAnswerCandidate);
+    for (const id of restatedFinalAnswerIds(finals)) replacedIds.add(id);
   }
-  return retained;
+  return { retainedIds, replacedIds, restatedIds };
 }
 
 function deriveStandaloneTrailingWorkEntryIds(input: {
@@ -1423,8 +1531,14 @@ function deriveTurnFolds(input: {
   runlessWorkActive: boolean;
   liveSubagentEntryIds: ReadonlySet<string>;
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
+  foldReplies: TurnFoldReplies;
+  unsettledRunId: RunId | null;
   resolve: MessageResolver;
-}): ReadonlyMap<string, TurnFold> {
+}): {
+  folds: ReadonlyMap<string, TurnFold>;
+  /** Replaced replies of runs left open while they wait on a question or after a stop. */
+  openReplacedReplyEntryIds: ReadonlySet<string>;
+} {
   const interruptedRunIds = new Set<RunId>();
   // Interrupt events stay out of turn groups, but a stopped turn ran until its stop landed.
   const stoppedAtByRunId = new Map<RunId, string>();
@@ -1454,12 +1568,35 @@ function deriveTurnFolds(input: {
     );
 
   const foldsByAnchorEntryId = new Map<string, TurnFold>();
+  const openReplacedReplyEntryIds = new Set<string>();
   for (const [runId, group] of groupsByRunId) {
+    // A stopped run stays itemized only until a newer run starts.
+    const stoppedRunStaysOpen =
+      interruptedRunIds.has(runId) && (input.latestRun === null || input.latestRun.runId === runId);
+    if (
+      stoppedRunStaysOpen ||
+      (runId === input.unsettledRunId &&
+        group.entries.some(
+          (entry) =>
+            entry.kind === "work" &&
+            entry.entry.itemType === "user_input_request" &&
+            entry.entry.questionAnswer === undefined,
+        ))
+    ) {
+      // The run stays open, but a reply the agent already wrote again collapses as it
+      // would inside the settled fold.
+      for (const { id } of group.entries) {
+        if (
+          input.foldReplies.restatedIds.has(id) &&
+          !input.retainedAssistantReplyEntryIds.has(id)
+        ) {
+          openReplacedReplyEntryIds.add(id);
+        }
+      }
+    }
     if (
       input.unfoldedRunIds.has(runId) ||
-      // A stopped run stays itemized only until a newer run starts.
-      (interruptedRunIds.has(runId) &&
-        (input.latestRun === null || input.latestRun.runId === runId)) ||
+      stoppedRunStaysOpen ||
       (input.runlessWorkActive && runId === runlessKey)
     ) {
       continue;
@@ -1479,6 +1616,11 @@ function deriveTurnFolds(input: {
     const visibleCompactionId = group.entries.findLast(timelineEntryIsCompaction)?.id;
     for (const [index, entry] of group.entries.entries()) {
       if (entry === terminalEntry) {
+        continue;
+      }
+      if (entry.kind === "sent-message") {
+        // A sent message folds only when the agent sent it again.
+        if (input.foldReplies.restatedIds.has(entry.id)) hiddenEntryIds.add(entry.id);
         continue;
       }
       const isCompaction = timelineEntryIsCompaction(entry);
@@ -1580,39 +1722,53 @@ function deriveTurnFolds(input: {
         : resolve(msg("Worked"));
 
     // The top row keeps the whole turn's time, steers included. Work after a
-    // steer folds under its own row below that steer, keyed apart from the run
-    // so each segment opens on its own.
+    // steer or an answer folds under its own row below it, keyed apart from
+    // the run so each segment opens on its own.
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
-    const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
-    foldsByAnchorEntryId.set(group.anchorEntryId, {
-      runId,
-      anchorEntryId: group.anchorEntryId,
-      createdAt: group.startBoundary ?? firstEntry.createdAt,
-      hiddenEntryIds: segmentHiddenIds(firstSegment),
-      entryIds: new Set(firstSegment.map((entry) => entry.id)),
-      label,
-    });
-    for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
-      const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
+    const segmentReplacedIds = (entries: ReadonlyArray<TimelineEntry>) =>
+      new Set(
+        entries.flatMap((entry) =>
+          hiddenEntryIds.has(entry.id) && input.foldReplies.replacedIds.has(entry.id)
+            ? [entry.id]
+            : [],
+        ),
+      );
+    const firstSegment = group.entries.slice(0, group.segments[0]?.startIndex);
+    const firstSegmentHiddenIds = segmentHiddenIds(firstSegment);
+    // Nothing folded before the first answer leaves the turn's row nothing to open.
+    if (firstSegmentHiddenIds.size > 0 || !group.segments[0]?.key.startsWith("answer:")) {
+      foldsByAnchorEntryId.set(group.anchorEntryId, {
+        runId,
+        anchorEntryId: group.anchorEntryId,
+        createdAt: group.startBoundary ?? firstEntry.createdAt,
+        hiddenEntryIds: firstSegmentHiddenIds,
+        entryIds: new Set(firstSegment.map((entry) => entry.id)),
+        replacedReplyEntryIds: segmentReplacedIds(firstSegment),
+        label,
+      });
+    }
+    for (const [index, { startIndex, key, startedAt }] of group.segments.entries()) {
+      const entries = group.entries.slice(startIndex, group.segments[index + 1]?.startIndex);
       const anchorEntry = entries[0];
       if (anchorEntry === undefined || !hidesNonCompactionWork(entries)) continue;
       const segmentMs = computeElapsedMs(
-        steer.createdAt,
+        startedAt,
         entries
           .filter((entry) => !lateSubagentIds.has(entry.id))
           .map(timelineEntryEnd)
           .reduce<string | null>(
             maxIsoTimestamp,
-            index === group.steerSegments.length - 1 ? stoppedAt : null,
-          ) ?? steer.createdAt,
+            index === group.segments.length - 1 ? stoppedAt : null,
+          ) ?? startedAt,
       );
       foldsByAnchorEntryId.set(anchorEntry.id, {
-        runId: RunId.make(`${runId}:steer:${steer.id}`),
+        runId: RunId.make(`${runId}:${key}`),
         anchorEntryId: anchorEntry.id,
-        createdAt: steer.createdAt,
+        createdAt: startedAt,
         hiddenEntryIds: segmentHiddenIds(entries),
         entryIds: new Set(entries.map((entry) => entry.id)),
+        replacedReplyEntryIds: segmentReplacedIds(entries),
         label:
           segmentMs !== null
             ? resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`)
@@ -1620,7 +1776,7 @@ function deriveTurnFolds(input: {
       });
     }
   }
-  return foldsByAnchorEntryId;
+  return { folds: foldsByAnchorEntryId, openReplacedReplyEntryIds };
 }
 
 function attachTrailingToolGroupsToAssistant(
@@ -1647,7 +1803,7 @@ function attachTrailingToolGroupsToAssistant(
     let hasTrailingToolGroup = false;
     for (let index = messageIndex + 1; index < rows.length; index += 1) {
       const candidate = rows[index];
-      if (!candidate || candidate.kind === "message") {
+      if (!candidate || candidate.kind === "message" || candidate.kind === "question-answer") {
         break;
       }
       if (candidate.kind === "work-toggle" && candidate.runId === runId) {
@@ -1881,7 +2037,7 @@ function timelineRowEntries(
     const terminalIds = deriveTerminalAssistantMessageIds(entries);
     const steerAnswerIds = deriveInFlightSteerAnswerIds(entries);
     const retainedReplyIds = retainedAssistantReplyEntryIds(entries);
-    const foldRetainedIds = deriveFoldRetainedAssistantEntryIds(entries);
+    const foldRetainedIds = deriveFoldReplies(entries).retainedIds;
     shown = entries.filter((entry, index) => {
       if (entry.kind !== "message") {
         return workShownAsFinalAnswerOnly(entry, input.pendingApprovalRequestIds);
@@ -1930,6 +2086,10 @@ function deriveTimelineTurnFolds(
     unsettledRunId,
     isWorking: input.isWorking,
   });
+  const foldReplies = deriveFoldReplies(
+    input.timelineEntries,
+    separateSubagentWakeRunIds(input.latestRun ?? null, activeVisualResponseRunIds),
+  );
   return deriveTurnFolds({
     timelineEntries,
     terminalAssistantMessageIds: deriveTerminalAssistantMessageIds(timelineEntries),
@@ -1939,13 +2099,12 @@ function deriveTimelineTurnFolds(
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
     retainedAssistantReplyEntryIds: new Set([
       ...retainedAssistantReplyEntryIds(timelineEntries),
-      ...deriveFoldRetainedAssistantEntryIds(
-        input.timelineEntries,
-        separateSubagentWakeRunIds(input.latestRun ?? null, activeVisualResponseRunIds),
-      ),
+      ...foldReplies.retainedIds,
     ]),
+    foldReplies,
+    unsettledRunId,
     resolve: m,
-  });
+  }).folds;
 }
 
 export function deriveMessagesTimelineRows(
@@ -2043,9 +2202,11 @@ export function deriveMessagesTimelineRows(
     input.toolCallVisibility === "zen"
       ? null
       : groupTimelineEntriesByTurn(timelineEntries, undefined, separateWakeRunIds);
-  const foldsByAnchorEntryId =
-    turnGroups === null
-      ? new Map<string, TurnFold>()
+  const foldReplies =
+    turnGroups === null ? null : deriveFoldReplies(input.timelineEntries, separateWakeRunIds);
+  const { folds: foldsByAnchorEntryId, openReplacedReplyEntryIds } =
+    turnGroups === null || foldReplies === null
+      ? { folds: new Map<string, TurnFold>(), openReplacedReplyEntryIds: new Set<string>() }
       : deriveTurnFolds({
           timelineEntries: timelineEntries,
           turnGroups,
@@ -2056,8 +2217,10 @@ export function deriveMessagesTimelineRows(
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: new Set([
             ...retainedAssistantReplyIds,
-            ...deriveFoldRetainedAssistantEntryIds(input.timelineEntries, separateWakeRunIds),
+            ...foldReplies.retainedIds,
           ]),
+          foldReplies,
+          unsettledRunId,
           resolve,
         });
   const standaloneTrailingWorkEntryIds =
@@ -2075,7 +2238,9 @@ export function deriveMessagesTimelineRows(
   }
   const collapsedEntryIds = new Set(turnGroups?.completedWakeIds);
   const collapsedFoldMemberIds = new Set<string>();
+  const replacedReplyEntryIds = new Set(openReplacedReplyEntryIds);
   for (const fold of foldsByAnchorEntryId.values()) {
+    for (const entryId of fold.replacedReplyEntryIds) replacedReplyEntryIds.add(entryId);
     if (!input.expandedRunIds?.has(fold.runId)) {
       for (const entryId of fold.hiddenEntryIds) {
         collapsedEntryIds.add(entryId);
@@ -2399,6 +2564,16 @@ export function deriveMessagesTimelineRows(
     );
   };
 
+  // An answer sent after its run ended starts a later run as its own message; that message is
+  // the reply then, and the question keeps its row.
+  const answerMessageIds = new Set<string>(
+    timelineEntries.flatMap((entry) =>
+      entry.kind === "message" && entry.message.id.startsWith("async-answer:")
+        ? [entry.message.id]
+        : [],
+    ),
+  );
+
   for (let index = 0; index < timelineEntries.length; index += 1) {
     const timelineEntry = timelineEntries[index];
     if (!timelineEntry) {
@@ -2555,6 +2730,27 @@ export function deriveMessagesTimelineRows(
     }
 
     if (timelineEntry.kind === "work") {
+      const questionAnswer = timelineEntry.entry.questionAnswer;
+      const answers =
+        questionAnswer === undefined ||
+        answerMessageIds.has(`async-answer:${questionAnswer.requestId}`)
+          ? []
+          : questionAnswerItems(
+              questionAnswer,
+              userInputRequestQuestions(timelineEntry.entry.structuredPayload),
+              resolve,
+            );
+      if (answers.length > 0) {
+        nextRows.push({
+          kind: "question-answer",
+          id: timelineEntry.id,
+          historyEndOrdinal: timelineEntryHistoryOrdinal(timelineEntry),
+          createdAt: timelineEntry.createdAt,
+          entry: timelineEntry.entry,
+          answers,
+        });
+        continue;
+      }
       if (
         isPendingApproval(timelineEntry.entry) ||
         (timelineEntry.entry.itemType === "error" &&
@@ -2756,7 +2952,16 @@ export function deriveMessagesTimelineRows(
     }
 
     if (timelineEntry.kind === "sent-message") {
+      const groupId = `replaced-reply:${timelineEntry.id}`;
       nextRows.push({
+        ...(replacedReplyEntryIds.has(timelineEntry.id)
+          ? {
+              replacedReply: {
+                groupId,
+                expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
+              },
+            }
+          : {}),
         kind: "sent-message",
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
@@ -2847,8 +3052,17 @@ export function deriveMessagesTimelineRows(
       timelineEntry.message.role === "assistant" &&
       terminalAssistantMessageIds.has(timelineEntry.message.id) &&
       !assistantResponseStillInProgress;
+    const replacedReplyGroupId = `replaced-reply:${timelineEntry.id}`;
 
     nextRows.push({
+      ...(replacedReplyEntryIds.has(timelineEntry.id)
+        ? {
+            replacedReply: {
+              groupId: replacedReplyGroupId,
+              expanded: input.expandedWorkGroupIds?.has(replacedReplyGroupId) ?? false,
+            },
+          }
+        : {}),
       kind: "message",
       id: timelineEntry.id,
       createdAt: timelineEntry.createdAt,
@@ -3438,7 +3652,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "sent-message": {
       const bs = b as typeof a;
-      return a.createdAt === bs.createdAt && a.text === bs.text;
+      return (
+        a.createdAt === bs.createdAt &&
+        a.text === bs.text &&
+        a.replacedReply?.expanded === bs.replacedReply?.expanded &&
+        a.replacedReply?.groupId === bs.replacedReply?.groupId
+      );
     }
 
     case "home-widget": {
@@ -3463,6 +3682,16 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         shallow(a.agentDisclosure, (b as typeof a).agentDisclosure) &&
         Equal.equals(a.subagents, (b as typeof a).subagents)
       );
+
+    case "question-answer": {
+      const bq = b as typeof a;
+      return (
+        a.createdAt === bq.createdAt &&
+        Equal.equals(a.entry, bq.entry) &&
+        // A language change rewrites the label of an empty choice.
+        a.answers.every((answer, index) => answer.text === bq.answers[index]?.text)
+      );
+    }
 
     case "work": {
       const bw = b as typeof a;
@@ -3514,7 +3743,9 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.revertTurnCount === bm.revertTurnCount &&
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
-        a.continuesSteer === bm.continuesSteer
+        a.continuesSteer === bm.continuesSteer &&
+        a.replacedReply?.expanded === bm.replacedReply?.expanded &&
+        a.replacedReply?.groupId === bm.replacedReply?.groupId
       );
     }
   }
