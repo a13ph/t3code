@@ -16,6 +16,8 @@ export function useThreadListV2ShelfPreferences() {
   const workingShelfExpanded =
     loaded && preferencesResult.value.threadListWorkingShelfExpanded === true;
 
+  const waitingFirst = loaded && preferencesResult.value.threadListWaitingFirst === true;
+
   // Transforms read optimistic state so same-frame presses toggle twice.
   const toggleSnoozedShelf = () => {
     if (!loaded) return;
@@ -42,8 +44,14 @@ export function useThreadListV2ShelfPreferences() {
     });
   };
 
+  const setWaitingFirst = (value: boolean) => {
+    void savePreferences({ threadListWaitingFirst: value });
+  };
+
   return {
     loaded,
+    waitingFirst,
+    setWaitingFirst,
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,

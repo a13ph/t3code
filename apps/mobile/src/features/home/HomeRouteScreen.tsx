@@ -45,6 +45,7 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmptyDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
+import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 
 export function HomeRouteScreen() {
   const gt = useGT();
@@ -179,7 +180,8 @@ export function HomeRouteScreen() {
             accessibilityLabel: gt`Search threads`,
           }}
           filter={{
-            customized: selectedEnvironmentId !== null || selectedProjectKey !== null,
+            customized:
+              selectedEnvironmentId !== null || selectedProjectKey !== null || waitingFirst,
             items: buildHomeListFilterMenuItems(
               {
                 environments,
@@ -188,6 +190,8 @@ export function HomeRouteScreen() {
                 selectedProjectKey,
                 onEnvironmentChange: setSelectedEnvironmentId,
                 onProjectChange: setSelectedProjectKey,
+                waitingFirst,
+                onWaitingFirstChange: setWaitingFirst,
               },
               m,
             ),

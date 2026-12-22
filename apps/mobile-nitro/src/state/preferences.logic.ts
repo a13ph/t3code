@@ -271,6 +271,7 @@ const Preferences = Schema.Struct({
   threadListWorkingShelfExpanded: Schema.Boolean,
   threadListSnoozedShelfExpanded: Schema.Boolean,
   threadListSettledShelfExpanded: Schema.Boolean,
+  threadListWaitingFirst: Schema.Boolean,
   /** Accounts that chose "Don't show this again" on the post-sign-in T3 Connect sheet. */
   connectOnboardingOptOutAccounts: Schema.Array(Schema.String),
   /** The chosen question kind filter on the Workflows Needs-you tab. */
@@ -318,6 +319,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   threadListWorkingShelfExpanded: false,
   threadListSnoozedShelfExpanded: false,
   threadListSettledShelfExpanded: false,
+  threadListWaitingFirst: false,
   connectOnboardingOptOutAccounts: [],
   workflowQuestionKind: null,
   hostPressureDismissals: [],
@@ -455,6 +457,11 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Schema.Boolean,
       record.threadListSnoozedShelfExpanded,
       DEFAULT_PREFERENCES.threadListSnoozedShelfExpanded,
+    ),
+    threadListWaitingFirst: fieldOr(
+      Schema.Boolean,
+      record.threadListWaitingFirst,
+      DEFAULT_PREFERENCES.threadListWaitingFirst,
     ),
     threadListSettledShelfExpanded: fieldOr(
       Schema.Boolean,

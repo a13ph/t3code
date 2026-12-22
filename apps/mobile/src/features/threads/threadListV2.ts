@@ -668,6 +668,8 @@ export function buildThreadListV2Items(input: {
   readonly settledLimit?: number;
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
+  /** The current time, to list threads waiting on the user first. Unset keeps the usual order. */
+  readonly waitingFirstAtMs?: number | undefined;
   readonly workingShelfExpanded?: boolean;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
@@ -706,6 +708,7 @@ export function buildThreadListV2Items(input: {
     snoozeEnvironmentIds: input.snoozeEnvironmentIds,
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,
+    waitingFirstAtMs: input.waitingFirstAtMs,
     isWorking: input.isWorking,
     inboxReturnAt: input.inboxReturnAt,
     sortSettled: sortSettledThreadsReusingLast,
@@ -766,8 +769,11 @@ export function buildThreadListV2Items(input: {
     };
   }
 
-  const orderedPinned = applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending);
-  const orderedActive = workingShelfEnabled
+  const waitingFirst = input.waitingFirstAtMs !== undefined;
+  const orderedPinned = waitingFirst
+    ? partition.pinnedThreads
+    : applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending);
+  const orderedActive = workingShelfEnabled || waitingFirst
     ? partition.activeThreads
     : applyPendingThreadOrder(partition.activeThreads, "active", pending);
   const selectedThreadKey = input.selectedThreadKey ?? null;

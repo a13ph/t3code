@@ -346,6 +346,7 @@ function ChatsContent() {
       ? savedFilters.environmentId
       : "all";
   const projectGroupingMode = preferences.projectGroupingMode;
+  const waitingFirst = preferences.threadListWaitingFirst;
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
@@ -385,6 +386,15 @@ function ChatsContent() {
   );
   const { chipGroups, chipsKey } = useMemo(() => {
     const chipGroups = [
+      filterGroup(
+        m(msg({ context: "filter menu heading" })`Order`),
+        [
+          { value: "usual", label: m(msg("Usual order")) },
+          { value: "waiting-first", label: m(msg("Waiting on you first")) },
+        ],
+        waitingFirst ? "waiting-first" : "usual",
+        (value) => void savePreferences({ threadListWaitingFirst: value === "waiting-first" }),
+      ),
       filterGroup(
         m(msg({ context: "filter menu heading" })`Environment`),
         [
@@ -436,6 +446,7 @@ function ChatsContent() {
   }
 
   const now = useThreadListNow(threads);
+  const minuteNow = `${now.slice(0, 16)}:00.000Z`;
   const layoutTime = threadListV2LayoutTime({ threads, now, searchQuery: query });
   const workingShelfEnabled = preferences.workingShelfEnabled;
   // A thread can stop working when the threads change, or when its exit grace expires.
@@ -454,6 +465,8 @@ function ChatsContent() {
     activeReorderEnvironmentIds,
   } = listEnvironments;
   const moveAvailability = useMemo(() => {
+    // Waiting-first is not the stored order, so there is nothing to move within.
+    if (waitingFirst) return new Map();
     const sections = workingShelfEnabled ? (["pinned"] as const) : (["pinned", "active"] as const);
     return new Map(
       sections.flatMap((section) => [
@@ -475,6 +488,7 @@ function ChatsContent() {
       ]),
     );
   }, [
+    waitingFirst,
     workingShelfEnabled,
     threads,
     pinReorderEnvironmentIds,
@@ -489,6 +503,8 @@ function ChatsContent() {
     threadListSnoozedShelfExpanded: snoozedShelfExpanded,
     threadListSettledShelfExpanded: settledShelfExpanded,
   } = preferences;
+  // Not the layout time: that only moves at snooze wakes, and a wait ages by the minute.
+  const waitingFirstAtMs = waitingFirst ? Date.parse(minuteNow) : undefined;
   const layout = useMemo(
     () =>
       buildThreadListV2Items({
@@ -503,6 +519,7 @@ function ChatsContent() {
         settledLimit: settledVisibleCount,
         now: layoutTime,
         workingShelfEnabled,
+        waitingFirstAtMs,
         workingShelfExpanded,
         inboxReturnAt: inbox.returnedAt,
         isWorking: inbox.isWorking,
@@ -521,6 +538,7 @@ function ChatsContent() {
       settledVisibleCount,
       layoutTime,
       workingShelfEnabled,
+      waitingFirstAtMs,
       workingShelfExpanded,
       inbox,
       snoozedShelfExpanded,
@@ -541,7 +559,7 @@ function ChatsContent() {
         (foldedQuery === "" || task.title.toLocaleLowerCase().includes(foldedQuery)),
     );
   }, [allPendingTasks, environmentFilter, projectRefs, searchQuery]);
-  const snoozeLabelNow = `${now.slice(0, 16)}:00.000Z`;
+  const snoozeLabelNow = minuteNow;
   const items = useMemo(
     () =>
       buildThreadListV2ListItems({
@@ -622,8 +640,10 @@ function ChatsContent() {
           listEnvironments.autoSettleOptOutEnvironmentIds.has(environmentId),
         titleRegenerationSupported:
           listEnvironments.titleRegenerationEnvironmentIds.has(environmentId),
-        reorderSupported: pinned
-          ? pinReorderEnvironmentIds.has(environmentId)
+        reorderSupported: waitingFirst
+          ? false
+          : pinned
+            ? pinReorderEnvironmentIds.has(environmentId)
           : !workingShelfEnabled && activeReorderEnvironmentIds.has(environmentId),
         // Only rows listed for their messages show one.
         searchMatch: layout.contentOnlyThreadKeys.has(matchKey)
@@ -644,6 +664,7 @@ function ChatsContent() {
       settlementEnvironmentIds,
       snoozeEnvironmentIds,
       pinReorderEnvironmentIds,
+      waitingFirst,
       workingShelfEnabled,
       activeReorderEnvironmentIds,
       layout.contentOnlyThreadKeys,

@@ -41,6 +41,7 @@ import {
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
+  sortWaitingOnUserFirst,
 } from "./threadSort.ts";
 
 /** A queued or drafted task listed above the threads; each app brings its own shape. */
@@ -749,6 +750,8 @@ export function buildThreadListV2Items(input: {
   readonly settledLimit?: number;
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
+  /** The current time, to list threads waiting on the user first. Unset keeps the usual order. */
+  readonly waitingFirstAtMs?: number | undefined;
   readonly workingShelfExpanded?: boolean;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
@@ -884,9 +887,20 @@ export function buildThreadListV2Items(input: {
     };
   }
 
+  // A held move orders the stored list, which the waiting-first list does not show.
+  const inOrder = (threads: EnvironmentThreadShell[], section: "pinned" | "active") =>
+    input.waitingFirstAtMs === undefined
+      ? applyPendingThreadOrder(threads, section, pending)
+      : sortWaitingOnUserFirst(threads, input.waitingFirstAtMs);
+  const inboxOrdered = () => {
+    const threads = sortInboxThreadsByReturn(active, input.inboxReturnAt);
+    return input.waitingFirstAtMs === undefined
+      ? threads
+      : sortWaitingOnUserFirst(threads, input.waitingFirstAtMs);
+  };
   const orderedActive = workingShelfEnabled
-    ? sortInboxThreadsByReturn(active, input.inboxReturnAt)
-    : applyPendingThreadOrder(sortThreadsForListV2(active), "active", pending);
+    ? inboxOrdered()
+    : inOrder(sortThreadsForListV2(active), "active");
   const orderedWorking = sortWorkingThreadsBySend(working);
   const orderedSnoozed = [...snoozed].sort(
     (left, right) =>
@@ -931,11 +945,7 @@ export function buildThreadListV2Items(input: {
         );
 
   const items: ThreadListV2Item[] = [];
-  for (const thread of applyPendingThreadOrder(
-    sortPinnedThreadsByOrderKey(pinned),
-    "pinned",
-    pending,
-  )) {
+  for (const thread of inOrder(sortPinnedThreadsByOrderKey(pinned), "pinned")) {
     items.push({
       thread,
       variant: "card",
