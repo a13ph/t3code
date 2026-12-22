@@ -14,4 +14,9 @@ describe("sidebarRowLayoutProblem", () => {
   ])("refuses %j", (layout, problem) => {
     expect(sidebarRowLayoutProblem(layout)).toContain(problem);
   });
+
+  it("takes a layout that never mentions the status item", () => {
+    const layout = { ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, hidden: ["branch:wide"] };
+    expect(sidebarRowLayoutProblem(layout)).toBeNull();
+  });
 });

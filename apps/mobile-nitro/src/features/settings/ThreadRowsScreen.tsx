@@ -18,8 +18,8 @@ import {
   resolveSidebarRowLayout,
   setSidebarRowLineKept,
   setSidebarRowTokenForm,
-  SIDEBAR_ROW_ITEMS,
   sidebarRowItemForms,
+  sidebarRowItemLabel,
   sidebarRowLayoutEditedAt,
   storedSidebarRowLayout,
   withoutSidebarRowItem,
@@ -176,9 +176,12 @@ function HeightChoiceCard(props: {
   );
 }
 
-function tokenShortLabel(token: SidebarRowToken, m: MessageResolver): string {
-  const entry = SIDEBAR_ROW_ITEMS.find((item) => item.id === token.id);
-  const base = m(entry?.label ?? SIDEBAR_ROW_ITEMS[0].label);
+function tokenShortLabel(
+  token: SidebarRowToken,
+  layout: SidebarRowLayout,
+  m: MessageResolver,
+): string {
+  const base = m(sidebarRowItemLabel(token.id, layout));
   if (token.form === "compact") return `${base} (${m(msg("Icon"))})`;
   if (token.form === "truncate") return `${base} (1L)`;
   return base;
@@ -536,7 +539,7 @@ export function ThreadRowsScreen() {
                             numberOfLines={1}
                             iosRenderer="core-text"
                           >
-                            {tokenShortLabel(token, m)}
+                            {tokenShortLabel(token, layout, m)}
                           </Text>
                           <Icon name="chevron.up.chevron.down" size={10} color={theme.tertiary} />
                           <MenuOverlay

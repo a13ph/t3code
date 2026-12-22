@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  groupRowLayout,
   insertSidebarRowSpacer,
   MOBILE_DEFAULT_STORED_LAYOUT,
   moveSidebarRowToken,
   newestAgentSidebarRowLayout,
   resolveSidebarRowLayout,
+  separatesThreadStatus,
   setSidebarRowLineKept,
   setSidebarRowTokenForm,
   SIDEBAR_ROW_ITEMS,
+  showsTimeBesideStatus,
+  sidebarRowSlotToken,
   storedSidebarRowLayout,
   withoutSidebarRowItem,
   type SidebarRowLayout,
@@ -35,6 +39,44 @@ describe("stored thread row layouts", () => {
     expect(layout.hidden.map((token) => token.id)).not.toContain("title");
     expect(layout.keepLines).toEqual([]);
     expect(resolveSidebarRowLayout(storedSidebarRowLayout(layout))).toEqual(layout);
+  });
+});
+
+describe("the status item", () => {
+  it.each([undefined, MOBILE_DEFAULT_STORED_LAYOUT])(
+    "stays in the time's place for rows arranged before it existed",
+    (defaults) => {
+      for (const stored of [
+        {},
+        { top: ["projectIcon", "title", "time"], hidden: ["projectName"] },
+      ]) {
+        const layout = resolveSidebarRowLayout(stored, defaults);
+        expect(separatesThreadStatus(layout)).toBe(false);
+        expect(sidebarRowSlotToken(layout)?.id).toBe("time");
+        expect(groupRowLayout(layout, layout)).toBe(layout);
+      }
+    },
+  );
+
+  it("shows beside the time once placed, and alone when the time is hidden", () => {
+    const both = resolveSidebarRowLayout({
+      top: ["title", "status", "time"],
+      hidden: ["projectIcon", "projectName"],
+    });
+    expect(showsTimeBesideStatus(both)).toBe(true);
+    expect(sidebarRowSlotToken(both)?.id).toBe("time");
+    const group = resolveSidebarRowLayout({
+      top: ["title"],
+      hidden: ["projectIcon", "projectName", "time"],
+    });
+    expect(ids(groupRowLayout(group, both).top)).toEqual(["title", "status", "time"]);
+    const alone = resolveSidebarRowLayout({
+      top: ["title", "status"],
+      hidden: ["projectIcon", "projectName", "time"],
+    });
+    expect(separatesThreadStatus(alone)).toBe(true);
+    expect(showsTimeBesideStatus(alone)).toBe(false);
+    expect(sidebarRowSlotToken(alone)?.id).toBe("status");
   });
 });
 

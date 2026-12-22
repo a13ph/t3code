@@ -171,7 +171,11 @@ import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import {
+  groupRowLayout,
   resolveSidebarRowLines,
+  separatesThreadStatus,
+  showsTimeBesideStatus,
+  sidebarRowSlotToken,
   type SidebarRowLayout,
   type SidebarRowToken,
 } from "@t3tools/client-runtime/thread-row-layout";
@@ -2350,7 +2354,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         }
       : null,
     subagents: thread.runningSubagentCount ?? 0,
-    timeLabel,
+    // The status node says Pending, so the time stays a time beside it.
+    timeLabel: props.timeLabel,
     metrics,
     tone: {
       text: selected
@@ -2440,7 +2445,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const cardContent = (
     <ThreadRowLines
       content={rowItemContent}
-      layout={props.outline?.differences.layout ?? rowLayout}
+      layout={
+        props.outline ? groupRowLayout(props.outline.differences.layout, rowLayout) : rowLayout
+      }
       projectIconReplacement={replacesProjectIcon ? selectionCheckbox : undefined}
       error={
         showsError
@@ -2759,11 +2766,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             : null}
           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
           {inFolder && statusNode ? (
-            fadeCard ? (
-              <View className="opacity-55">{statusNode}</View>
-            ) : (
-              statusNode
-            )
+            <>
+              {fadeCard ? <View className="opacity-55">{statusNode}</View> : statusNode}
+              {showsTimeBesideStatus(rowLayout)
+                ? threadRowItemNode({ id: "time", form: null, key: "time" }, rowItemContent, m)
+                : null}
+            </>
           ) : !pendingSync && snoozedRow && snoozeWakeLabelText !== undefined ? (
             <View className="flex-row items-center gap-1">
               <SymbolView
@@ -3155,6 +3163,8 @@ export function threadRowItemNode(
       ) : null;
     case "spacer":
       return <View className="flex-1" />;
+    // ThreadRowLines draws the status.
+    case "status":
     case "terminals":
       return null;
   }
@@ -3175,7 +3185,10 @@ export function ThreadRowLines(props: {
   readonly projectIconReplacement?: ReactNode;
   /** A failed run's error, shown on the line under the title. */
   readonly error?: { readonly text: string; readonly className: string } | null;
-  /** The run status. It takes the Time item's place, or ends the top line when Time is hidden. */
+  /**
+   * The run status, drawn by the Status item. While that is hidden it takes the Time item's place,
+   * or ends the top line when Time is hidden too.
+   */
   readonly status?: ReactNode;
   readonly topTrailing?: ReactNode;
   readonly belowTitle?: ReactNode;
@@ -3184,6 +3197,7 @@ export function ThreadRowLines(props: {
   const { content, layout } = props;
   const { metrics } = content;
   const status = props.status ?? null;
+  const statusSeparate = separatesThreadStatus(layout);
   const titleLine =
     VISIBLE_ROW_LINES.find((line) => layout[line].some((token) => token.id === "title")) ?? "top";
   const titleLineIndex = VISIBLE_ROW_LINES.indexOf(titleLine);
@@ -3191,7 +3205,7 @@ export function ThreadRowLines(props: {
   const itemNode = (token: SidebarRowToken) => {
     if (nodes.has(token)) return nodes.get(token);
     const node =
-      token.id === "time" && status !== null
+      token.id === "status" || (token.id === "time" && status !== null && !statusSeparate)
         ? status
         : token.id === "projectIcon" &&
             props.projectIconReplacement !== undefined &&
@@ -3215,14 +3229,13 @@ export function ThreadRowLines(props: {
     errorLine && resolvedLines[errorLine] === null
       ? { ...resolvedLines, [errorLine]: [] }
       : resolvedLines;
-  // A time that ends the top line sits in the trailing slot. Agents from a folded line join
-  // after it, so the slot reads the layout, not the resolved line.
-  const slotTime = layout.top.at(-1)?.id === "time" ? layout.top.at(-1) : undefined;
-  // A hidden time leaves the status in the trailing slot, so a status is never lost.
-  const timeShown = VISIBLE_ROW_LINES.some((line) =>
-    layout[line].some((token) => token.id === "time"),
+  // A time or status that ends the top line sits in the trailing slot.
+  const slotToken = sidebarRowSlotToken(layout);
+  // With both hidden the status stays in the trailing slot, so a status is never lost.
+  const statusPlaced = VISIBLE_ROW_LINES.some((line) =>
+    layout[line].some((token) => token.id === "time" || token.id === "status"),
   );
-  const trailing = slotTime ? itemNode(slotTime) : timeShown ? null : status;
+  const trailing = slotToken ? itemNode(slotToken) : statusPlaced ? null : status;
   const showsTopTrailing = trailing !== null || Boolean(props.topTrailing);
   // Lines under the title start where the title text does.
   const titleTextInset = layout[titleLine]
@@ -3264,7 +3277,7 @@ export function ThreadRowLines(props: {
         const isTitleLine = line === titleLine;
         const lineIndex = VISIBLE_ROW_LINES.indexOf(line);
         const shown =
-          line === "top" && slotTime ? tokens.filter((token) => token !== slotTime) : tokens;
+          line === "top" && slotToken ? tokens.filter((token) => token !== slotToken) : tokens;
         return (
           <View key={line}>
             <View
