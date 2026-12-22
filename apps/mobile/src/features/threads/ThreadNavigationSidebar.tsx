@@ -330,6 +330,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     collapsedProjectFolderKeys,
     toggledGroupKeys,
     toggleThreadGroup,
+    waitingFirst,
+    setWaitingFirst,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
@@ -400,6 +402,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     workingShelfEnabled,
     workingShelfExpanded,
     projectFolders,
+    waitingFirst,
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
@@ -775,7 +778,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         accessibilityLabel: gt`Search threads`,
       }}
       filter={{
-        customized: options.selectedEnvironmentId !== null || selectedProjectKey !== null,
+        customized:
+          options.selectedEnvironmentId !== null || selectedProjectKey !== null || waitingFirst,
         items: buildHomeListFilterMenuItems(
           {
             environments,
@@ -787,6 +791,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             ...(visibleThreads.length > 0 && !selectionMode
               ? { onSelectThreads: () => startSelection() }
               : {}),
+            waitingFirst,
+            onWaitingFirstChange: setWaitingFirst,
           },
           messages,
         ),

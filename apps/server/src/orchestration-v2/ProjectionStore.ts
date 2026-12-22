@@ -135,6 +135,7 @@ import {
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { hasAskLine } from "./askLine.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -1851,6 +1852,9 @@ type ShellThreadRow = {
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
+  readonly latest_reply_at: string | null;
+  readonly latest_reply_ask_text: string | null;
+  readonly latest_answered_input_at: string | null;
 };
 
 type ShellForkRow = {
@@ -2465,6 +2469,55 @@ const runlessWorkActivityStatus = (
 ): NonNullable<OrchestrationV2ThreadShell["activityRunStatus"]> | null =>
   status === "pending" ? "starting" : status === "running" || status === "waiting" ? status : null;
 
+/**
+ * The latest assistant reply asks, and no message the user wrote and no answered question
+ * followed it. The shell SQL selects the same reply, ordered by creation.
+ */
+const replyStillAsks = (input: {
+  readonly reply: { readonly text: string; readonly updatedAt: DateTime.Utc } | null;
+  readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
+  readonly latestAnsweredInputAt: DateTime.Utc | null;
+}) => {
+  const { reply } = input;
+  if (reply === null || !hasAskLine(reply.text)) return false;
+  const movedOn = (at: DateTime.Utc | null) =>
+    at !== null && DateTime.isGreaterThan(at, reply.updatedAt);
+  return !movedOn(input.latestUserAuthoredMessageAt) && !movedOn(input.latestAnsweredInputAt);
+};
+
+const latestOf = (times: ReadonlyArray<DateTime.Utc>) =>
+  times.reduce<DateTime.Utc | null>(
+    (latest, time) => (latest === null || DateTime.isGreaterThan(time, latest) ? time : latest),
+    null,
+  );
+
+function latestReplyStillAsks(
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runtimeRequests">,
+  latestUserAuthoredMessageAt: DateTime.Utc | null,
+): boolean {
+  const reply =
+    projection.messages
+      .filter((message) => message.role === "assistant")
+      .toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt) ||
+          (right.id > left.id ? 1 : right.id < left.id ? -1 : 0),
+      )[0] ?? null;
+  return replyStillAsks({
+    reply,
+    latestUserAuthoredMessageAt,
+    latestAnsweredInputAt: latestOf(
+      projection.runtimeRequests.flatMap((request) =>
+        request.kind === "user_input" &&
+        request.status === "resolved" &&
+        request.resolvedAt !== null
+          ? [request.resolvedAt]
+          : [],
+      ),
+    ),
+  });
+}
+
 export function threadShellFromProjection(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadShell {
@@ -2655,6 +2708,9 @@ export function threadShellFromProjection(
     hasActionableProposedPlan: projection.plans.some(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
+    ...(latestReplyStillAsks(projection, latestUserAuthoredMessageAt)
+      ? { latestReplyAsks: true }
+      : {}),
     pendingBackgroundTasks: [...pendingBackgroundTasks],
     ...(runningSubagentCount > 0 || pendingBackgroundTasks.some((task) => task.kind === "subagent")
       ? { runningSubagentCount }
@@ -2846,6 +2902,7 @@ type ShellThreadState = {
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
+  readonly latestReplyAsks: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly runningSubagentCount: number;
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
@@ -2943,6 +3000,7 @@ function shellFromState(input: {
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
+    ...(input.state.latestReplyAsks ? { latestReplyAsks: true } : {}),
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
     ...(input.state.runningSubagentCount > 0 ||
     (input.state.pendingBackgroundTasks?.some((task) => task.kind === "subagent") ?? false)
@@ -12758,6 +12816,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       WHERE link.thread_id = t.thread_id
         AND link.type = 'link_request' AND link.status = 'waiting'
     ) THEN ${latestUserAuthoredMessageAt} END`;
+    // Ordered by creation, the thread's message index stops at the newest reply.
+    const latestReplyAt = sql`(
+      SELECT reply.updated_at
+      FROM orchestration_v2_projection_messages reply
+      WHERE reply.thread_id = t.thread_id AND reply.role = 'assistant'
+      ORDER BY reply.created_at DESC, reply.message_id DESC
+      LIMIT 1
+    )`;
+    // The same reply as latestReplyAt; only a text holding a question mark emoji leaves SQL.
+    const latestReplyAskText = sql`(
+      SELECT CASE
+        WHEN instr(json_extract(reply.payload_json, '$.text'), '❓') > 0
+          THEN json_extract(reply.payload_json, '$.text')
+        ELSE NULL
+      END
+      FROM orchestration_v2_projection_messages reply
+      WHERE reply.thread_id = t.thread_id AND reply.role = 'assistant'
+      ORDER BY reply.created_at DESC, reply.message_id DESC
+      LIMIT 1
+    )`;
+    const latestAnsweredInputAt = sql`(
+      SELECT max(answered.resolved_at)
+      FROM orchestration_v2_projection_runtime_requests answered
+      WHERE answered.thread_id = t.thread_id
+        AND answered.status = 'resolved'
+        AND answered.kind = 'user_input'
+    )`;
 
     const selectShellThreadRows = (
       threadId?: ThreadId,
@@ -12908,7 +12993,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE plan.thread_id = t.thread_id
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
-              ) AS has_actionable_proposed_plan
+              ) AS has_actionable_proposed_plan,
+              ${awarenessOnly ? sql`NULL` : latestReplyAt} AS latest_reply_at,
+              ${awarenessOnly ? sql`NULL` : latestReplyAskText} AS latest_reply_ask_text,
+              ${awarenessOnly ? sql`NULL` : latestAnsweredInputAt} AS latest_answered_input_at
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id
@@ -13705,6 +13793,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
+          latestReplyAsks: replyStillAsks({
+            reply:
+              row.latest_reply_at === null || row.latest_reply_ask_text === null
+                ? null
+                : {
+                    text: row.latest_reply_ask_text,
+                    updatedAt: DateTime.makeUnsafe(row.latest_reply_at),
+                  },
+            latestUserAuthoredMessageAt,
+            latestAnsweredInputAt:
+              row.latest_answered_input_at === null
+                ? null
+                : DateTime.makeUnsafe(row.latest_answered_input_at),
+          }),
           pendingBackgroundTasks,
           runningSubagentCount,
           providerInstanceHistory: providerInstanceHistoryForShell({

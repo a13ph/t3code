@@ -60,7 +60,7 @@ export function TimelineMinimap({
   ref: Ref<{
     setCurrentIndex(index: number | null): void;
     setAtEnd(atEnd: boolean): void;
-    step(direction: "previous" | "next"): boolean;
+    step(direction: "first" | "previous" | "next" | "last"): boolean;
   }>;
   items: ReadonlyArray<TimelineMinimapItem>;
   stripMap: Map<string, HTMLSpanElement>;
@@ -130,7 +130,12 @@ export function TimelineMinimap({
     setCurrentIndex,
     setAtEnd,
     step: (direction) => {
-      const item = direction === "previous" ? previousItem : nextItem;
+      const item = {
+        first: items[0] ?? null,
+        previous: previousItem,
+        next: nextItem,
+        last: items.at(-1) ?? null,
+      }[direction];
       if (item) onSelect(item);
       return item !== null;
     },

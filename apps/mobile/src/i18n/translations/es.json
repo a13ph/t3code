@@ -7574,5 +7574,9 @@
   "eb1790e015a8b351": ["+", ["percent"], " % Se restablece en un momento"],
   "8e371011c030c973": ["+", ["percent"], " % en ", ["duration"]],
   "69b9a667f6add019": ["Referencia en ", ["source"]],
-  "bd11fcdc29149813": ["on ", ["server"]]
+  "bd11fcdc29149813": ["on ", ["server"]],
+  "82ccb4a56c63481d": "Orden",
+  "23ba1f5955bd4462": "Orden habitual",
+  "312e25bdabd67a7d": "Primero los que te esperan",
+  "c908e502608753e3": "Van delante los de menos de una hora"
 }

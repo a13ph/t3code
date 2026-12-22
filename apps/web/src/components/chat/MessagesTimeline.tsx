@@ -388,8 +388,8 @@ interface MessagesTimelineProps {
 }
 
 export interface TimelineTurnNavigation {
-  /** Jumps like the minimap arrows; false when there is no turn that way. */
-  step(direction: "previous" | "next"): boolean;
+  /** Jumps like the minimap arrows, or to either end; false when there is no turn that way. */
+  step(direction: "first" | "previous" | "next" | "last"): boolean;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {

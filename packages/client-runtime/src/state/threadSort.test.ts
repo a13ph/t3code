@@ -1,4 +1,5 @@
-import { RunId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { RunId, RuntimeRequestId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -8,11 +9,15 @@ import {
   pinOrderKeyBetween,
   planPinnedReorder,
   resolveSettledThreadTimestamp,
+  resolveThreadWaitingSinceMs,
   sortActiveThreadsByOrderKey,
   sortSettledThreads,
   sortThreads,
+  sortWaitingOnUserFirst,
+  WAITING_FIRST_CACHE_WINDOW_MS,
   type SettledThreadTimestampInput,
   type ThreadSortInput,
+  type WaitingFirstSortInput,
 } from "./threadSort.ts";
 
 type TestThread = { readonly id: string } & ThreadSortInput;
@@ -235,5 +240,236 @@ describe("sortActiveThreadsByOrderKey", () => {
         movedD,
       ]).map((thread) => thread.id),
     ).toEqual(["b", "d", "c"]);
+  });
+});
+
+describe("sortWaitingOnUserFirst", () => {
+  const NOW = "2026-03-09T12:00:00.000Z";
+  const NOW_MS = Date.parse(NOW);
+  const minutesBefore = (minutes: number) =>
+    DateTime.formatIso(DateTime.makeUnsafe(NOW_MS - minutes * 60_000));
+
+  const thread = (input: {
+    readonly id: string;
+    readonly waiting?: "approval" | "input" | "subagent-approval" | "subagent-input";
+    readonly requestAt?: string;
+    readonly askedAt?: string;
+    readonly activityAt?: string;
+    readonly subagentAt?: string;
+    readonly requestKind?: "command" | "user_input" | "auth_refresh";
+  }): { readonly id: string } & WaitingFirstSortInput => ({
+    id: input.id,
+    hasPendingApprovals: input.waiting === "approval",
+    hasPendingUserInput: input.waiting === "input",
+    pendingSubagentRequest:
+      input.waiting === "subagent-approval"
+        ? "approval"
+        : input.waiting === "subagent-input"
+          ? "user_input"
+          : null,
+    pendingUserInputAt: input.askedAt ?? null,
+    pendingSubagentRequestAt: input.subagentAt ?? null,
+    latestUserMessageAt: input.activityAt ?? null,
+    latestRun: null,
+    updatedAt: "not a date",
+    source: {
+      pendingRuntimeRequest:
+        input.requestAt === undefined
+          ? null
+          : {
+              id: RuntimeRequestId.make(`request-${input.id}`),
+              kind: input.requestKind ?? (input.waiting === "approval" ? "command" : "user_input"),
+              createdAt: DateTime.makeUnsafe(input.requestAt),
+            },
+    },
+  });
+  const ids = (threads: ReadonlyArray<{ readonly id: string }>) => threads.map(({ id }) => id);
+
+  it("keeps the given order when no thread waits on the user", () => {
+    const threads = [
+      thread({ id: "c", activityAt: minutesBefore(1) }),
+      thread({ id: "a", activityAt: minutesBefore(90) }),
+      thread({ id: "b" }),
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["c", "a", "b"]);
+  });
+
+  it("lists waiting threads before the rest, which keep their given order", () => {
+    const threads = [
+      thread({ id: "idle-1" }),
+      thread({ id: "approval", waiting: "approval", requestAt: minutesBefore(5) }),
+      thread({ id: "idle-2" }),
+      thread({ id: "input", waiting: "input", requestAt: minutesBefore(10) }),
+      thread({ id: "idle-3" }),
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
+      "input",
+      "approval",
+      "idle-1",
+      "idle-2",
+      "idle-3",
+    ]);
+  });
+
+  it("counts a subagent's pending request as waiting, as the status pill does", () => {
+    const threads = [
+      thread({ id: "idle" }),
+      thread({ id: "child-input", waiting: "subagent-input", activityAt: minutesBefore(3) }),
+      thread({ id: "child-approval", waiting: "subagent-approval", activityAt: minutesBefore(4) }),
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
+      "child-approval",
+      "child-input",
+      "idle",
+    ]);
+  });
+
+  it("leads with waits under an hour, the one closest to its hour first", () => {
+    const threads = [
+      thread({ id: "fresh-2m", waiting: "input", requestAt: minutesBefore(2) }),
+      thread({ id: "fresh-50m", waiting: "approval", requestAt: minutesBefore(50) }),
+      thread({ id: "fresh-20m", waiting: "input", requestAt: minutesBefore(20) }),
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
+      "fresh-50m",
+      "fresh-20m",
+      "fresh-2m",
+    ]);
+  });
+
+  it("follows with waits of an hour or more, oldest first", () => {
+    const threads = [
+      thread({ id: "stale-2h", waiting: "input", requestAt: minutesBefore(120) }),
+      thread({ id: "fresh-10m", waiting: "input", requestAt: minutesBefore(10) }),
+      thread({ id: "stale-1d", waiting: "approval", requestAt: minutesBefore(24 * 60) }),
+      thread({ id: "idle" }),
+      thread({ id: "stale-61m", waiting: "input", requestAt: minutesBefore(61) }),
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
+      "fresh-10m",
+      "stale-1d",
+      "stale-2h",
+      "stale-61m",
+      "idle",
+    ]);
+  });
+
+  it("moves a wait to the older block at exactly sixty minutes", () => {
+    const threads = [
+      thread({ id: "at-60m", waiting: "input", requestAt: minutesBefore(60) }),
+      thread({ id: "fresh-5m", waiting: "input", requestAt: minutesBefore(5) }),
+    ];
+    expect(WAITING_FIRST_CACHE_WINDOW_MS).toBe(60 * 60_000);
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["fresh-5m", "at-60m"]);
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS - 1))).toEqual(["at-60m", "fresh-5m"]);
+  });
+
+  it("re-sorts as time passes and a wait crosses its hour", () => {
+    const threads = [
+      thread({ id: "older", waiting: "input", requestAt: minutesBefore(59) }),
+      thread({ id: "newer", waiting: "input", requestAt: minutesBefore(30) }),
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["older", "newer"]);
+    const twoMinutesLater = NOW_MS + 2 * 60_000;
+    expect(ids(sortWaitingOnUserFirst(threads, twoMinutesLater))).toEqual(["newer", "older"]);
+  });
+
+  it("keeps the given order for waits that started at the same time", () => {
+    const at = minutesBefore(15);
+    const threads = [
+      thread({ id: "b", waiting: "input", requestAt: at }),
+      thread({ id: "a", waiting: "approval", requestAt: at }),
+      thread({ id: "c", waiting: "input", requestAt: at }),
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["b", "a", "c"]);
+    expect(ids(sortWaitingOnUserFirst([...threads].reverse(), NOW_MS))).toEqual(["c", "a", "b"]);
+  });
+
+  it("dates a wait by its request, then the question stamp, then the latest activity", () => {
+    expect(
+      resolveThreadWaitingSinceMs(
+        thread({
+          id: "request",
+          waiting: "input",
+          requestAt: minutesBefore(5),
+          askedAt: minutesBefore(7),
+          activityAt: minutesBefore(9),
+        }),
+      ),
+    ).toBe(NOW_MS - 5 * 60_000);
+    expect(
+      resolveThreadWaitingSinceMs(
+        thread({
+          id: "asked",
+          waiting: "input",
+          askedAt: minutesBefore(7),
+          activityAt: minutesBefore(9),
+        }),
+      ),
+    ).toBe(NOW_MS - 7 * 60_000);
+    expect(
+      resolveThreadWaitingSinceMs(
+        thread({ id: "activity", waiting: "approval", activityAt: minutesBefore(9) }),
+      ),
+    ).toBe(NOW_MS - 9 * 60_000);
+    expect(resolveThreadWaitingSinceMs(thread({ id: "unknown", waiting: "approval" }))).toBeNull();
+  });
+
+  it("puts waits with no known start after the dated ones", () => {
+    const threads = [
+      thread({ id: "undated", waiting: "approval" }),
+      thread({ id: "stale-3h", waiting: "input", requestAt: minutesBefore(180) }),
+      thread({ id: "fresh-1m", waiting: "input", requestAt: minutesBefore(1) }),
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
+      "fresh-1m",
+      "stale-3h",
+      "undated",
+    ]);
+  });
+
+  it("dates a subagent's wait by its rolled-up request, not the parent's activity", () => {
+    const parent = thread({
+      id: "parent",
+      waiting: "subagent-approval",
+      subagentAt: minutesBefore(2),
+      activityAt: minutesBefore(180),
+    });
+    expect(resolveThreadWaitingSinceMs(parent)).toBe(NOW_MS - 2 * 60_000);
+    const threads = [
+      thread({ id: "stale-own", waiting: "input", requestAt: minutesBefore(120) }),
+      parent,
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["parent", "stale-own"]);
+    expect(
+      resolveThreadWaitingSinceMs({
+        ...thread({ id: "both", waiting: "input", requestAt: minutesBefore(5) }),
+        pendingSubagentRequest: "approval",
+        pendingSubagentRequestAt: minutesBefore(8),
+      }),
+    ).toBe(NOW_MS - 8 * 60_000);
+  });
+
+  it("ignores an auth refresh as the start of a wait", () => {
+    expect(
+      resolveThreadWaitingSinceMs(
+        thread({
+          id: "refresh",
+          waiting: "subagent-approval",
+          requestAt: minutesBefore(1),
+          requestKind: "auth_refresh",
+          subagentAt: minutesBefore(30),
+        }),
+      ),
+    ).toBe(NOW_MS - 30 * 60_000);
+  });
+
+  it("counts a wait that starts ahead of this clock as a wait of zero", () => {
+    const threads = [
+      thread({ id: "ahead", waiting: "input", requestAt: minutesBefore(-5) }),
+      thread({ id: "fresh-10m", waiting: "input", requestAt: minutesBefore(10) }),
+      thread({ id: "now", waiting: "input", requestAt: minutesBefore(0) }),
+    ];
+    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["fresh-10m", "ahead", "now"]);
   });
 });

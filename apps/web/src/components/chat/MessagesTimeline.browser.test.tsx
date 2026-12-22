@@ -2875,6 +2875,45 @@ it("keeps the selected minimap turn on assistive activation without pointer coor
   }
 });
 
+it("steps from the current minimap turn and jumps to either end", async () => {
+  const onSelect = vi.fn();
+  const items = Array.from({ length: 4 }, (_, index) => ({
+    id: `turn-${index}`,
+    rowIndex: index,
+    userText: `Prompt ${index + 1}`,
+    assistantText: null,
+  }));
+  const ref = createRef<{
+    setCurrentIndex(index: number | null): void;
+    setAtEnd(atEnd: boolean): void;
+    step(direction: "first" | "previous" | "next" | "last"): boolean;
+  }>();
+  await using _screen = await render(
+    <div style={{ position: "relative", height: "240px", width: "200px" }}>
+      <TimelineMinimap
+        ref={ref}
+        hasPersistentGutter
+        hitStrip={{ left: 0, width: 24 }}
+        items={items}
+        stripMap={new Map()}
+        scrollNode={document.body}
+        onSelect={onSelect}
+      />
+    </div>,
+    { router: false },
+  );
+  await act(() => ref.current?.setCurrentIndex(2));
+  for (const [direction, index] of [
+    ["previous", 1],
+    ["next", 3],
+    ["first", 0],
+    ["last", 3],
+  ] as const) {
+    expect(ref.current?.step(direction)).toBe(true);
+    expect(onSelect).toHaveBeenLastCalledWith(items[index]);
+  }
+});
+
 it("restores timeline minimap interactivity after mouse release in a thread pop-out", async () => {
   const popoutWindow = window.open("about:blank", "", "popup,width=480,height=320");
   if (popoutWindow === null) throw new Error("expected pop-out window to open");

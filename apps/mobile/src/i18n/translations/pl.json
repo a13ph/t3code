@@ -8191,5 +8191,9 @@
   "eb1790e015a8b351": ["+", ["percent"], "% resetuje się za chwilę"],
   "8e371011c030c973": ["+", ["percent"], "% za ", ["duration"]],
   "69b9a667f6add019": ["Odwołanie w ", ["source"]],
-  "bd11fcdc29149813": ["on ", ["server"]]
+  "bd11fcdc29149813": ["on ", ["server"]],
+  "82ccb4a56c63481d": "Kolejność",
+  "23ba1f5955bd4462": "Zwykła kolejność",
+  "312e25bdabd67a7d": "Najpierw czekające na ciebie",
+  "c908e502608753e3": "Czekające krócej niż godzinę na początku"
 }

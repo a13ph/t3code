@@ -679,6 +679,7 @@ function ChatsContent() {
       ? savedFilters.environmentId
       : "all";
   const projectGroupingMode = preferences.projectGroupingMode;
+  const waitingFirst = preferences.threadListWaitingFirst;
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
@@ -720,6 +721,15 @@ function ChatsContent() {
   const { chipGroups, chipsKey } = useMemo(() => {
     const chipGroups = [
       filterGroup(
+        m(msg({ context: "filter menu heading" })`Order`),
+        [
+          { value: "usual", label: m(msg("Usual order")) },
+          { value: "waiting-first", label: m(msg("Waiting on you first")) },
+        ],
+        waitingFirst ? "waiting-first" : "usual",
+        (value) => void savePreferences({ threadListWaitingFirst: value === "waiting-first" }),
+      ),
+      filterGroup(
         m(msg({ context: "filter menu heading" })`Environment`),
         [
           { value: "all" as const, label: m(msg("All environments")) },
@@ -754,6 +764,7 @@ function ChatsContent() {
     projectFilter,
     projectOptions,
     saveFilters,
+    waitingFirst,
   ]);
   const listChips: ReadonlyArray<FilterGroup | ChipButton> = chipGroups;
 
@@ -806,6 +817,7 @@ function ChatsContent() {
   }
 
   const now = useThreadListNow(threads, focused);
+  const minuteNow = `${now.slice(0, 16)}:00.000Z`;
   const layoutTime = threadListLayoutTime({ threads, now, searchQuery: query });
   const workingShelfEnabled = preferences.workingShelfEnabled;
   const boringSidebarEnabled = preferences.boringSidebarEnabled;
@@ -854,6 +866,8 @@ function ChatsContent() {
     activeReorderEnvironmentIds,
   } = listEnvironments;
   const moveAvailability = useMemo(() => {
+    // Waiting-first is not the stored order, so there is nothing to move within.
+    if (waitingFirst) return new Map();
     const sections = activeReorderDisabled
       ? (["pinned"] as const)
       : (["pinned", "active"] as const);
@@ -876,6 +890,7 @@ function ChatsContent() {
     );
   }, [
     activeReorderDisabled,
+    waitingFirst,
     threads,
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
@@ -924,6 +939,8 @@ function ChatsContent() {
       ),
     [countUnloadedSettled, threads, olderSettledScopes],
   );
+  // Not the layout time: that only moves at snooze wakes, and a wait ages by the minute.
+  const waitingFirstAtMs = waitingFirst ? Date.parse(minuteNow) : undefined;
   const layout = useMemo(
     () =>
       buildThreadListItems({
@@ -940,6 +957,7 @@ function ChatsContent() {
         settledLimit: settledVisibleCount,
         now: layoutTime,
         workingShelfEnabled,
+        waitingFirstAtMs,
         workingShelfExpanded,
         projectFolders,
         inboxReturnAt: inbox.returnedAt,
@@ -964,6 +982,7 @@ function ChatsContent() {
       settledVisibleCount,
       layoutTime,
       workingShelfEnabled,
+      waitingFirstAtMs,
       workingShelfExpanded,
       projectFolders,
       inbox,
@@ -992,7 +1011,7 @@ function ChatsContent() {
         (foldedQuery === "" || foldSearchText(task.title).includes(foldedQuery)),
     );
   }, [allPendingTasks, environmentFilter, projectRefs, searchQuery]);
-  const snoozeLabelNow = `${now.slice(0, 16)}:00.000Z`;
+  const snoozeLabelNow = minuteNow;
   const items = useMemo(
     () =>
       buildThreadListRowItems({
@@ -1202,9 +1221,11 @@ function ChatsContent() {
           listEnvironments.autoSettleOptOutEnvironmentIds.has(environmentId),
         titleRegenerationSupported:
           listEnvironments.titleRegenerationEnvironmentIds.has(environmentId),
-        reorderSupported: pinned
-          ? pinReorderEnvironmentIds.has(environmentId)
-          : !activeReorderDisabled && activeReorderEnvironmentIds.has(environmentId),
+        reorderSupported:
+          !waitingFirst &&
+          (pinned
+            ? pinReorderEnvironmentIds.has(environmentId)
+            : !activeReorderDisabled && activeReorderEnvironmentIds.has(environmentId)),
         searchMatch,
         // Only rows that show the query get it, so a new one does not render the others.
         searchQuery: searchMatch ? rowSearchQuery : "",
@@ -1232,6 +1253,7 @@ function ChatsContent() {
       snoozeEnvironmentIds,
       pinReorderEnvironmentIds,
       activeReorderDisabled,
+      waitingFirst,
       activeReorderEnvironmentIds,
       layout.contentOnlyThreadKeys,
       searchMatches,
