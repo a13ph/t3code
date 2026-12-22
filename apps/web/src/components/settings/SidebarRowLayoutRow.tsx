@@ -11,6 +11,7 @@ import { T, useGT, useMessages } from "gt-react";
 import {
   BotIcon,
   ChevronDownIcon,
+  CircleDotIcon,
   ClockIcon,
   FolderIcon,
   GitBranchIcon,
@@ -65,7 +66,6 @@ import { IssueGlyph } from "../issue/issuePresentation";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import {
   DEFAULT_SIDEBAR_ROW_LAYOUT,
-  SIDEBAR_ROW_ITEMS,
   type SidebarRowItemForm,
   type SidebarRowItemId,
   type SidebarRowLayout,
@@ -76,9 +76,11 @@ import {
   isDefaultSidebarRowLayout,
   moveSidebarRowToken,
   resolveSidebarRowLayout,
+  separatesThreadStatus,
   setSidebarRowLineKept,
   setSidebarRowTokenForm,
   sidebarRowItemForms,
+  sidebarRowItemLabel,
   storedSidebarRowLayout,
 } from "../sidebar/sidebarRowLayout";
 import { Button } from "../ui/button";
@@ -115,10 +117,9 @@ function saveLayout(layout: SidebarRowLayout) {
   });
 }
 
-function useItemLabel() {
+function useItemLabel(layout: SidebarRowLayout) {
   const m = useMessages();
-  return (id: SidebarRowItemId) =>
-    m(SIDEBAR_ROW_ITEMS.find((item) => item.id === id)?.label ?? SIDEBAR_ROW_ITEMS[0].label);
+  return (id: SidebarRowItemId) => m(sidebarRowItemLabel(id, layout));
 }
 
 export function SidebarRowLayoutRow() {
@@ -198,10 +199,10 @@ function SidebarRowLayoutEditor({
   sensorRef: RefObject<SidebarPointerSensor | null>;
 }) {
   const gt = useGT();
-  const label = useItemLabel();
   const layout = resolveSidebarRowLayout(
     useClientSettings((settings) => settings.sidebarRowLayout),
   );
+  const label = useItemLabel(layout);
   // Nothing moves while dragging: an insertion mark shows the drop spot, and the layout changes once
   // on drop. Positions are measured when the drag starts so the mark cannot shift its own target.
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -421,19 +422,22 @@ function SidebarRowLayoutEditor({
             ))}
           </div>
         </section>
-        <p className="-mt-3 text-muted-foreground text-xs">
-          <T>
-            A thread's status, such as Working or Done, shows in place of its time. With the time
-            hidden, the status stays at the end of the top line.
-          </T>
-        </p>
+        {separatesThreadStatus(layout) ? null : (
+          <p className="-mt-3 text-muted-foreground text-xs">
+            <T>
+              A thread's status, such as Working or Done, shows in place of its time. With the time
+              hidden, the status stays at the end of the top line.
+            </T>{" "}
+            <T>To see both, drag Status out of Hidden.</T>
+          </p>
+        )}
         <RowHeightChoice layout={layout} />
       </div>
       {/* The dialog animates with a transform, which would offset a fixed overlay inside it.
           Outside it, the overlay must let the release through, or the next click closes the dialog. */}
       {createPortal(
         <DragOverlay className="pointer-events-none" dropAnimation={null} zIndex={100}>
-          {draggedToken ? <ItemChip token={draggedToken} lifted /> : null}
+          {draggedToken ? <ItemChip layout={layout} token={draggedToken} lifted /> : null}
         </DragOverlay>,
         document.body,
       )}
@@ -507,7 +511,7 @@ function DraggableChip(props: {
   onKeyMove: (key: string, event: ReactKeyboardEvent) => void;
 }) {
   const gt = useGT();
-  const label = useItemLabel();
+  const label = useItemLabel(props.layout);
   const { attributes, listeners, setNodeRef } = useDraggable({ id: props.token.key });
   const name = label(props.token.id);
   const chip = (
@@ -525,7 +529,7 @@ function DraggableChip(props: {
         props.dragging && props.token.form === null && "opacity-40",
       )}
     >
-      <ItemChip token={props.token} joined={props.token.form !== null} />
+      <ItemChip layout={props.layout} token={props.token} joined={props.token.form !== null} />
     </span>
   );
   if (props.token.id === "spacer") return chip;
@@ -607,7 +611,12 @@ function ItemFormMenu(props: { layout: SidebarRowLayout; token: SidebarRowToken;
 }
 
 /** A chip names its item; the preview above shows how the sidebar draws it. */
-function ItemChip(props: { token: SidebarRowToken; lifted?: boolean; joined?: boolean }) {
+function ItemChip(props: {
+  layout: SidebarRowLayout;
+  token: SidebarRowToken;
+  lifted?: boolean;
+  joined?: boolean;
+}) {
   if (props.token.id === "spacer") {
     return (
       <span className="flex h-7 w-full items-center justify-center rounded-md border border-dashed border-muted-foreground/35 text-xs text-muted-foreground/60">
@@ -624,7 +633,7 @@ function ItemChip(props: { token: SidebarRowToken; lifted?: boolean; joined?: bo
       )}
     >
       <GripVerticalIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/50" />
-      <ItemFace token={props.token} />
+      <ItemFace layout={props.layout} token={props.token} />
       {props.lifted && props.token.form ? (
         <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       ) : null}
@@ -861,10 +870,11 @@ const ITEM_ICONS: Record<Exclude<SidebarRowItemId, "spacer">, typeof TypeIcon> =
   issues: IssueGlyph.issue,
   agents: CpuIcon,
   time: ClockIcon,
+  status: CircleDotIcon,
 };
 
-function ItemFace(props: { token: SidebarRowToken }) {
-  const label = useItemLabel();
+function ItemFace(props: { layout: SidebarRowLayout; token: SidebarRowToken }) {
+  const label = useItemLabel(props.layout);
   const formLabel = useFormLabel();
   if (props.token.id === "spacer") return null;
   const Icon = ITEM_ICONS[props.token.id];
