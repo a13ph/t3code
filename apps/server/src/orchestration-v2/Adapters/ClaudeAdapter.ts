@@ -6319,6 +6319,8 @@ interface ClaudeLiveQueryContext {
   // Per process, not per session: a relative temp dir follows the cwd this CLI
   // was launched in, and a later turn's cwd can differ.
   readonly taskOutputRoot: string | undefined;
+  // That cwd also names this CLI's folder under the root.
+  readonly launchCwd: string | null;
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
   transcriptPath: string | undefined;
@@ -14440,6 +14442,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 const stop = yield* Deferred.make<void>();
                 const fiber = yield* tailClaudeTaskOutput({
                   root: liveQuery.taskOutputRoot,
+                  cwd: liveQuery.launchCwd,
                   sessionId: message.session_id,
                   taskId: message.task_id,
                   stop,
@@ -16807,6 +16810,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               resolvedTurnCwd,
               hostPlatform,
             ),
+            launchCwd: resolvedTurnCwd,
             emittedMessageUuids: new Set(),
             transcriptPath: undefined,
           };

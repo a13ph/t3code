@@ -5204,6 +5204,61 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.skipIf(process.getuid === undefined)(
+    "emits what follows a Bash result while that call's output file search hangs",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const taskRoot = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-claude-stuck-tasks-",
+        });
+        const searching = yield* Deferred.make<void>();
+        const hangUnderTaskRoot = <A, E>(target: string, effect: Effect.Effect<A, E>) =>
+          target.startsWith(taskRoot)
+            ? Deferred.succeed(searching, undefined).pipe(Effect.andThen(Effect.never))
+            : effect;
+        const h = yield* makeClaudeHarness({
+          environment: { CLAUDE_CODE_TMPDIR: taskRoot },
+          fileSystem: {
+            ...fileSystem,
+            exists: (target) => hangUnderTaskRoot(target, fileSystem.exists(target)),
+            readDirectoryEntries: (target) =>
+              hangUnderTaskRoot(target, fileSystem.readDirectoryEntries(target)),
+          },
+        });
+        yield* h.startTurn("Run the tests.");
+        const id = "toolu-stuck-task-output";
+        yield* h.claude.emitAndWait(
+          F.assistantToolUse({ id, name: "Bash", input: { command: "vp test" } }),
+        );
+        yield* h.claude.emitAndWait(
+          F.taskStarted({
+            taskId: "task-stuck-task-output",
+            toolUseId: id,
+            description: "Run the tests",
+            isBackgrounded: false,
+            taskType: "local_bash",
+          }),
+        );
+        yield* Deferred.await(searching);
+
+        yield* h.claude.emitAndWait(
+          F.toolResult(
+            { toolUseId: id, content: "ok" },
+            { toolUseResult: { stdout: "ok", stderr: "", interrupted: false } },
+          ),
+        );
+        yield* h.claude.emitAndWait(F.assistantText("The tests pass."));
+        yield* h.finishTurn("The tests pass.");
+
+        assert.isTrue(
+          h.harness
+            .turnItems()
+            .some((i) => i.type === "assistant_message" && i.text === "The tests pass."),
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #61662 a failed Claude command records its exit code
   it.effect("records the exit code of a failed Claude Bash command", () =>
     Effect.gen(function* () {
