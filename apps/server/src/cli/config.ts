@@ -7,7 +7,11 @@ import {
 } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
-import { DesktopBackendBootstrap } from "@t3tools/contracts";
+import {
+  DesktopBackendBootstrap,
+  isReservedLinkScheme,
+  LinkResolverScheme,
+} from "@t3tools/contracts";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -64,6 +68,47 @@ const LogLevelFromString = Schema.String.pipe(
     }),
   ),
 );
+
+// `{"<scheme>": ["<program>", "<arg>", ...]}`: each scheme's links resolve through its program.
+// A record keyed by the scheme schema drops keys that fail it, so the keys are checked here: one
+// bad scheme refuses the whole value rather than vanishing from it.
+const isLinkResolverScheme = Schema.is(LinkResolverScheme);
+export const LinkResolversFromJson = Schema.fromJsonString(
+  Schema.Record(
+    Schema.String,
+    Schema.Array(Schema.String).check(
+      Schema.isMinLength(1),
+      Schema.makeFilter((argv: ReadonlyArray<string>) => (argv[0] ?? "").trim() !== "", {
+        expected: "a program name first",
+      }),
+    ),
+  ).check(
+    Schema.makeFilter(
+      (resolvers: Readonly<Record<string, unknown>>) => {
+        const schemes = Object.keys(resolvers);
+        return (
+          schemes.length > 0 &&
+          schemes.every((scheme) => isLinkResolverScheme(scheme) && !isReservedLinkScheme(scheme))
+        );
+      },
+      { expected: "one or more lower-case link schemes the app does not read itself" },
+    ),
+  ),
+);
+const decodeLinkResolversJson = Schema.decodeEffect(LinkResolversFromJson);
+
+export const decodeLinkResolvers = Effect.fn("config.decodeLinkResolvers")(function* (
+  raw: string | undefined,
+) {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  return yield* decodeLinkResolversJson(raw).pipe(
+    Effect.catch((issue) =>
+      Effect.logWarning(`T3CODE_LINK_RESOLVERS ignored: ${String(issue)}`).pipe(
+        Effect.as(undefined),
+      ),
+    ),
+  );
+});
 
 const EnvServerConfig = Config.all({
   logLevel: Config.schema(LogLevelFromString, "T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
@@ -139,6 +184,11 @@ const EnvServerConfig = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   lan: Config.Boolean("T3CODE_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  // Decoded in resolveServerConfig: a bad value is logged and ignored, never a failed start.
+  linkResolversJson: Config.String("T3CODE_LINK_RESOLVERS").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
 });
 
 const DevAuthTokenConfig = Config.Redacted("T3CODE_DEV_AUTH_TOKEN").pipe(
@@ -374,6 +424,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ),
     () => 443,
   );
+  const linkResolvers = yield* decodeLinkResolvers(env.linkResolversJson);
   const staticDir = devUrl ? undefined : yield* ServerConfig.resolveStaticDir();
   const explicitHost = resolveOptionPrecedence(
     normalizedFlags.host,
@@ -508,6 +559,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     logWebSocketEvents,
     tailscaleServeEnabled,
     tailscaleServePort,
+    ...(linkResolvers === undefined ? {} : { linkResolvers }),
   };
 
   return config;

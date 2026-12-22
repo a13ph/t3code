@@ -41,6 +41,7 @@ import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
+import { startLinkResolvers } from "./linkResolver/LinkResolver.ts";
 import * as ServerHttp from "./http.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
@@ -875,6 +876,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
         Effect.forkScoped,
       );
     }),
+  ),
+  // Started at boot, so a program's start-up index is built before the first chat asks.
+  Layer.effectDiscard(
+    Effect.map(ServerConfig.ServerConfig, (config) => startLinkResolvers(config.linkResolvers)),
   ),
 ).pipe(
   Layer.provideMerge(layerOrchestrationApplication),
