@@ -236,6 +236,14 @@ const effectsOf = (commandId: CommandId) =>
     ]);
   });
 
+/** Why a reattach of the thread was given up, from the error it left in the run. */
+const reattachFailures = Effect.gen(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  return (yield* orchestrator.getThreadProjection(threadId)).turnItems.flatMap((item) =>
+    item.type === "error" ? [item.failure.message] : [],
+  );
+});
+
 const reattachCommandId = ProviderRuntimeRecoveryService.keeperReattachCommandId;
 const restartCommandId = (runId: RunId) => CommandId.make(`command:restart-prepare:${runId}`);
 const writeOffCommandId = (runId: RunId) =>
@@ -317,6 +325,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const settled = yield* watchRunCompleted(runId);
           yield* worker.drain();
+          assert.deepEqual(yield* reattachFailures, []);
           assert.deepEqual(
             (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
             ["running"],
@@ -587,6 +596,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const settled = yield* watchRunCompleted(runId);
           yield* worker.drain();
+          assert.deepEqual(yield* reattachFailures, []);
           assert.deepEqual(
             (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
             ["running"],

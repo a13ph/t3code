@@ -4007,6 +4007,7 @@ export const layer: Layer.Layer<
           threadId: projection.thread.id,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
+          keptProcess: true,
         }),
       );
       if (resumed._tag === "Failure") {
