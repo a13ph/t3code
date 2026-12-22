@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- the dialog reads a connected server's state, and the test covers its keys and buttons.
 import "~/index.css";
 
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
