@@ -1,13 +1,17 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { isQuestionToolName } from "@t3tools/shared/turnFoldReplies";
 
-import type { WorkLogPresentationEntry } from "./presentation.ts";
+import {
+  type WorkLogPresentationEntry,
+  workEntryDisplayIndicatesToolFailure,
+} from "./presentation.ts";
 
 /** One entry of a turn, reduced to what ties the agent's text to the questions it asks. */
 export type ReplyTimelineStep =
   | { readonly kind: "reply"; readonly id: string; readonly text: string }
   | { readonly kind: "reasoning" }
   | { readonly kind: "question-call" }
+  | { readonly kind: "refused-question" }
   | { readonly kind: "question-request"; readonly id: string }
   | { readonly kind: "other" };
 
@@ -19,7 +23,9 @@ export function workEntryReplyStep(
   if (entry.itemType === "reasoning") return { kind: "reasoning" };
   if (entry.itemType === "user_input_request") return { kind: "question-request", id };
   if (item?.type === "dynamic_tool" && isQuestionToolName(item.toolName)) {
-    return { kind: "question-call" };
+    return {
+      kind: workEntryDisplayIndicatesToolFailure(entry) ? "refused-question" : "question-call",
+    };
   }
   return { kind: "other" };
 }
@@ -41,7 +47,8 @@ export function questionLeadInIds(steps: ReadonlyArray<ReplyTimelineStep>): Read
       leadIn.push(step.id);
       continue;
     }
-    if (step.kind === "other") {
+    // A refused call asked nothing, so its lead-in folds like other work's.
+    if (step.kind === "other" || step.kind === "refused-question") {
       leadIn = [];
       inQuestion = false;
       continue;
