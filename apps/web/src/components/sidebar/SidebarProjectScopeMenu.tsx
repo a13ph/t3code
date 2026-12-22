@@ -18,7 +18,7 @@ import {
 
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
-import { shortcutLabelForCommand } from "~/keybindings";
+import { projectScopeJumpCommandForIndex, shortcutLabelForCommand } from "~/keybindings";
 import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
 import { textDirection } from "~/textDirection";
 import { SidebarEnvironmentFilter } from "./SidebarEnvironmentFilter";
@@ -37,6 +37,7 @@ import {
   ComboboxSearchInput,
   ComboboxTrigger,
 } from "../ui/combobox";
+import { Kbd } from "../ui/kbd";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 
@@ -44,6 +45,7 @@ const ALL_PROJECTS_SCOPE_VALUE = "all";
 
 const EMPTY_PROJECT_GROUP_MAP: ReadonlyMap<string, SidebarProjectSnapshot> = new Map();
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_LABEL_MAP: ReadonlyMap<string, string> = new Map();
 
 function identityKey(value: string) {
   return value;
@@ -190,6 +192,16 @@ export function SidebarProjectScopeMenu({
     ? shortcutLabelForCommand(keybindings, "thread.pin")
     : null;
 
+  const jumpLabelByKey: ReadonlyMap<string, string> = hasPopupContent
+    ? new Map(
+        scopeGroups.flatMap((project, index) => {
+          const command = projectScopeJumpCommandForIndex(index);
+          const label = command ? shortcutLabelForCommand(keybindings, command) : null;
+          return label ? [[project.projectKey, label] as const] : [];
+        }),
+      )
+    : EMPTY_LABEL_MAP;
+
   const handleProjectSettings = (
     event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLInputElement>,
     projectGroup: SidebarProjectSnapshot,
@@ -221,8 +233,12 @@ export function SidebarProjectScopeMenu({
     primaryEnvironmentId,
     environmentMachineById,
     pinShortcutLabel,
+    keybindings,
     scopeGroups,
   };
+  const triggerLabel = filtered
+    ? gt`${{ projects: projectLabel }} · ${{ environments: environmentLabel }}`
+    : projectLabel;
 
   return (
     <Combobox
@@ -271,11 +287,27 @@ export function SidebarProjectScopeMenu({
       <ComboboxTrigger
         render={
           <SidebarHeaderIconButton
-            label={
-              filtered
-                ? gt`${{ projects: projectLabel }} · ${{ environments: environmentLabel }}`
-                : projectLabel
+            label={triggerLabel}
+            tooltip={
+              scopedProjectGroups.length > 0 ? (
+                <span className="flex flex-col gap-0.5">
+                  <span>{triggerLabel}</span>
+                  <span className="text-muted-foreground">
+                    {gt`Middle-click to show all projects`}
+                  </span>
+                </span>
+              ) : undefined
             }
+            // Middle-click clears the project filter. Its mousedown would start autoscroll or
+            // paste the primary selection.
+            onMouseDown={(event) => {
+              if (event.button === 1) event.preventDefault();
+            }}
+            onAuxClick={(event) => {
+              if (event.button !== 1) return;
+              event.preventDefault();
+              if (projectScopeKeys.length > 0) onSetProjectScopeKeys([]);
+            }}
           />
         }
       >
@@ -436,6 +468,9 @@ export function SidebarProjectScopeMenu({
                 >
                   {label}
                 </span>
+                {jumpLabelByKey.has(key) ? (
+                  <Kbd className="shrink-0">{jumpLabelByKey.get(key)}</Kbd>
+                ) : null}
                 {project && showProjectEnvironments ? (
                   <ProjectEnvironmentBadge
                     group={project}

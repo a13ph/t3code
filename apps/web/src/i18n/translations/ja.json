@@ -12846,5 +12846,7 @@
   "0228426d82d6c7d4": "Which thread opens after you settle or snooze the open one. Oldest waiting opens the inbox thread that has waited longest for you, also from the thread's own menu while the sidebar is shown.",
   "423406c92a1fd29e": "List threads waiting on you first",
   "b0dc744b168657a5": "Threads waiting on you are listed first, those under an hour old leading. Click for the usual order.",
-  "b01c25efa05ce50d": "List threads waiting on you first, those under an hour old leading"
+  "b01c25efa05ce50d": "List threads waiting on you first, those under an hour old leading",
+  "209a3d616dd64a28": ["Projects: Filter to Project: ", ["n"]],
+  "d146a40081fe44eb": "Middle-click to show all projects"
 }

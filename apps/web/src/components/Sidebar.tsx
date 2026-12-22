@@ -107,6 +107,7 @@ import {
 import { isElectron } from "../env";
 import { groupIconColor } from "../projectIconColors";
 import {
+  projectScopeJumpIndexFromCommand,
   resolveShortcutCommand,
   shortcutLabelForCommand,
   threadJumpCommandForIndex,
@@ -227,6 +228,7 @@ import {
   resolveOldestWaitingThread,
   parkThenMoveOn,
   type ParkNavigation,
+  resolveProjectScopeJumpKeys,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
@@ -3777,6 +3779,40 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeThreadRef,
     threadByKey,
   ]);
+
+  // "Filter to project N" counts the picker's project rows; the key of the only scoped
+  // project returns to all projects. Bubble phase, like thread jumps.
+  const onProjectScopeJumpKeyDown = useStableCallback((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.repeat || isCommandPaletteOpen() || isModelPickerOpen()) {
+      return;
+    }
+    if (isInsideKeybindingCapture(event.target)) return;
+    const command = resolveShortcutCommand(event, keybindings, {
+      platform: navigator.platform,
+      // Every command counts, so the usage page's period keys win on that page.
+      readContext: () => ({
+        ...threadShortcutContext(routeThreadRef),
+        usagePageOpen: router.state.location.pathname === "/usage",
+      }),
+    });
+    const index = projectScopeJumpIndexFromCommand(command ?? "");
+    if (index === null) return;
+    const nextKeys = resolveProjectScopeJumpKeys({
+      projectKeys: scopeGroups.map((project) => project.projectKey),
+      scopeKeys: projectScopeKeys,
+      index,
+    });
+    if (nextKeys === null) return;
+    if (blockConfirmationShortcut(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setProjectScopeKeys(nextKeys);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown for the project filter shortcuts
+  useEffect(() => {
+    window.addEventListener("keydown", onProjectScopeJumpKeyDown);
+    return () => window.removeEventListener("keydown", onProjectScopeJumpKeyDown);
+  }, [onProjectScopeJumpKeyDown]);
 
   const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
   const draftJumpLabelById = showJumpHints

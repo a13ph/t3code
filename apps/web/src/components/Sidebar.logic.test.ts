@@ -39,6 +39,7 @@ import {
   groupSidebarThreadsByProject,
   threadGroupDestinations,
   withoutRemovedCheckout,
+  resolveProjectScopeJumpKeys,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -1428,5 +1429,30 @@ describe("moving on after a settle or snooze", () => {
     park.reply(failure);
     await park.run;
     expect(park.events).toEqual([]);
+  });
+});
+
+describe("resolveProjectScopeJumpKeys", () => {
+  const projectKeys = ["pinned-a", "b", "c"];
+
+  it("filters to the project at the pressed number", () => {
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: [], index: 1 })).toEqual(["b"]);
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: ["c"], index: 0 })).toEqual([
+      "pinned-a",
+    ]);
+  });
+
+  it("narrows a multi-project filter to the pressed project", () => {
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: ["b", "c"], index: 1 })).toEqual([
+      "b",
+    ]);
+  });
+
+  it("shows all projects when the pressed project is already the only filter", () => {
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: ["b"], index: 1 })).toEqual([]);
+  });
+
+  it("does nothing for a number past the last project", () => {
+    expect(resolveProjectScopeJumpKeys({ projectKeys, scopeKeys: ["b"], index: 3 })).toBeNull();
   });
 });

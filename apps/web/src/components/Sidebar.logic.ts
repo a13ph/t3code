@@ -1367,6 +1367,21 @@ export function pullRequestMatchesSearchQuery(
 
 export const ADD_PROJECT_SCOPE_ITEM_VALUE = "add-project";
 
+/**
+ * The scope a "filter to project N" shortcut sets. N counts the picker's project rows,
+ * so pinned projects take the low numbers. Pressing the key of the only scoped project
+ * returns to all projects. Null when no project sits at N.
+ */
+export function resolveProjectScopeJumpKeys(input: {
+  readonly projectKeys: readonly string[];
+  readonly scopeKeys: readonly string[];
+  readonly index: number;
+}): readonly string[] | null {
+  const key = input.projectKeys[input.index];
+  if (key === undefined) return null;
+  return input.scopeKeys.length === 1 && input.scopeKeys[0] === key ? [] : [key];
+}
+
 interface SidebarProjectScopeMenuState {
   readonly open: boolean;
   readonly query: string;

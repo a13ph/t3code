@@ -87,6 +87,8 @@ vi.mock(import("../state/server"), async (original) => {
     { key: "mod+1", command: "thread.jump.1" },
     { key: "mod+2", command: "thread.jump.2" },
     { key: "mod+shift+[", command: "thread.previous" },
+    { key: "mod+alt+1", command: "projectScope.jump.1" },
+    { key: "mod+alt+2", command: "projectScope.jump.2" },
   ]);
   return { ...(await original()), primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
@@ -305,6 +307,47 @@ describe("sidebar numbered jumps", () => {
     await vi.waitFor(() =>
       expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`),
     );
+  });
+});
+
+describe("sidebar project filter", () => {
+  it("filters by a project's number key, and a second press or a middle-click shows all", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    stack.defer(() => useUiStateStore.getState().setSidebarProjectScopeKeys([]));
+    useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    vi.mocked(useProjects).mockReturnValue([project("web"), project("api")]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const scopeKeys = () => useUiStateStore.getState().sidebarProjectScopeKeys;
+    const filterButton = screen.getByRole("combobox", { name: /^Projects/ });
+    await expect.element(filterButton).toHaveAccessibleName("Projects");
+
+    await userEvent.keyboard("{Control>}{Alt>}2{/Alt}{/Control}");
+    await vi.waitFor(() => expect(scopeKeys()).toHaveLength(1));
+    const second = scopeKeys()[0];
+    await userEvent.keyboard("{Control>}{Alt>}1{/Alt}{/Control}");
+    await vi.waitFor(() => expect(scopeKeys()).toHaveLength(1));
+    await vi.waitFor(() => expect(scopeKeys()[0]).not.toBe(second));
+    // The key of the only scoped project shows all projects again.
+    await userEvent.keyboard("{Control>}{Alt>}1{/Alt}{/Control}");
+    await vi.waitFor(() => expect(scopeKeys()).toEqual([]));
+
+    await userEvent.keyboard("{Control>}{Alt>}2{/Alt}{/Control}");
+    await vi.waitFor(() => expect(scopeKeys()).toEqual([second]));
+    await expect.element(filterButton).not.toHaveAccessibleName("Projects");
+    await userEvent.click(filterButton, { button: "middle" });
+    await vi.waitFor(() => expect(scopeKeys()).toEqual([]));
+    await expect.element(filterButton).toHaveAccessibleName("Projects");
+    // A middle-click clears without opening the picker.
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
   });
 });
 

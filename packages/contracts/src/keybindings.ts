@@ -34,6 +34,20 @@ export const MODEL_PICKER_JUMP_KEYBINDING_COMMANDS = [
 export type ModelPickerJumpKeybindingCommand =
   (typeof MODEL_PICKER_JUMP_KEYBINDING_COMMANDS)[number];
 
+export const PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS = [
+  "projectScope.jump.1",
+  "projectScope.jump.2",
+  "projectScope.jump.3",
+  "projectScope.jump.4",
+  "projectScope.jump.5",
+  "projectScope.jump.6",
+  "projectScope.jump.7",
+  "projectScope.jump.8",
+  "projectScope.jump.9",
+] as const;
+export type ProjectScopeJumpKeybindingCommand =
+  (typeof PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS)[number];
+
 const THREAD_KEYBINDING_COMMANDS = [
   "thread.stop",
   "thread.steerQueuedMessage",
@@ -133,6 +147,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "usage.period.quarter",
   ...MODEL_PICKER_KEYBINDING_COMMANDS,
   ...THREAD_KEYBINDING_COMMANDS,
+  ...PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS,
 ] as const;
 
 export const SCRIPT_RUN_COMMAND_PATTERN = Schema.TemplateLiteral([

@@ -677,6 +677,11 @@ export function commandLabel(
   if (raw.startsWith("thread.jump.")) {
     return resolve(msg`Thread: Jump: ${{ n: raw.slice("thread.jump.".length) }}`);
   }
+  if (raw.startsWith("projectScope.jump.")) {
+    return resolve(
+      msg`Projects: Filter to Project: ${{ n: raw.slice("projectScope.jump.".length) }}`,
+    );
+  }
   if (raw.startsWith("modelPicker.jump.")) {
     return resolve(msg`Model Picker: Jump: ${{ n: raw.slice("modelPicker.jump.".length) }}`);
   }
