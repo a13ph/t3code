@@ -124,6 +124,37 @@ describe("tailClaudeTaskOutput", () => {
     ).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.live("finds the file of a session resumed into its worktree", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-task-output-" });
+        // The process before the resume left the session's folder under the launch cwd's name.
+        yield* fileSystem.makeDirectory(path.join(root, "-work-project", SESSION_ID, "tasks"), {
+          recursive: true,
+        });
+        const tasks = path.join(root, "-work-project-worktree", SESSION_ID, "tasks");
+        yield* fileSystem.makeDirectory(tasks, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(tasks, `${TASK_ID}.output`), "done\n");
+        const { recording, listed } = yield* recordingFileSystem;
+        const chunks = yield* Queue.unbounded<string>();
+        yield* tailClaudeTaskOutput({
+          root,
+          cwd: "/work/project",
+          reportedCwd: "/work/project-worktree",
+          sessionId: SESSION_ID,
+          taskId: TASK_ID,
+          stop: yield* Deferred.make<void>(),
+          onChunk: (chunk) => Queue.offer(chunks, chunk),
+        }).pipe(Effect.provideService(FileSystem.FileSystem, recording), Effect.forkScoped);
+
+        assert.equal(yield* Queue.take(chunks), "done\n");
+        assert.deepEqual(listed, []);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.live("checks only the folders that start with a long cwd's cut name", () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -6321,6 +6321,8 @@ interface ClaudeLiveQueryContext {
   readonly taskOutputRoot: string | undefined;
   // That cwd also names this CLI's folder under the root.
   readonly launchCwd: string | null;
+  // The cwd this CLI last reported: a session it resumed in a worktree goes on there.
+  reportedCwd: string | undefined;
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
   transcriptPath: string | undefined;
@@ -14470,6 +14472,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 const fiber = yield* tailClaudeTaskOutput({
                   root: liveQuery.taskOutputRoot,
                   cwd: liveQuery.launchCwd,
+                  reportedCwd: liveQuery.reportedCwd,
                   sessionId: message.session_id,
                   taskId: message.task_id,
                   stop,
@@ -16838,6 +16841,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               hostPlatform,
             ),
             launchCwd: resolvedTurnCwd,
+            reportedCwd: undefined,
             emittedMessageUuids: new Set(),
             transcriptPath: undefined,
           };
@@ -16996,6 +17000,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     }
                   }
                   if (message.type === "system" && message.subtype === "init") {
+                    context.reportedCwd = message.cwd;
                     for (const server of message.mcp_servers ?? []) {
                       if (server.status === "connected") {
                         if (stalledMcpServers.size && queryOptions.mcpServers?.[server.name])
