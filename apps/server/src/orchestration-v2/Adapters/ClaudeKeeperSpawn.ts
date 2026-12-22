@@ -52,6 +52,8 @@ interface KeeperSpawner {
   readonly handled: (message: object) => void;
   /** Called before a prompt is sent: the result says whether its line reached the CLI by now. */
   readonly trackPrompt: (uuid: string) => () => boolean;
+  /** Whether a shutdown left the CLI running in the keeper: this server never sees it exit. */
+  readonly detached: () => boolean;
 }
 
 interface KeeperSpawnerOptions {
@@ -175,6 +177,9 @@ function makeLineCursor(threadId: string, start: number) {
       const requests = new Set(requestLines.values());
       for (const pending of open) if (pending < n && !requests.has(pending)) open.delete(pending);
     }
+    advance(n);
+  };
+  const advance = (n: number) => {
     if (n > lastHandled) lastHandled = n;
     let through = lastHandled;
     for (const pending of open) if (pending - 1 < through) through = pending - 1;
@@ -190,6 +195,11 @@ function makeLineCursor(threadId: string, start: number) {
     if (n === undefined) return;
     requestLines.delete(requestId);
     markHandled(n, false);
+  };
+  // A line the SDK keeps to itself is done once written. Those before the first handled
+  // message wait for it, so the first acknowledgement covers a message.
+  const consumed = (n: number) => {
+    if (!broken && lastHandled > start) advance(n);
   };
 
   return {
@@ -216,6 +226,7 @@ function makeLineCursor(threadId: string, start: number) {
               open.add(spawned.cursor);
             } else {
               settleRequest(controlRequestId(line, "control_cancel_request"));
+              consumed(spawned.cursor);
             }
           }
         }
@@ -270,6 +281,7 @@ function makeLineCursor(threadId: string, start: number) {
       unwrittenPrompts.add(uuid);
       return () => !unwrittenPrompts.has(uuid);
     },
+    detached: () => child?.detached === true,
   };
 }
 
@@ -300,6 +312,7 @@ function makeSpawner(
     yielded: cursor.yielded,
     handled: cursor.handled,
     trackPrompt: cursor.trackPrompt,
+    detached: cursor.detached,
   };
 }
 
