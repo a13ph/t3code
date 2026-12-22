@@ -30,6 +30,24 @@ export const ThreadDraft = Schema.Struct({
 });
 export type ThreadDraft = typeof ThreadDraft.Type;
 
+/**
+ * Which revisions the server knows. One above `newest`, or between a start's `newest` and its
+ * `startedAt`, was lost when the database was put back from an older copy.
+ */
+export const ThreadDraftHistory = Schema.Struct({
+  newest: NonNegativeInt,
+  /** Oldest first; the last one is the current start. */
+  starts: Schema.Array(
+    Schema.Struct({
+      /** The newest revision in the database at this start of the server. */
+      newest: NonNegativeInt,
+      /** Every revision made since this start is at least this high. */
+      startedAt: NonNegativeInt,
+    }),
+  ),
+});
+export type ThreadDraftHistory = typeof ThreadDraftHistory.Type;
+
 export const ThreadDraftPutInput = Schema.Struct({
   ...ThreadDraftFields,
   /** The revision this edit was made on; 0 when the client knows none. */
@@ -42,6 +60,10 @@ export const ThreadDraftPutResult = Schema.Struct({
   /** False when another client changed the draft first; `draft` is then that client's version. */
   accepted: Schema.Boolean,
   draft: ThreadDraft,
+  /** The `startedAt` of the server's current start. */
+  startedAt: NonNegativeInt,
+  /** Sent with a refusal: the edit can be based on a revision the server lost. */
+  history: Schema.optionalKey(ThreadDraftHistory),
 });
 export type ThreadDraftPutResult = typeof ThreadDraftPutResult.Type;
 
@@ -51,8 +73,11 @@ export const ThreadDraftSubscribeInput = Schema.Struct({
 });
 export type ThreadDraftSubscribeInput = typeof ThreadDraftSubscribeInput.Type;
 
-/** The first item of a subscription is always sent, even when no draft changed. */
-export const ThreadDraftChanges = Schema.Struct({ drafts: Schema.Array(ThreadDraft) });
+export const ThreadDraftChanges = Schema.Struct({
+  drafts: Schema.Array(ThreadDraft),
+  /** Sent with the first item of a subscription, which comes even when no draft changed. */
+  history: Schema.optionalKey(ThreadDraftHistory),
+});
 export type ThreadDraftChanges = typeof ThreadDraftChanges.Type;
 
 export class ThreadDraftError extends Schema.TaggedError<ThreadDraftError>()("ThreadDraftError", {

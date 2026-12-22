@@ -4,6 +4,7 @@ import {
   type ThreadDraftChanges,
   ThreadDraftEdit,
   ThreadDraftError,
+  type ThreadDraftHistory,
   type ThreadDraftPutInput,
   type ThreadDraftPutResult,
   ThreadId,
@@ -37,7 +38,8 @@ export class ThreadDrafts extends Context.Service<
 >()("t3/threadDrafts") {}
 
 const KEPT_EDITS = 8;
-const EMPTY_DRAFT_KEPT_MS = 30 * 24 * 60 * 60 * 1_000;
+/** A device that was away for longer can show an old text again. */
+const KEPT_MS = 30 * 24 * 60 * 60 * 1_000;
 
 const Row = Schema.Struct({
   threadId: ThreadId,
@@ -101,11 +103,34 @@ const make = Effect.gen(function* () {
   yield* sql`
     CREATE INDEX IF NOT EXISTS fork_thread_drafts_revision ON fork_thread_drafts (revision)
   `;
-  const startedAt = yield* Clock.currentTimeMillis;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS fork_thread_draft_starts (
+      newest INTEGER PRIMARY KEY,
+      started_at INTEGER NOT NULL
+    )
+  `;
+  const [found] = yield* sql<{ readonly newest: number; readonly startedAt: number }>`
+    SELECT
+      (SELECT COALESCE(MAX(revision), 0) FROM fork_thread_drafts) AS newest,
+      (SELECT COALESCE(MAX(started_at), 0) FROM fork_thread_draft_starts) AS "startedAt"
+  `;
+  const now = yield* Clock.currentTimeMillis;
+  // Above every revision and start in the database, also when the clock went back.
+  const startedAt = Math.max(now, found!.newest + 1, found!.startedAt + 1);
+  // Starts with no draft saved between them share a row, so the table stays small.
+  yield* sql`
+    INSERT INTO fork_thread_draft_starts (newest, started_at)
+    VALUES (${found!.newest}, ${startedAt})
+    ON CONFLICT (newest) DO UPDATE SET started_at = excluded.started_at
+  `;
+  yield* sql`DELETE FROM fork_thread_draft_starts WHERE started_at < ${startedAt - KEPT_MS}`;
+  const starts = yield* sql<ThreadDraftHistory["starts"][number]>`
+    SELECT newest, started_at AS "startedAt" FROM fork_thread_draft_starts ORDER BY started_at
+  `;
   // A revision is the time of its edit in milliseconds, unless the clock went back.
   yield* sql`
     DELETE FROM fork_thread_drafts
-    WHERE (TRIM(text) = '' AND revision < ${startedAt - EMPTY_DRAFT_KEPT_MS})
+    WHERE (TRIM(text) = '' AND revision < ${startedAt - KEPT_MS})
       OR thread_id IN (
         SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NOT NULL
       )
@@ -120,6 +145,14 @@ const make = Effect.gen(function* () {
     thread_id AS "threadId", revision, text,
     context_json AS "contextJson", edits_json AS "editsJson"
   `;
+  const history = sql<{ readonly newest: number }>`
+    SELECT COALESCE(MAX(revision), 0) AS newest FROM fork_thread_drafts
+  `.pipe(
+    Effect.map(([row]): ThreadDraftHistory => {
+      // The draft with the newest revision can be one of those removed above.
+      return { newest: Math.max(row!.newest, found!.newest), starts };
+    }),
+  );
 
   const put: ThreadDrafts["Service"]["put"] = Effect.fn("ThreadDrafts.put")(
     function* ({ threadId, baseRevision, text, context, edit }) {
@@ -147,17 +180,24 @@ const make = Effect.gen(function* () {
           yield* sql`
             UPDATE fork_thread_drafts SET edits_json = ${editsJson} WHERE thread_id = ${threadId}
           `.pipe(Effect.mapError(failure("Could not save the draft.")));
-          return { accepted: true, draft: { ...draft, edits } };
+          return { accepted: true, draft: { ...draft, edits }, startedAt };
         }
-        if (draft.revision !== baseRevision) return { accepted: false, draft };
+        if (draft.revision !== baseRevision) {
+          return {
+            accepted: false,
+            draft,
+            startedAt,
+            history: yield* history.pipe(Effect.mapError(failure("Could not read the draft."))),
+          };
+        }
       }
       // The clock leads, so a database put back from an older copy never reuses a revision.
-      const now = yield* Clock.currentTimeMillis;
+      const editedAt = Math.max(yield* Clock.currentTimeMillis, startedAt);
       const [saved] = yield* sql<{ readonly revision: number }>`
         INSERT INTO fork_thread_drafts (thread_id, revision, text, context_json, edits_json)
         VALUES (
           ${threadId},
-          MAX(${now}, (SELECT COALESCE(MAX(revision), 0) + 1 FROM fork_thread_drafts)),
+          MAX(${editedAt}, (SELECT COALESCE(MAX(revision), 0) + 1 FROM fork_thread_drafts)),
           ${text},
           ${contextJson},
           ${editsJson}
@@ -172,6 +212,7 @@ const make = Effect.gen(function* () {
       yield* PubSub.publish(changed, undefined);
       return {
         accepted: true,
+        startedAt,
         draft: {
           threadId,
           revision: saved!.revision,
@@ -190,7 +231,7 @@ const make = Effect.gen(function* () {
         // Subscribed before the first read, so a change between the two is not lost.
         const subscription = yield* PubSub.subscribe(changed);
         const seen = yield* Ref.make(after);
-        const next = Effect.gen(function* () {
+        const next: Effect.Effect<ThreadDraftChanges> = Effect.gen(function* () {
           const cursor = yield* Ref.get(seen);
           const rows = yield* sql<{ readonly threadId: string; readonly revision: number }>`
             SELECT ${columns} FROM fork_thread_drafts WHERE revision > ${cursor} ORDER BY revision
@@ -206,8 +247,19 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
+        // Read after the drafts, so it is at least as new as they are.
+        const first = Effect.gen(function* () {
+          const items = yield* next;
+          const known = yield* history.pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("Could not read the drafts' history.", { cause }),
+            ),
+            Effect.option,
+          );
+          return Option.isSome(known) ? { ...items, history: known.value } : items;
+        });
         return Stream.concat(
-          Stream.fromEffect(next),
+          Stream.fromEffect(first),
           Stream.fromSubscription(subscription).pipe(
             Stream.mapEffect(() => next),
             Stream.filter(({ drafts }) => drafts.length > 0),

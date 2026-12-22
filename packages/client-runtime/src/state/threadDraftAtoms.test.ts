@@ -66,6 +66,15 @@ describe("thread draft connection", () => {
             drafts: [draft("a", 10, ""), draft("b", 9, "two"), draft("c", 11, "three")],
           });
           expect(yield* texts(3)).toEqual(Option.some(["", "two", "three"]));
+
+          // The server lost revisions 9 to 11 and made 21 since.
+          yield* reconnectHost(state, server);
+          const third = yield* recorder.take();
+          third.send({
+            drafts: [draft("a", 21, "four")],
+            history: { newest: 21, starts: [{ newest: 8, startedAt: 20 }] },
+          });
+          expect(yield* texts(1)).toEqual(Option.some(["four"]));
           unmount();
         }),
       ),
