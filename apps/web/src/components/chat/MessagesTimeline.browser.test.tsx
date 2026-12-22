@@ -877,6 +877,32 @@ describe("MessagesTimeline work rows", () => {
     });
   });
 
+  it("opens a notice holding a thread link into its markdown body", async () => {
+    setup();
+    const message =
+      "UserPromptSubmit operation blocked by hook:\nBlocked by a test hook. See [Other thread](t3-thread://v1/other-thread)";
+    await using screen = await renderTimeline(
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          v2Item("system_notice", {
+            id: "hook-block",
+            title: message,
+            message,
+            updatedAt: DateTime.makeUnsafe(CREATED_AT),
+          }),
+        ],
+        optimisticMessages: [],
+      }),
+    );
+    const toggle = screen.button(/^UserPromptSubmit operation blocked by hook/);
+    await click(toggle);
+    const details = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    await vi.waitFor(() => {
+      expect(details?.textContent).toContain("Other thread");
+      expect(details?.textContent).not.toContain("t3-thread://");
+    });
+  });
+
   it.each([
     {
       provider: "Cursor SDK",
