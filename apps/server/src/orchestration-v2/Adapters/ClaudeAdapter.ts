@@ -2590,7 +2590,9 @@ export const makeClaudeQueryRunner = (
           stopper.beginTeardown();
           // A Stop waits for its own CLI, and a forced Stop gives it up. The first close decides,
           // because the SDK then rejects every interrupt.
-          if (processExit && sessionId && !stopped && !closed) noteClosing(sessionId, processExit);
+          // A CLI left in t3-keeper goes on: there is no exit to wait for.
+          if (processExit && sessionId && !stopped && !closed && !keeper?.detached())
+            noteClosing(sessionId, processExit);
           closed = true;
           return processExited || descendants === undefined ? Effect.void : descendants.refresh;
         }).pipe(
@@ -18799,6 +18801,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             function* (threadInput: {
               readonly providerThread: OrchestrationV2ProviderThread;
               readonly importedNativeSession?: boolean;
+              readonly keptProcess?: boolean;
             }) {
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
               if (nativeThreadId !== undefined && nativeThreadId !== null) {
@@ -18825,10 +18828,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 );
                 // This home (CLAUDE_CONFIG_DIR) has no such conversation, e.g. after a move to
                 // another instance; failing hands the thread's history to a fresh session.
+                // A process kept over a restart holds it even before saving it.
                 if (
-                  transcript === "empty" ||
-                  transcript === "missing" ||
-                  (transcript === "unreadable" && threadInput.importedNativeSession === true)
+                  threadInput.keptProcess !== true &&
+                  (transcript === "empty" ||
+                    transcript === "missing" ||
+                    (transcript === "unreadable" && threadInput.importedNativeSession === true))
                 ) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,
