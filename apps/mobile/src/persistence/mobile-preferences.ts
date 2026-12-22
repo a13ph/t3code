@@ -178,6 +178,8 @@ export interface Preferences {
   readonly streamingHapticsEnabled?: boolean;
   /** Unset means on: attached images scale down to 2000px on the longest edge unless turned off. */
   readonly resizeImageAttachments?: boolean;
+  /** Keeps the thread feed still after a send or an answer. Unset means on. */
+  readonly holdPositionOnReply?: boolean;
   /** The client `language` setting: a locale code or "system". Unset means English. */
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
@@ -302,6 +304,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     reviewDefaultSection?: ReviewDefaultSection;
     streamingHapticsEnabled?: boolean;
     resizeImageAttachments?: boolean;
+    holdPositionOnReply?: boolean;
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     dictationEnabled?: boolean;
@@ -475,6 +478,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.resizeImageAttachments === "boolean") {
     preferences.resizeImageAttachments = parsed.resizeImageAttachments;
+  }
+  if (typeof parsed.holdPositionOnReply === "boolean") {
+    preferences.holdPositionOnReply = parsed.holdPositionOnReply;
   }
   if (typeof parsed.language === "string") preferences.language = parsed.language;
   if (typeof parsed.dictationEnabled === "boolean") {

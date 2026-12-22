@@ -74,6 +74,7 @@ it.effect("keeps malformed source URLs encodable for config subscribers", () =>
       "opaque-hub",
       "Named hub",
       "hub.test:8317",
+      "front.test:8327",
       "Usage limit source",
     ]);
     // Only an http(s) hub URL names an endpoint an agent can be sent to.
@@ -82,9 +83,12 @@ it.effect("keeps malformed source URLs encodable for config subscribers", () =>
       undefined,
       undefined,
       "https://hub.test:8317",
+      "http://front.test:8317",
       undefined,
     ]);
     expect(snapshots[3]?.endpoint).toBe("https://hub.test:8317/team-a");
+    // A cache in front of the hub serves its accounts; agents still send turns to the proxy.
+    expect(snapshots[4]?.endpoint).toBe("http://front.test:8327");
     expect(() =>
       encodeConfigEvent({
         version: 1,
@@ -122,6 +126,13 @@ it.effect("keeps malformed source URLs encodable for config subscribers", () =>
             [UsageLimitSourceId.make("valid-hub")]: {
               kind: "cliproxy",
               url: "https://hub.test:8317/team-a/management.html",
+              managementKey: "",
+              enabled: true,
+            },
+            [UsageLimitSourceId.make("fronted-hub")]: {
+              kind: "cliproxy",
+              url: "http://front.test:8327",
+              proxyUrl: "http://front.test:8317/",
               managementKey: "",
               enabled: true,
             },

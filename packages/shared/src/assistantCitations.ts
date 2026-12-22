@@ -130,6 +130,55 @@ export function collectAssistantCitations(text: string) {
   return citations;
 }
 
+const ACKNOWLEDGING_COMMENTS = new Set(["+", "ok"]);
+
+function isAcknowledgingCitationComment(comment: string | undefined): boolean {
+  return comment !== undefined && ACKNOWLEDGING_COMMENTS.has(comment.trim().toLowerCase());
+}
+
+export interface CitedAssistantSpan {
+  readonly citation: AssistantCitation;
+  readonly comments: ReadonlyArray<string>;
+  /** Every citation of the span only acknowledged it. */
+  readonly acknowledged: boolean;
+}
+
+/** Spans that sent messages cite, by the id of the response they quote. */
+export function collectCitedAssistantSpans(
+  messages: Iterable<string>,
+): ReadonlyMap<string, ReadonlyArray<CitedAssistantSpan>> {
+  const spans = new Map<
+    string,
+    { citation: AssistantCitation; comments: string[]; acknowledged: boolean }
+  >();
+  for (const message of messages) {
+    for (const { citation } of collectAssistantCitations(message)) {
+      const key = JSON.stringify([
+        citation.environmentId,
+        citation.threadId,
+        citation.messageId,
+        citation.text,
+        citation.start,
+        citation.end,
+        citation.prefix,
+        citation.suffix,
+      ]);
+      const span = spans.get(key) ?? { citation, comments: [], acknowledged: true };
+      const comment = citation.comment?.trim();
+      if (comment && !span.comments.includes(comment)) span.comments.push(comment);
+      span.acknowledged &&= isAcknowledgingCitationComment(comment);
+      spans.set(key, span);
+    }
+  }
+  const byMessage = new Map<string, CitedAssistantSpan[]>();
+  for (const span of spans.values()) {
+    const list = byMessage.get(span.citation.messageId) ?? [];
+    list.push(span);
+    byMessage.set(span.citation.messageId, list);
+  }
+  return byMessage;
+}
+
 export function assistantCitationsToPlainText(prompt: string): string {
   return prompt.replace(CITATION_LINK, (source: string, href: string) => {
     const citation = parseAssistantCitationHref(href);

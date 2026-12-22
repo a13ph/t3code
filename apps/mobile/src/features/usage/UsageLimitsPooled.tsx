@@ -10,6 +10,7 @@ import {
   collectLimitPools,
   displayLimitWindows,
   paceRemainingPercent,
+  poolAnnouncedReset,
   remainingPercent,
   usageLimitDisplayPercent,
   type LimitAccount,
@@ -37,6 +38,7 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { environmentPresentations } from "../../state/presentation";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
+import { AnnouncedReset } from "./AnnouncedReset";
 import { refillLabel, ResetCredits, resetLabels } from "./UsageLimitsSection";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
 
@@ -610,6 +612,7 @@ export function UsageLimitsSection({
       ))}
       {pools.map((pool) => {
         const windows = displayLimitWindows(pool);
+        const announcedReset = poolAnnouncedReset(pool.accounts);
         const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
         const provider = providerClients.get(pool.driver)?.label ?? pool.driver;
         const account = single && accountName(single, m);
@@ -652,6 +655,7 @@ export function UsageLimitsSection({
             className="gap-4 rounded-[24px] border-continuous bg-grouped-card p-4"
           >
             {inlineHeading ? null : heading}
+            {announcedReset ? <AnnouncedReset reset={announcedReset} /> : null}
             {rows.map(({ window, details }) => (
               <PoolWindowRow
                 key={`${window.kind}:${window.id}`}

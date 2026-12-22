@@ -93,8 +93,11 @@ export function observeSelectionActions({
    * interval. The action must then sit clear of the spot where a following click lands.
    */
   immediateMultiClick?: boolean;
-  /** `release` is where a single-click mouse or pen drag let go; null for every other selection. */
-  onSelection: (release: SelectionPoint | null) => void;
+  /**
+   * `release` is where a single-click mouse or pen drag let go; null for every other selection.
+   * `released` is true whenever a mouse or pen made the selection, multi-clicks included.
+   */
+  onSelection: (release: SelectionPoint | null, released: boolean) => void;
   onDismiss: (reason: "interaction" | "cancel") => void;
 }) {
   const document = element.ownerDocument;
@@ -129,14 +132,14 @@ export function observeSelectionActions({
     cancel();
     onDismiss("interaction");
   };
-  const schedule = (delay: number, point: SelectionPoint | null = null) => {
+  const schedule = (delay: number, point: SelectionPoint | null = null, released = false) => {
     restorable = true;
     cancelPending();
     timer = view.setTimeout(() => {
       timer = null;
       frame = view.requestAnimationFrame(() => {
         frame = null;
-        onSelection(point);
+        onSelection(point, released);
       });
     }, delay);
   };
@@ -173,10 +176,10 @@ export function observeSelectionActions({
     if (!gestureActive) return;
     gestureActive = false;
     if (event.detail >= 2) {
-      schedule(immediateMultiClick ? 0 : SELECTION_MULTI_CLICK_INTERVAL_MS);
+      schedule(immediateMultiClick ? 0 : SELECTION_MULTI_CLICK_INTERVAL_MS, null, !touch);
     } else {
       // Under a finger the actions would be hidden.
-      schedule(0, touch ? null : { x: event.clientX, y: event.clientY });
+      schedule(0, touch ? null : { x: event.clientX, y: event.clientY }, !touch);
     }
   };
   const onKeyDown = (event: KeyboardEvent) => {

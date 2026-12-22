@@ -258,6 +258,30 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
+  it.effect.each([
+    [
+      { text: " Soon ", url: "https://example.com/post" },
+      { text: "Soon", url: "https://example.com/post" },
+    ],
+    [{ text: null, url: "javascript:alert(1)" }, {}],
+    [null, null],
+    [undefined, undefined],
+    ["not an announcement", undefined],
+  ] as const)("reads an announced reset beside the usage: %j", ([announced_reset, expected]) =>
+    Effect.gen(function* () {
+      const test = fixture({
+        upstream: () => ({
+          status: 200,
+          body: { rate_limit: { primary_window: { used_percent: 12 } }, announced_reset },
+        }),
+      });
+      const api = yield* test.api;
+      const { accounts: result } = yield* api.readAccounts(config);
+      expect(result[0]?.usageLimits.windows[0]?.usedPercent).toBe(12);
+      expect(result[0]?.usageLimits.announcedReset).toEqual(expected);
+    }),
+  );
+
   it.effect("isolates a failed account and never publishes upstream error bodies", () =>
     Effect.gen(function* () {
       const test = fixture({

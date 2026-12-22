@@ -2603,6 +2603,7 @@ export default function ChatView(props: ChatViewProps) {
     timelineEntries,
     timelineAnchorMessageId,
     setTimelineAnchor,
+    pendingUserInputRequestId: activePendingUserInput?.requestId ?? null,
   });
 
   useFocusComposerOnThreadOpen(

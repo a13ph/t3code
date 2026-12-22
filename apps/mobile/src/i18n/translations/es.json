@@ -7578,5 +7578,15 @@
   "82ccb4a56c63481d": "Orden",
   "23ba1f5955bd4462": "Orden habitual",
   "312e25bdabd67a7d": "Primero los que te esperan",
-  "c908e502608753e3": "Van delante los de menos de una hora"
+  "c908e502608753e3": "Van delante los de menos de una hora",
+  "b1775a9d025d8599": "Restablecimiento anunciado",
+  "3a369c92e3d394e0": "Usa lo que queda antes del restablecimiento y guarda los restablecimientos acumulados.",
+  "f23a06a176ccd534": "Desplazamiento",
+  "0af4422e60fc7c91": "No moverse mientras responde el agente",
+  "96322f070debfc8f": "Después de enviar un mensaje o responder una pregunta, el chat mantiene su posición hasta que te desplazas hasta el final.",
+  "44ece6b986b30cbc": "quedarse quieto",
+  "2936e275bdf08775": "desplazamiento automático",
+  "11973130e4229a8a": "Gaming PC",
+  "febf738a3e059f81": "Work PC",
+  "6fa8196e82ab0663": "Home server"
 }
