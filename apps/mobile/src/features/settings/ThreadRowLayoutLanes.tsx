@@ -1,7 +1,7 @@
 import {
-  SIDEBAR_ROW_ITEMS,
   findSidebarRowToken,
   moveSidebarRowToken,
+  sidebarRowItemLabel,
   type SidebarRowLayout,
   type SidebarRowLine,
   type SidebarRowToken,
@@ -68,8 +68,7 @@ export function ThreadRowLayoutLanes(props: {
     bottom: gt({ context: "thread row line" })`Bottom`,
     hidden: gt({ context: "thread row item that is not shown" })`Hidden`,
   };
-  const itemLabel = (token: SidebarRowToken) =>
-    m(SIDEBAR_ROW_ITEMS.find((item) => item.id === token.id)?.label ?? SIDEBAR_ROW_ITEMS[0].label);
+  const itemLabel = (token: SidebarRowToken) => m(sidebarRowItemLabel(token.id, layout));
   // The thread list does not track terminals.
   const shown = (line: SidebarRowLine) => layout[line].filter((token) => token.id !== "terminals");
 
@@ -311,7 +310,7 @@ export function ThreadRowLayoutLanes(props: {
                     onDragMove={(dx, dy) => moveDrag(token.key, dx, dy)}
                     onDragEnd={(dx, dy, cancelled) => endDrag(token.key, dx, dy, cancelled)}
                   >
-                    <LayoutChip token={token} content={props.sample} />
+                    <LayoutChip token={token} label={label} content={props.sample} />
                   </LaneChip>
                 );
               })}
@@ -339,7 +338,7 @@ export function ThreadRowLayoutLanes(props: {
           ]}
         >
           <View className="rounded-full bg-grouped-card shadow-md">
-            <LayoutChip token={dragged} content={props.sample} />
+            <LayoutChip token={dragged} label={itemLabel(dragged)} content={props.sample} />
           </View>
           <View className="rounded-full bg-foreground px-2.5 py-1 shadow-md">
             <Text className="text-xs font-t3-bold text-screen">{itemLabel(dragged)}</Text>
@@ -410,6 +409,7 @@ function LaneChip(props: {
 /** A small copy of what the item shows in the sample row. */
 function LayoutChip(props: {
   readonly token: SidebarRowToken;
+  readonly label: string;
   readonly content: ThreadRowItemContent;
 }) {
   const m = useMessages();
@@ -439,6 +439,9 @@ function LayoutChip(props: {
           <Text className="shrink font-t3-medium text-foreground" numberOfLines={1}>
             {content.title}
           </Text>
+        ) : token.id === "status" ? (
+          // The sample thread is idle, so it has no status to show.
+          <Text className="text-xs text-foreground-tertiary">{props.label}</Text>
         ) : (
           threadRowItemNode(token, content, m)
         )}

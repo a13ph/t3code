@@ -2,6 +2,8 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ThreadRowProviderInstance } from "@t3tools/client-runtime/state/thread-provider-instance";
 import {
   resolveSidebarRowLines,
+  separatesThreadStatus,
+  sidebarRowSlotToken,
   type SidebarRowLayout,
   type SidebarRowToken,
 } from "@t3tools/client-runtime/thread-row-layout";
@@ -464,6 +466,8 @@ export function renderThreadRowToken(
       );
     case "spacer":
       return <View layout={FLEX_GROW_LAYOUT} />;
+    // ThreadRowLines draws the status.
+    case "status":
     case "terminals":
       return null;
   }
@@ -482,6 +486,7 @@ export function ThreadRowLines(props: {
   const theme = useTheme();
   const { content, layout } = props;
   const status = props.status ?? null;
+  const statusSeparate = separatesThreadStatus(layout);
   const titleLine =
     VISIBLE_ROW_LINES.find((line) => layout[line].some((token) => token.id === "title")) ?? "top";
   const titleLineIndex = VISIBLE_ROW_LINES.indexOf(titleLine);
@@ -489,7 +494,7 @@ export function ThreadRowLines(props: {
   const itemNode = (token: SidebarRowToken) => {
     if (nodes.has(token)) return nodes.get(token);
     const node =
-      token.id === "time" && status !== null
+      token.id === "status" || (token.id === "time" && status !== null && !statusSeparate)
         ? status
         : token.id === "projectIcon" &&
             props.projectIconReplacement !== undefined &&
@@ -513,13 +518,13 @@ export function ThreadRowLines(props: {
       ? { ...resolvedLines, [errorLine]: [] }
       : resolvedLines;
 
-  // The time ends the top line by default and then sits in the trailing slot, after the icons.
-  const slotTime = layout.top.at(-1)?.id === "time" ? layout.top.at(-1) : undefined;
-  // A hidden time leaves the status in the trailing slot, so a status is never lost.
-  const timeShown = VISIBLE_ROW_LINES.some((line) =>
-    layout[line].some((token) => token.id === "time"),
+  // A time or status that ends the top line sits in the trailing slot, after the icons.
+  const slotToken = sidebarRowSlotToken(layout);
+  // With both hidden the status stays in the trailing slot, so a status is never lost.
+  const statusPlaced = VISIBLE_ROW_LINES.some((line) =>
+    layout[line].some((token) => token.id === "time" || token.id === "status"),
   );
-  const trailing = slotTime ? itemNode(slotTime) : timeShown ? null : status;
+  const trailing = slotToken ? itemNode(slotToken) : statusPlaced ? null : status;
   const showsTopTrailing = trailing !== null || Boolean(props.topTrailing);
   // Lines under the title start where the title text does.
   const hasLeadingProjectIcon = layout[titleLine]
@@ -569,7 +574,7 @@ export function ThreadRowLines(props: {
         const first = line === firstLine;
         const isTitleLine = line === titleLine;
         const shown =
-          line === "top" && slotTime ? tokens.filter((token) => token !== slotTime) : tokens;
+          line === "top" && slotToken ? tokens.filter((token) => token !== slotToken) : tokens;
         return (
           <View key={line}>
             <View

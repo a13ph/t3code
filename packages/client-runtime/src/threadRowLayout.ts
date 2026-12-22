@@ -34,15 +34,28 @@ export const SIDEBAR_ROW_ITEMS = [
     label: msg({ context: "the AI provider running a thread, shown as its logo" })`Provider`,
   },
   { id: "subagents", label: msg("Running subagents") },
-  // A thread's status, such as Working or Done, shows in the time's place.
+  // A thread's status, such as Working or Done, shows in the time's place until the status item
+  // is on a line of its own. `sidebarRowItemLabel` names the time for either case.
   {
     id: "time",
     label: msg({
       context: "how long ago a thread was active, or its status such as Working",
     })`Time and status`,
   },
+  {
+    id: "status",
+    label: msg({ context: "a thread's status, such as Working or Done" })`Status`,
+  },
   { id: "spacer", label: msg({ context: "flexible empty space in a layout" })`Spacer` },
 ] as const satisfies ReadonlyArray<{ readonly id: SidebarRowItemId; readonly label: unknown }>;
+
+const TIME_ONLY_LABEL = msg({ context: "how long ago a thread was active" })`Time`;
+
+/** An item's name in the layout editors. The time drops the status from its name once split. */
+export function sidebarRowItemLabel(id: SidebarRowItemId, layout: SidebarRowLayout) {
+  if (id === "time" && separatesThreadStatus(layout)) return TIME_ONLY_LABEL;
+  return (SIDEBAR_ROW_ITEMS.find((item) => item.id === id) ?? SIDEBAR_ROW_ITEMS[0]).label;
+}
 
 /** The forms an item can take, in their default-first order; empty for items with one look. */
 export function sidebarRowItemForms(id: SidebarRowItemId): ReadonlyArray<SidebarRowItemForm> {
@@ -82,7 +95,7 @@ export const MOBILE_DEFAULT_STORED_LAYOUT: DefaultStoredSidebarRowLayout = {
   top: ["projectIcon", "title:wrap", "time"],
   middle: [],
   bottom: ["environment:wide", "spacer", "pullRequest", "agents"],
-  hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues"],
+  hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues", "status"],
   keep: ["middle", "bottom"],
 };
 
@@ -261,6 +274,35 @@ export function withoutSidebarRowItem(
   id: SidebarRowItemId,
 ): SidebarRowLayout {
   return moveSidebarRowToken(layout, id, "hidden", Number.POSITIVE_INFINITY);
+}
+
+const isHidden = (layout: SidebarRowLayout, id: SidebarRowItemId) =>
+  layout.hidden.some((token) => token.id === id);
+
+/** True when the status has a place of its own, so it no longer takes the time's. */
+export function separatesThreadStatus(layout: SidebarRowLayout): boolean {
+  return !isHidden(layout, "status");
+}
+
+/** True when a row with one slot for both, such as a folder row, shows the two together. */
+export function showsTimeBesideStatus(layout: SidebarRowLayout): boolean {
+  return separatesThreadStatus(layout) && !isHidden(layout, "time");
+}
+
+/** A thread group's row layout, ending in status and time when `own` shows both. */
+export function groupRowLayout(group: SidebarRowLayout, own: SidebarRowLayout): SidebarRowLayout {
+  if (!showsTimeBesideStatus(own)) return group;
+  const end = Number.POSITIVE_INFINITY;
+  return moveSidebarRowToken(moveSidebarRowToken(group, "status", "top", end), "time", "top", end);
+}
+
+/**
+ * The item that ends the top line in the corner slot: the time, or a status of its own.
+ * Read from the layout: agents folded in from another line join after it.
+ */
+export function sidebarRowSlotToken(layout: SidebarRowLayout): SidebarRowToken | undefined {
+  const last = layout.top.at(-1);
+  return last?.id === "time" || last?.id === "status" ? last : undefined;
 }
 
 export type SidebarRowVisibleLine = Exclude<SidebarRowLine, "hidden">;
