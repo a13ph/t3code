@@ -834,6 +834,14 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   body[data-citation-comment-highlights] ::highlight(t3-assistant-citation-comment) {
     background-color: color-mix(in oklab, var(--primary) 45%, transparent);
   }
+  [data-cited-spans]::highlight(t3-assistant-cited),
+  [data-cited-spans] ::highlight(t3-assistant-cited) {
+    background-color: color-mix(in oklab, var(--muted-foreground) 20%, transparent);
+  }
+  [data-cited-spans]::highlight(t3-assistant-cited-acknowledged),
+  [data-cited-spans] ::highlight(t3-assistant-cited-acknowledged) {
+    background-color: color-mix(in oklab, var(--success) 24%, transparent);
+  }
   :root {
     /* Keep the original T3 Code artwork palettes as the defaults. Built-in
        themes override them with their own pigments in the components layer. */

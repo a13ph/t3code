@@ -69,6 +69,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             itemKey={row.id}
             request={ctx.citationRequest}
             listRef={ctx.listRef}
+            citedSpans={ctx.citedSpans.get(row.message.id)}
           >
             <ChatMarkdown
               text={messageText}
@@ -169,6 +170,7 @@ export function SentMessageTimelineRow({
         itemKey={row.id}
         request={ctx.citationRequest}
         listRef={ctx.listRef}
+        citedSpans={ctx.citedSpans.get(row.id)}
       >
         <ChatMarkdown
           text={row.text}
@@ -419,6 +421,7 @@ export function ProposedPlanTimelineRow({
           itemKey: row.id,
           request: ctx.citationRequest,
           listRef: ctx.listRef,
+          citedSpans: ctx.citedSpans.get(row.id),
         }}
       />
     </div>
