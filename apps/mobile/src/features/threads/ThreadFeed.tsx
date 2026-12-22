@@ -404,6 +404,7 @@ import {
 } from "../files/filePath";
 import { useForkFromRun } from "./useForkFromRun";
 import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge";
+import { showTypedListNumbers } from "../../lib/userMessageListNumbers";
 import {
   fileChipClipboardPath,
   fileChipMenu,
@@ -3508,7 +3509,7 @@ function UserMessageMarkdownContent(props: UserMessageContentProps) {
   if (!hasReviewComment) {
     return (
       <SelectableMarkdownText
-        markdown={text}
+        markdown={showTypedListNumbers(text)}
         userMessage
         contextClipboardFragment={contextClipboardFragment}
         skills={props.skills}
@@ -3542,7 +3543,7 @@ function UserMessageMarkdownContent(props: UserMessageContentProps) {
         return (
           <SelectableMarkdownText
             key={segment.id}
-            markdown={text}
+            markdown={showTypedListNumbers(text)}
             userMessage
             contextClipboardFragment={contextClipboardFragment}
             skills={props.skills}
