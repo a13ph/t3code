@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   AuthFilesystemWriteScope,
+  AuthTerminalOperateScope,
   type EnvironmentId,
   ProjectWriteFileError,
 } from "@t3tools/contracts";
@@ -12,6 +13,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
+import { isHostPath } from "@t3tools/shared/path";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { getMessages, msg } from "gt-react";
@@ -209,19 +211,30 @@ function fileSaveKey({ environmentId, cwd, relativePath }: FileSaveTarget): stri
   return `${environmentId}\u0000${cwd}\u0000${relativePath}`;
 }
 
+/** The server asks shell access to write a host file, as it can be any file its user owns. */
+function fileWriteScopes(relativePath: string) {
+  return isHostPath(relativePath)
+    ? [AuthFilesystemWriteScope, AuthTerminalOperateScope]
+    : [AuthFilesystemWriteScope];
+}
+
 const fileSaveSessions = createFileSaveSessions({
   debounceMs: 500,
   canPersist: ({ environmentId, cwd, relativePath }) => {
-    if (!readEnvironmentScope(environmentId, AuthFilesystemWriteScope)) return false;
+    const writable = fileWriteScopes(relativePath).every((scope) =>
+      readEnvironmentScope(environmentId, scope),
+    );
+    if (!writable) return false;
     const unsaved = getUnsavedProjectFile(environmentId, cwd, relativePath);
     return !unsaved?.changedOnDisk || unsaved.replaces === null;
   },
-  subscribeWritable: ({ environmentId }, onWritable) => {
+  subscribeWritable: ({ environmentId, relativePath }, onWritable) => {
+    const scopes = fileWriteScopes(relativePath);
     const sessionStateAtom = environmentSession.sessionStateAtom(environmentId);
     // A dropped connection keeps the stale grant while waiting, and reconnecting
     // resolves the same grant, so only a settled grant counts as regained access.
     const settledWritable = (state: Parameters<typeof sessionHasScope>[0]) =>
-      !state.waiting && sessionHasScope(state, AuthFilesystemWriteScope);
+      !state.waiting && scopes.every((scope) => sessionHasScope(state, scope));
     let writable = settledWritable(appAtomRegistry.get(sessionStateAtom));
     return appAtomRegistry.subscribe(sessionStateAtom, (state) => {
       const next = settledWritable(state);

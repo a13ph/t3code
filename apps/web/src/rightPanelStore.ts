@@ -40,6 +40,12 @@ export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code" | "
 
 export type FileTabMode = "preview" | "kept";
 
+/** A file a tab showed, as its surface names it. */
+export interface FileHistoryEntry {
+  relativePath: string;
+  environmentId?: string;
+}
+
 export interface DeviceTabTarget {
   hostId: string;
   deviceId: string;
@@ -79,6 +85,10 @@ export type RightPanelSurface =
       /** Present when a chat link named a file on another connected server than the
           thread's; `relativePath` is then absolute on that server. */
       environmentId?: string;
+      /** Files this tab showed before a followed link replaced them, oldest first. */
+      back?: FileHistoryEntry[];
+      /** Files left by going back, nearest first. */
+      forward?: FileHistoryEntry[];
     }
   | {
       id: `pull-request:${string}`;
@@ -248,6 +258,19 @@ interface RightPanelStoreState {
     revealRequestId: number,
     environmentId?: string,
   ) => void;
+  /**
+   * Follows a link from the file tab `surfaceId` in place, like a browser tab: the file it showed
+   * goes on its back list. `environmentId` names another server than the thread's.
+   */
+  navigateFile: (
+    ref: ScopedThreadRef,
+    surfaceId: string,
+    relativePath: string,
+    line?: number,
+    environmentId?: string,
+  ) => void;
+  /** Shows the file tab's previous (`-1`) or next (`1`) file in its history. */
+  stepFileHistory: (ref: ScopedThreadRef, surfaceId: string, step: -1 | 1) => void;
   /** Moves in place; "" opens the root explorer. folderTrail keeps the return path; keepSource opens beside the source. */
   navigateFolder: (
     ref: ScopedThreadRef,
@@ -423,6 +446,50 @@ const fileSurface = (
   ...(tabMode === "preview" ? { tabMode: "preview" } : {}),
   ...(environmentId === undefined ? {} : { environmentId }),
 });
+
+// Files a tab showed before, oldest first; kept short, as a browser tab's is in practice.
+const MAX_FILE_HISTORY = 50;
+
+function fileHistoryEntries(value: unknown): FileHistoryEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (entry): entry is FileHistoryEntry =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as FileHistoryEntry).relativePath === "string" &&
+        (entry as FileHistoryEntry).relativePath !== "" &&
+        ((entry as FileHistoryEntry).environmentId === undefined ||
+          typeof (entry as FileHistoryEntry).environmentId === "string"),
+    )
+    .slice(-MAX_FILE_HISTORY)
+    .map(({ relativePath, environmentId }) => ({
+      relativePath,
+      ...(environmentId === undefined ? {} : { environmentId }),
+    }));
+}
+
+const historyEntryOf = (surface: FileSurface): FileHistoryEntry => ({
+  relativePath: surface.relativePath,
+  ...(surface.environmentId === undefined ? {} : { environmentId: surface.environmentId }),
+});
+
+/**
+ * Shows `target` in place of the file tab `surfaceId`, with the history it is given; another tab
+ * already showing `target` is closed, so the one tab keeps the trail.
+ */
+function replaceFileSurface(
+  current: ThreadRightPanelState,
+  surfaceId: string,
+  target: FileSurface,
+): ThreadRightPanelState {
+  const index = current.surfaces.findIndex((surface) => surface.id === surfaceId);
+  if (index < 0) return current;
+  const surfaces = current.surfaces.flatMap((surface, i) =>
+    i === index ? [target] : surface.id === target.id ? [] : [surface],
+  );
+  return { ...current, isOpen: true, activeSurfaceId: target.id, surfaces };
+}
 
 const attachmentSurface = (attachment: ChatFileAttachment): RightPanelSurface => ({
   id: `attachment:${attachment.id}`,
@@ -843,7 +910,11 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         surface.revealRequestId >= 0
                           ? surface.revealRequestId
                           : 0;
-                      const { tabMode, environmentId, ...rest } = surface;
+                      const { tabMode, environmentId, back, forward, ...rest } = surface;
+                      const history = {
+                        back: fileHistoryEntries(back),
+                        forward: fileHistoryEntries(forward),
+                      };
                       // Anything else stored under that name is not an environment.
                       return [
                         {
@@ -857,6 +928,8 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                             ? { tabMode: "preview" as const }
                             : {}),
                           ...(typeof environmentId === "string" ? { environmentId } : {}),
+                          ...(history.back.length > 0 ? { back: history.back } : {}),
+                          ...(history.forward.length > 0 ? { forward: history.forward } : {}),
                         },
                       ];
                     }
@@ -1356,13 +1429,17 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 surface.id === surfaceId && surface.kind === "file",
             );
             const preview = tabMode === "preview" && (!existing || isPreviewFileSurface(existing));
-            const surface = fileSurface(
-              relativePath,
-              normalizeRevealLine(line),
-              ++lastFileRevealRequestId,
-              preview ? "preview" : "kept",
-              environmentId,
-            );
+            const surface: FileSurface = {
+              ...fileSurface(
+                relativePath,
+                normalizeRevealLine(line),
+                ++lastFileRevealRequestId,
+                preview ? "preview" : "kept",
+                environmentId,
+              ),
+              ...(existing?.back ? { back: existing.back } : {}),
+              ...(existing?.forward ? { forward: existing.forward } : {}),
+            };
             const previewIndex = preview
               ? withoutStandaloneExplorer.findIndex(isPreviewFileSurface)
               : -1;
@@ -1427,6 +1504,58 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
+      navigateFile: (ref, surfaceId, requestedPath, line, requestedEnvironmentId) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const source = current.surfaces.find((surface) => surface.id === surfaceId);
+            if (source?.kind !== "file" || source.attachment !== undefined) return current;
+            const environmentId = otherEnvironmentId(ref, requestedEnvironmentId);
+            const relativePath = normalizeWorkspaceFilePath(requestedPath);
+            const targetId = fileSurfaceId(relativePath, environmentId);
+            if (targetId === source.id) {
+              // A link to the note itself, such as to one of its lines: reveal, keep history.
+              return replaceFileSurface(current, surfaceId, {
+                ...source,
+                revealLine: normalizeRevealLine(line),
+                revealRequestId: ++lastFileRevealRequestId,
+              });
+            }
+            const back = [...(source.back ?? []), historyEntryOf(source)].slice(-MAX_FILE_HISTORY);
+            return replaceFileSurface(current, surfaceId, {
+              ...fileSurface(
+                relativePath,
+                normalizeRevealLine(line),
+                ++lastFileRevealRequestId,
+                "kept",
+                environmentId,
+              ),
+              back,
+            });
+          }),
+        ),
+      stepFileHistory: (ref, surfaceId, step) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const source = current.surfaces.find((surface) => surface.id === surfaceId);
+            if (source?.kind !== "file") return current;
+            const back = source.back ?? [];
+            const forward = source.forward ?? [];
+            const entry = step < 0 ? back.at(-1) : forward[0];
+            if (entry === undefined) return current;
+            const target = fileSurface(entry.relativePath, null, 1, "kept", entry.environmentId);
+            const history =
+              step < 0
+                ? { back: back.slice(0, -1), forward: [historyEntryOf(source), ...forward] }
+                : { back: [...back, historyEntryOf(source)], forward: forward.slice(1) };
+            return replaceFileSurface(current, surfaceId, {
+              ...target,
+              ...(history.back.length > 0 ? { back: history.back.slice(-MAX_FILE_HISTORY) } : {}),
+              ...(history.forward.length > 0
+                ? { forward: history.forward.slice(0, MAX_FILE_HISTORY) }
+                : {}),
+            });
+          }),
+        ),
       navigateFolder: (ref, surfaceId, relativePath, folderTrail, keepSource = false) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
