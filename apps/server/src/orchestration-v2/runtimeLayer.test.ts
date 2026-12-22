@@ -2482,7 +2482,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         });
       }
       assert.equal(answered.messages.length, 1);
-      assert.equal(answered.messages[0]?.text, "Which color?\nBlue\n\nWhich sizes?\nNone selected");
+      assert.equal(
+        answered.messages[0]?.text,
+        "> Which color?\n\nBlue\n\n> Which sizes?\n\nNone selected",
+      );
       assert.equal(answered.messages[0]?.role, "user");
       assert.equal(answered.runs.length, 1);
       assert.deepEqual(
@@ -2600,7 +2603,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const answered = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(answered.runs[0]?.modelSelection, selection);
       assert.equal(answered.messages.length, 1);
-      assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
+      assert.equal(answered.messages[0]?.text, "> Which color?\n\n> Which sizes?\n\nSmall");
       assert.deepEqual(answered.messages[0]?.attachments, [screenshot]);
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );

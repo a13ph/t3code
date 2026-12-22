@@ -19,7 +19,13 @@ import {
 } from "../state/subagentRuntime.ts";
 import { workEntryReplyStep, type ReplyTimelineStep } from "./questionLeadIns.ts";
 import { extractToolActivityPresentation } from "./toolPresentation.ts";
-import { getQuestionAnswerHistory, getQuestionTextPreview } from "./userInput.ts";
+import {
+  getQuestionAnswerHistory,
+  getQuestionTextPreview,
+  questionAnswerItems,
+  userInputRequestQuestions,
+  type QuestionAnswerItem,
+} from "./userInput.ts";
 import { selectTurnFoldReplies, type TurnFoldReplies } from "./foldReplies.ts";
 import { restatedFinalAnswerIds, type FinalAnswerCandidate } from "./replacedReplies.ts";
 import {
@@ -241,6 +247,8 @@ export type ThreadFeedEntry = ThreadFeedEntryContent & {
   readonly historyEndOrdinal?: number | undefined;
   /** A reply the agent wrote again later in its settled turn; it renders collapsed. */
   readonly replacedReply?: { readonly groupId: string; readonly expanded: boolean };
+  /** An answered question whose answer also shows as its own message; it keeps its row. */
+  readonly answerShownAsMessage?: boolean;
 };
 
 export function feedEntryHistoryEndOrdinal(entry: ThreadFeedEntry): number | undefined {
@@ -554,6 +562,74 @@ export function isLinkRequestActivityGroup(entry: ThreadFeedActivityGroup): bool
   return (
     entry.activities.length === 1 && entry.activities[0]?.projectedItem.item.type === "link_request"
   );
+}
+
+/**
+ * What the user answered, when the group is an answered question. Clients draw it as the
+ * user's own reply, so the turn reads as split there; any other group gives null.
+ */
+export function threadFeedQuestionAnswers(
+  entry: ThreadFeedActivityGroup,
+  resolve: M = mSource,
+): ReadonlyArray<QuestionAnswerItem> | null {
+  if (entry.answerShownAsMessage) return null;
+  const activity = entry.activities.length === 1 ? entry.activities[0] : undefined;
+  if (activity?.workEntry.questionAnswer === undefined) return null;
+  const answers = questionAnswerItems(
+    activity.workEntry.questionAnswer,
+    userInputRequestQuestions(activity.projectedItem.item),
+    resolve,
+  );
+  return answers.length > 0 ? answers : null;
+}
+
+const answerShownAsMessageEntries = new WeakMap<ThreadFeedEntry, ThreadFeedEntry>();
+const answerShownAsMessageFeeds = new WeakMap<
+  ReadonlyArray<ThreadFeedEntry>,
+  ReadonlyArray<ThreadFeedEntry>
+>();
+
+/**
+ * Marks each answered question whose answer the feed also shows as its own message (an answer
+ * sent after its run ended starts a later run), so clients draw the answer once. The same feed
+ * gives the same marked feed, so an unchanged feed keeps the screen's props equal.
+ */
+function markAnswersShownAsMessages(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+): ReadonlyArray<ThreadFeedEntry> {
+  const cached = answerShownAsMessageFeeds.get(feed);
+  if (cached !== undefined) return cached;
+  const marked = markAnswersShownAsMessagesUncached(feed);
+  answerShownAsMessageFeeds.set(feed, marked);
+  return marked;
+}
+
+function markAnswersShownAsMessagesUncached(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+): ReadonlyArray<ThreadFeedEntry> {
+  const answerMessageIds = new Set<string>();
+  for (const entry of feed) {
+    if (entry.type === "message" && entry.id.startsWith("async-answer:")) {
+      answerMessageIds.add(entry.id);
+    }
+  }
+  if (answerMessageIds.size === 0) return feed;
+  let marked = false;
+  const next = feed.map((entry) => {
+    if (entry.type !== "activity-group" || entry.activities.length !== 1) return entry;
+    const requestId = entry.activities[0]!.workEntry.questionAnswer?.requestId;
+    if (requestId === undefined || !answerMessageIds.has(`async-answer:${requestId}`)) {
+      return entry;
+    }
+    marked = true;
+    let copy = answerShownAsMessageEntries.get(entry);
+    if (copy === undefined) {
+      copy = { ...entry, answerShownAsMessage: true };
+      answerShownAsMessageEntries.set(entry, copy);
+    }
+    return copy;
+  });
+  return marked ? next : feed;
 }
 
 function isUserInputActivityGroup(entry: ThreadFeedActivityGroup): boolean {
@@ -3497,7 +3573,7 @@ export function buildThreadFeed(
     previous.nodes === options?.nodes &&
     previous.restarts.length > 0
   ) {
-    return previous.feed;
+    return markAnswersShownAsMessages(previous.feed);
   }
   const hasAttempts = (options?.attempts?.length ?? 0) > 0;
   let attemptByRootNodeId:
@@ -3585,7 +3661,8 @@ export function buildThreadFeed(
     }
   }
   // Unchanged rows rebuild the same feed; returning it keeps the screen's props equal.
-  if (restartIndex !== -1 && previous!.rows === visibleTurnItems) return previous!.feed;
+  if (restartIndex !== -1 && previous!.rows === visibleTurnItems)
+    return markAnswersShownAsMessages(previous!.feed);
   const restart = restartIndex === -1 ? null : previous!.restarts[restartIndex]!;
   const prefix = restart === null ? [] : previous!.feed.slice(0, restart.feedLength);
   const restarts = restart === null ? [] : previous!.restarts.slice(0, restartIndex + 1);
@@ -3817,5 +3894,5 @@ export function buildThreadFeed(
             restarts,
           };
   }
-  return feed;
+  return markAnswersShownAsMessages(feed);
 }

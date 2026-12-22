@@ -2,7 +2,7 @@ import {
   type OrchestrationV2TurnItem,
   type UserInputAttachmentAnswerPayload,
 } from "@t3tools/contracts";
-import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
+import { questionAnswerEntries, quoteQuestion } from "@t3tools/shared/questionAnswers";
 import { mSource, msg, type M } from "gt-i18n";
 
 export function userInputRequestQuestions(item: OrchestrationV2TurnItem | undefined) {
@@ -29,6 +29,30 @@ export function getQuestionAnswerHistory(
       .join(" · ") ||
     entries.flatMap((entry) => entry.attachments.map((file) => file.name)).join(", ");
   return { entries, preview: preview.replace(/\s+/g, " ").trim() };
+}
+
+export type QuestionAnswerItem = ReturnType<typeof getQuestionAnswerHistory>["entries"][number];
+
+/**
+ * The questions the user answered. Empty when nothing was answered, so a question closed
+ * without an answer keeps its plain row.
+ */
+export function questionAnswerItems(
+  answer: UserInputAttachmentAnswerPayload,
+  questions: ReturnType<typeof userInputRequestQuestions>,
+  resolve: M = mSource,
+): ReadonlyArray<QuestionAnswerItem> {
+  return getQuestionAnswerHistory(answer, questions, resolve).entries.filter(
+    (entry) => entry.text.trim() !== "" || entry.attachments.length > 0,
+  );
+}
+
+/** The question quoted, then the answer, as one markdown text. */
+export function questionAnswerMarkdown(
+  item: Pick<QuestionAnswerItem, "question" | "text">,
+): string {
+  const quote = item.question?.trim() ? quoteQuestion(item.question) : "";
+  return [quote, item.text.trim()].filter(Boolean).join("\n\n");
 }
 
 export function getQuestionTextPreview(answer: UserInputAttachmentAnswerPayload): string {
