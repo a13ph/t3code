@@ -24415,5 +24415,7 @@
   "b852693338a22c42": "Previous thread",
   "6d6433257824d54e": ["Previous: ", ["label"]],
   "8211fc9e15072b58": ["Next: ", ["label"]],
-  "6204400d80088898": "Next threads"
+  "6204400d80088898": "Next threads",
+  "b1775a9d025d8599": "Zapowiedziano reset",
+  "3a369c92e3d394e0": "Wykorzystaj resztę limitu przed resetem i zachowaj odłożone resety."
 }

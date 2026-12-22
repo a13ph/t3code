@@ -9,6 +9,7 @@ import {
   collectLimitPools,
   displayLimitWindows,
   paceRemainingPercent,
+  poolAnnouncedReset,
   remainingPercent,
   type LimitAccount,
   type LimitPoolWindow,
@@ -35,6 +36,7 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { environmentPresentations } from "../../state/presentation";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
+import { AnnouncedReset } from "./AnnouncedReset";
 import { refillLabel, ResetCredits, resetLabels } from "./UsageLimitsSection";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
 
@@ -505,6 +507,7 @@ export function UsageLimitsSection({
       ))}
       {pools.map((pool) => {
         const windows = displayLimitWindows(pool);
+        const announcedReset = poolAnnouncedReset(pool.accounts);
         return (
           <Fragment key={pool.driver}>
             <View className="gap-3">
@@ -514,6 +517,11 @@ export function UsageLimitsSection({
                   {providerClients.get(pool.driver)?.label ?? pool.driver}
                 </Text>
               </View>
+              {announcedReset ? (
+                <View className="px-1">
+                  <AnnouncedReset reset={announcedReset} />
+                </View>
+              ) : null}
               {windows.map((window) => {
                 const details =
                   pool.driver === "cursor"

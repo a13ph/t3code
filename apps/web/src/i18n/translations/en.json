@@ -22489,5 +22489,7 @@
   "b852693338a22c42": "Previous thread",
   "6d6433257824d54e": ["Previous: ", ["label"]],
   "8211fc9e15072b58": ["Next: ", ["label"]],
-  "6204400d80088898": "Next threads"
+  "6204400d80088898": "Next threads",
+  "b1775a9d025d8599": "Reset announced",
+  "3a369c92e3d394e0": "Use what is left before the reset, and keep banked resets."
 }

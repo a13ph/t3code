@@ -28,6 +28,7 @@ import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { AnnouncedReset } from "../usage/AnnouncedReset";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -36,6 +37,7 @@ import {
   poolSources,
   resolveThreadDetailsLimits,
   resolveThreadHttpQuotas,
+  threadAnnouncedReset,
 } from "./ThreadDetailsUsage.logic";
 
 const PACE_LABEL: Record<LimitPace, string> = {
@@ -74,6 +76,7 @@ export function ThreadDetailsUsage({
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
   const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
   if (!resolved && quotas.length === 0) return null;
+  const announcedReset = resolved ? threadAnnouncedReset(resolved) : null;
 
   return (
     <ThreadDetailsSection
@@ -83,6 +86,12 @@ export function ThreadDetailsUsage({
       data-thread-details-compact-rows
     >
       <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
+        {announcedReset ? (
+          <AnnouncedReset
+            reset={announcedReset}
+            className="col-span-3 h-6 justify-self-start px-2.5"
+          />
+        ) : null}
         {resolved?.kind === "pool" ? (
           resolved.windows.map((window) => <PoolRow key={window.id} window={window} now={now} />)
         ) : resolved?.limits.needsUsageAccess && providerInstanceId !== null ? (

@@ -6,6 +6,7 @@ import {
   type ServerProvider,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -19,6 +20,7 @@ import {
   exhaustedUsageWindow,
   paceOf,
   paceRemainingPercent,
+  poolAnnouncedReset,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
 
@@ -360,6 +362,60 @@ describe("pools", () => {
     expect(account?.limits.resetCredits?.availableCount).toBe(2);
     expect(account?.redeem).toEqual({ environmentId: "env-a", input: { instanceId: "claude" } });
     expect(account?.environments).toEqual([{ environmentId: "env-a", label: "Laptop" }]);
+  });
+
+  it("marks an announced reset on signed-in accounts until a fresher hub read says it is over", () => {
+    const reset = { url: "https://example.com/post" };
+    const minutesAgo = (minutes: number) =>
+      DateTime.formatIso(DateTime.makeUnsafe(now - minutes * 60_000));
+    const codex = ProviderDriverKind.make("codex");
+    const hubRead = (checkedAt: string, announcedReset?: typeof reset | null) => ({
+      ...source,
+      accounts: [
+        {
+          id: `codex-${checkedAt}`,
+          driver: codex,
+          email: "hub@example.com",
+          usageLimits: {
+            checkedAt,
+            windows: [window],
+            ...(announcedReset === undefined ? {} : { announcedReset }),
+          },
+        },
+      ],
+    });
+    const signedIn = provider({
+      auth: { status: "authenticated", email: "native@example.com" },
+      usageLimits: { checkedAt: minutesAgo(10), windows: [window] },
+    });
+    const shown = (usageLimitSources: ReturnType<typeof hubRead>[]) => {
+      const pools = collectLimitPools(
+        collectLimitAccounts(
+          new Map([
+            [
+              EnvironmentId.make("env-a"),
+              { ...laptop, serverConfig: { providers: [signedIn], usageLimitSources } },
+            ],
+          ]),
+        ),
+        now,
+      );
+      const report = collectProviderUsageLimits(
+        signedIn.instanceId,
+        [signedIn],
+        usageLimitSources,
+        now,
+      );
+      return [
+        poolAnnouncedReset(pools[0]!.accounts),
+        report?.accounts.find((account) => account.instanceId)?.limits.announcedReset ?? null,
+      ];
+    };
+    const announced = hubRead(minutesAgo(40), reset);
+    expect(shown([announced])).toEqual([reset, reset]);
+    // A server that predates the field says nothing, so it must not clear the mark.
+    expect(shown([announced, hubRead(minutesAgo(30))])).toEqual([reset, reset]);
+    expect(shown([announced, hubRead(minutesAgo(20), null)])).toEqual([null, null]);
   });
 
   it("redeems on the environment whose snapshot supplied the credits on show", () => {

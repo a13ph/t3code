@@ -9,6 +9,7 @@ import {
   collectLimitPools,
   displayLimitWindows,
   paceRemainingPercent,
+  poolAnnouncedReset,
   remainingPercent,
   type LimitAccount,
   type LimitPoolWindow,
@@ -33,6 +34,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { OpenLink } from "../../ui/OpenLink.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { AnnouncedReset } from "./AnnouncedReset.tsx";
 import {
   accountHue,
   emailInitials,
@@ -404,33 +406,37 @@ export function UsageLimitsSection(props: {
           ))}
         </View>
       ))}
-      {pools.map((pool) => (
-        <View key={pool.driver} layout={{ gap: 12 }}>
-          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 4 }}>
-            <ProviderDot driver={pool.driver} size={10} />
-            <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
-              {providerClients.get(pool.driver)?.label ?? pool.driver}
-            </Text>
+      {pools.map((pool) => {
+        const announcedReset = poolAnnouncedReset(pool.accounts);
+        return (
+          <View key={pool.driver} layout={{ gap: 12 }}>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 4 }}>
+              <ProviderDot driver={pool.driver} size={10} />
+              <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+                {providerClients.get(pool.driver)?.label ?? pool.driver}
+              </Text>
+            </View>
+            {announcedReset ? <AnnouncedReset reset={announcedReset} /> : null}
+            {displayLimitWindows(pool).map((window) => {
+              const details =
+                pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined;
+              return (
+                <PoolWindowCard
+                  key={`${window.kind}:${window.id}`}
+                  pool={window}
+                  color={colors[usageProviderKind(pool.driver) ?? "codex"]}
+                  now={now}
+                  environmentIds={
+                    selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds]
+                  }
+                  label={details?.label}
+                  description={details?.description}
+                />
+              );
+            })}
           </View>
-          {displayLimitWindows(pool).map((window) => {
-            const details =
-              pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined;
-            return (
-              <PoolWindowCard
-                key={`${window.kind}:${window.id}`}
-                pool={window}
-                color={colors[usageProviderKind(pool.driver) ?? "codex"]}
-                now={now}
-                environmentIds={
-                  selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds]
-                }
-                label={details?.label}
-                description={details?.description}
-              />
-            );
-          })}
-        </View>
-      ))}
+        );
+      })}
       {externalLinks.map((link) => (
         <View
           key={link.url}
