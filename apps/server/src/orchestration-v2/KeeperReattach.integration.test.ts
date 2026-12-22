@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/process-env-in-effect -- the test's keeper is the one T3_KEEPER_SOCKET names.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -260,9 +259,7 @@ const layerRunner = Layer.mergeAll(
   realQueryRunner,
   IdAllocator.layer,
   McpProviderSessions.layer,
-  NodeServices.layer,
-  NodeCrypto.layer,
-);
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "T3 restart during a Claude turn",
@@ -299,8 +296,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
 
         yield* Effect.gen(function* () {
           yield* shutDown;
-          const projection =
-            yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(threadId);
+          const projection = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(
+            threadId,
+          );
           assert.equal(projection.runs[0]?.status, "running");
           assert.deepEqual(
             projection.providerSessions.map((session) => session.status),
@@ -568,8 +566,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
 
         yield* Effect.gen(function* () {
           yield* shutDown;
-          const projection =
-            yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(threadId);
+          const projection = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(
+            threadId,
+          );
           assert.equal(projection.runs[0]?.status, "running");
           assert.deepEqual(
             subagentOf(projection).map((subagent) => subagent.status),

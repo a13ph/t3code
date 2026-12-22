@@ -1230,9 +1230,12 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             readonly files?: ReadonlyArray<string>;
           }>,
         ) =>
-          recorded.flatMap((entry) =>
-            entry.run === true ? [{ label: entry.label, files: entry.files }] : [],
-          );
+          // The folders are captured side by side, so they are recorded in any order.
+          recorded
+            .flatMap((entry) =>
+              entry.run === true ? [{ label: entry.label, files: entry.files }] : [],
+            )
+            .toSorted((left, right) => left.label.localeCompare(right.label));
 
         // Another chat checks out a branch in the same folders while this turn edits two files.
         const outsideWriter = Effect.all([
@@ -1266,12 +1269,12 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           ]).pipe(Effect.asVoid),
         );
         assert.deepEqual(runFiles(recorded), [
+          // Recorded with no file to show, so that a rewind puts this folder back too.
+          { label: "lib", files: [] },
           {
             label: "root",
             files: ["docs/guide.md", "notes/todo.md", "src/app.ts", "styles/main.css"],
           },
-          // Recorded with no file to show, so that a rewind puts this folder back too.
-          { label: "lib", files: [] },
         ]);
 
         // A turn whose provider reported no tool call keeps every changed file.

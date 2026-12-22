@@ -374,7 +374,7 @@ export async function startKeeper(options = {}) {
       });
       proc.on("exit", (code, signal) => {
         rec.exitRaw = { code, signal };
-        if (group) {
+        if (group && proc.pid !== undefined) {
           try {
             process.kill(-proc.pid, "SIGKILL");
           } catch {

@@ -513,12 +513,8 @@ const restartDuringTurn = ({ marker, prompt, runs, subagent = false }: Scenario)
       );
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(
-          realQueryRunner,
-          IdAllocator.layer,
-          layerFixedMcpSession,
-          NodeServices.layer,
-          NodeCrypto.layer,
+        Layer.mergeAll(realQueryRunner, IdAllocator.layer, layerFixedMcpSession).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
       ),
     ),

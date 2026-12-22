@@ -336,19 +336,25 @@ export const layer = Layer.effect(
     });
 
     return ClaudeWakeParking.of({
-      parkBeforeRelease: (threads) =>
-        park(threads, false).pipe(
-          Effect.catch((error) => logFailure("park")(error).pipe(Effect.as([]))),
-        ),
-      dropSuperseded: (threads) =>
-        threads.length === 0
-          ? Effect.void
-          : deleteSuperseded(threads).pipe(
-              lock.withPermits(1),
-              Effect.catch(logFailure("drop-superseded")),
-            ),
-      parkOrphaned: (thread) =>
-        park([thread], true).pipe(Effect.asVoid, Effect.catch(logFailure("park-orphans"))),
+      parkBeforeRelease: Effect.fn("ClaudeWakeParking.parkBeforeRelease")(
+        (threads: ReadonlyArray<ProviderAdapter.ProviderAdapterWakeThread>) =>
+          park(threads, false).pipe(
+            Effect.catch((error) => logFailure("park")(error).pipe(Effect.as([]))),
+          ),
+      ),
+      dropSuperseded: Effect.fn("ClaudeWakeParking.dropSuperseded")(
+        (threads: ReadonlyArray<ProviderAdapter.ProviderAdapterWakeThread>) =>
+          threads.length === 0
+            ? Effect.void
+            : deleteSuperseded(threads).pipe(
+                lock.withPermits(1),
+                Effect.catch(logFailure("drop-superseded")),
+              ),
+      ),
+      parkOrphaned: Effect.fn("ClaudeWakeParking.parkOrphaned")(
+        (thread: ProviderAdapter.ProviderAdapterWakeThread) =>
+          park([thread], true).pipe(Effect.asVoid, Effect.catch(logFailure("park-orphans"))),
+      ),
       processStarted: Effect.fn("ClaudeWakeParking.processStarted")(
         function* (route: ProviderAdapter.ProviderAdapterWakeRoute) {
           const now = yield* Clock.currentTimeMillis;
@@ -377,7 +383,9 @@ export const layer = Layer.effect(
             Effect.catch((error) => logFailure("adopt")(error).pipe(Effect.as([]))),
           ),
       ),
-      setLiveWakeProbe: (probe) => Ref.set(liveProbe, probe),
+      setLiveWakeProbe: Effect.fn("ClaudeWakeParking.setLiveWakeProbe")((probe: LiveWakeProbe) =>
+        Ref.set(liveProbe, probe),
+      ),
       stopDelivery: Ref.set(delivering, false).pipe(lock.withPermits(1)),
     });
   }),

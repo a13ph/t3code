@@ -1,5 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the fake CLI and the keeper are real processes and sockets.
-// oxlint-disable effecttsgo/process-env-in-effect -- the code under test finds the keeper through the server's environment.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

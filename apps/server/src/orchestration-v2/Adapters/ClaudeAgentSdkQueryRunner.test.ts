@@ -44,11 +44,7 @@ import {
   selectMarkedMacOsDescendants,
   spawnClaudeProcessGroup,
 } from "./ClaudeAdapter.ts";
-import {
-  detachKeeperChildren,
-  keeperSocketPath,
-  keeperSpawnProcess,
-} from "./ClaudeKeeperSpawn.ts";
+import { detachKeeperChildren, keeperSocketPath, keeperSpawnProcess } from "./ClaudeKeeperSpawn.ts";
 // @ts-ignore - plain ESM without types
 import { startKeeper } from "../../t3Keeper/keeper.mjs";
 // @ts-ignore - plain ESM without types
