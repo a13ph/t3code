@@ -1,0 +1,89 @@
+import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts";
+import {
+  findAssistantCitationText,
+  type AssistantTextSelector,
+} from "@t3tools/shared/assistantCitations";
+import type { M } from "gt-react-native";
+import {
+  collectCitationItems,
+  collectMobileAssistantTextSelectors,
+} from "./assistantCitationSelection";
+
+const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+// Enough of a line to know its item by when a chip or link shows other text further on.
+const RECOGNIZABLE_START = 16;
+
+interface QuickAnswerTap {
+  readonly selector: AssistantTextSelector;
+  /** The item's number, a bullet, or a paragraph sign. */
+  readonly label: string;
+}
+
+/**
+ * The item whose number or bullet, or the paragraph whose first word, was tapped. A tap in the gutter beside a line reports the
+ * line's first character, so that is where a list item's marker is.
+ */
+export function findTappedQuickAnswerItem({
+  markdown,
+  segment,
+  path,
+  tap,
+  m,
+}: {
+  /** The whole reply, and the part of it at `path` that the tapped view shows. */
+  readonly markdown: string;
+  readonly segment: string;
+  readonly path: string;
+  readonly tap: { readonly text: string; readonly index: number };
+  readonly m?: M;
+}): QuickAnswerTap | null {
+  const before = tap.text.slice(0, tap.index);
+  const lineStart = before.lastIndexOf("\n") + 1;
+  const lineEnd = tap.text.indexOf("\n", tap.index);
+  const shown = tap.text.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  const line = normalize(shown);
+  if (!line) return null;
+  const items = collectCitationItems(segment).filter(
+    (item) => tap.index - lineStart <= item.markerEnd,
+  );
+  const item =
+    items.find(({ text }) => normalize(text) === line) ??
+    items.find(({ text }) => normalize(text).startsWith(line)) ??
+    items.find(
+      ({ text }) =>
+        line.length >= RECOGNIZABLE_START &&
+        normalize(text).startsWith(line.slice(0, RECOGNIZABLE_START)),
+    );
+  if (!item) return null;
+  // The line as shown is what selecting it by hand reports; soft breaks differ from the source.
+  const text = normalize(item.text) === line ? shown.trim() : item.text.trim();
+  if (text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) return null;
+  const choices = collectMobileAssistantTextSelectors(markdown, path, text, m);
+  const context = normalize(tap.text.slice(0, lineStart));
+  const selector = (
+    choices.find(({ selector: { prefix } }) => {
+      const wanted = prefix.trim();
+      return context.endsWith(wanted) || (context !== "" && wanted.endsWith(context));
+    }) ?? choices[0]
+  )?.selector;
+  return selector ? { selector, label: item.label } : null;
+}
+
+/** Where a cited passage sits in the text a view shows, or null when it shows it elsewhere. */
+export function findShownCitation(
+  shown: string,
+  selector: AssistantTextSelector,
+): { start: number; end: number } | null {
+  const match = findAssistantCitationText(shown, selector);
+  if (!match) return null;
+  // The match counts each run of whitespace as one character.
+  let offset = 0;
+  let start = -1;
+  for (let index = 0; index < shown.length; index += 1) {
+    if (/\s/.test(shown[index]!) && index > 0 && /\s/.test(shown[index - 1]!)) continue;
+    if (offset === match.start) start = index;
+    offset += 1;
+    if (offset === match.end) return start === -1 ? null : { start, end: index + 1 };
+  }
+  return null;
+}

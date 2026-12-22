@@ -838,9 +838,21 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   [data-cited-spans] ::highlight(t3-assistant-cited) {
     background-color: color-mix(in oklab, var(--muted-foreground) 20%, transparent);
   }
-  [data-cited-spans]::highlight(t3-assistant-cited-acknowledged),
-  [data-cited-spans] ::highlight(t3-assistant-cited-acknowledged) {
+  [data-cited-spans]::highlight(t3-assistant-cited-yes),
+  [data-cited-spans] ::highlight(t3-assistant-cited-yes) {
     background-color: color-mix(in oklab, var(--success) 24%, transparent);
+  }
+  [data-cited-spans]::highlight(t3-assistant-cited-no),
+  [data-cited-spans] ::highlight(t3-assistant-cited-no) {
+    background-color: color-mix(in oklab, var(--destructive) 24%, transparent);
+  }
+  [data-cited-spans]::highlight(t3-assistant-cited-explain),
+  [data-cited-spans] ::highlight(t3-assistant-cited-explain) {
+    background-color: color-mix(in oklab, var(--warning) 24%, transparent);
+  }
+  [data-cited-spans]::highlight(t3-assistant-cited-later),
+  [data-cited-spans] ::highlight(t3-assistant-cited-later) {
+    background-color: color-mix(in oklab, var(--info) 24%, transparent);
   }
   :root {
     /* Keep the original T3 Code artwork palettes as the defaults. Built-in

@@ -1,0 +1,357 @@
+import { MessageId, type AssistantCitation, type ScopedThreadRef } from "@t3tools/contracts";
+import { QUICK_ANSWER_GLYPHS, QUICK_ANSWER_LABELS } from "@t3tools/client-runtime/quick-answers";
+import { QUICK_ANSWERS, type QuickAnswer } from "@t3tools/shared/assistantCitations";
+import { useGT, useMessages } from "gt-react";
+import { QuoteIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelection";
+import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
+import {
+  captureQuickAnswerItem,
+  findQuickAnswerItem,
+  measureQuickAnswerMarker,
+  type QuickAnswerMarker,
+} from "../../lib/quickAnswerItems";
+import { cn } from "../../lib/utils";
+import { usePortalContainer } from "../ui/portal-container";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+const OPEN_DELAY_MS = 120;
+// Longer, since a pointer crosses paragraphs on its way elsewhere.
+const PARAGRAPH_OPEN_DELAY_MS = 300;
+const CLOSE_DELAY_MS = 160;
+const TOUCH_SIZE = 112;
+const TOUCH_SLOP = 12;
+/** From a paragraph's marker to the left end of its marks. */
+const PARAGRAPH_REACH = 13;
+/** The start of a paragraph that opens its marks where there is no room beside it. */
+const PARAGRAPH_START = 24;
+
+const MARK_COLORS: Record<QuickAnswer, string> = {
+  yes: "text-success",
+  no: "text-destructive",
+  explain: "text-warning",
+  later: "text-info",
+};
+
+interface OpenMarks {
+  readonly item: HTMLElement;
+  readonly marker: QuickAnswerMarker;
+  /** Opened by a finger, which needs a larger target than a pointer. */
+  readonly touch: boolean;
+  /** The marks lie over the start of a paragraph that has no room beside it. */
+  readonly over: boolean;
+}
+
+/** Keeps a paragraph's marks in the timeline: beside the text if they fit, else over its start. */
+function placeMarker(marker: QuickAnswerMarker, viewport: HTMLElement) {
+  if (!marker.paragraph) return { marker, over: false };
+  const edge = viewport.getBoundingClientRect();
+  const right = Math.max(0, edge.left + PARAGRAPH_REACH + 2 - marker.left);
+  // A tall paragraph can start above the timeline.
+  const down = Math.max(0, edge.top + 16 - marker.top);
+  return {
+    marker: {
+      ...marker,
+      left: marker.left + right,
+      right: marker.right + right,
+      top: marker.top + down,
+      bottom: marker.bottom + down,
+      textLeft: marker.textLeft + right,
+    },
+    over: right > 0,
+  };
+}
+
+/** The marks around the number or bullet, or beside the paragraph, each sharing the area nearest to it. */
+function layoutMarks({ marker, touch }: OpenMarks, view: Window) {
+  let x = (marker.left + marker.right) / 2;
+  let y = (marker.top + marker.bottom) / 2;
+  if (touch) {
+    const margin = TOUCH_SIZE / 2 + 4;
+    x = Math.max(margin, Math.min(x, view.innerWidth - margin));
+    y = Math.max(margin, Math.min(y, view.innerHeight - margin));
+  }
+  // Clear of the digits, which are taller in a heading.
+  const rise = touch ? TOUCH_SIZE * 0.35 : Math.max(10, (marker.bottom - marker.top) / 2 - 1);
+  const reach = touch ? TOUCH_SIZE / 2 : rise + 13;
+  const left = touch ? x - reach : marker.left - (marker.paragraph ? PARAGRAPH_REACH : 16);
+  const right = touch
+    ? x + reach
+    : marker.paragraph
+      ? marker.textLeft
+      : Math.max(marker.textLeft, marker.right + 4) + 6;
+  const top = y - reach;
+  const width = right - left;
+  const height = reach * 2;
+  const marks: Record<QuickAnswer, { x: number; y: number; area: string }> = {
+    yes: { x, y: y - rise, area: `0 0, ${width}px 0` },
+    no: { x, y: y + rise, area: `0 ${height}px, ${width}px ${height}px` },
+    explain: { x: touch ? x - rise : marker.left - 6, y, area: `0 0, 0 ${height}px` },
+    later: {
+      x: touch ? x + rise : (marker.right + marker.textLeft) / 2,
+      y,
+      area: `${width}px 0, ${width}px ${height}px`,
+    },
+  };
+  const cite = touch
+    ? { left: x - 22, top: y - 22, width: 44, height: 44 }
+    : {
+        left: marker.left,
+        top: y - rise + 4,
+        width: marker.right - marker.left,
+        height: rise * 2 - 8,
+      };
+  return { box: { left, top, width, height }, center: `${x - left}px ${y - top}px`, marks, cite };
+}
+
+const isInMarks = (target: EventTarget | null) =>
+  isElementOfAnyWindow(target) && target.closest("[data-quick-answer-marks]") !== null;
+
+/** The marks lie over the timeline but outside it, so the wheel has to be passed on. */
+function scrollBehind(item: HTMLElement, view: Window, deltaY: number) {
+  let element = item.parentElement;
+  while (element) {
+    if (
+      element.scrollHeight > element.clientHeight &&
+      /auto|scroll/.test(view.getComputedStyle(element).overflowY)
+    ) {
+      element.scrollBy({ top: deltaY });
+      return;
+    }
+    element = element.parentElement;
+  }
+}
+
+/**
+ * One control for a whole timeline: replies carry no markup or listeners of their own, and the
+ * citation is captured from the item's text the way a hand-made selection of it is.
+ */
+export function QuickAnswerMarks({
+  viewport,
+  threadRef,
+  onCite,
+  onAnswer,
+}: {
+  viewport: HTMLElement | null;
+  threadRef: ScopedThreadRef;
+  onCite: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
+  onAnswer: (citation: AssistantCitation, answer: QuickAnswer) => boolean;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const view = useOwnerWindow();
+  const portalContainer = usePortalContainer();
+  const [open, setOpen] = useState<OpenMarks | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const pendingRef = useRef<HTMLElement | null>(null);
+  // Closed by a pick under the pointer, so it stays closed until the pointer has left it.
+  const pickedRef = useRef<HTMLElement | null>(null);
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) view.clearTimeout(timerRef.current);
+    timerRef.current = null;
+    pendingRef.current = null;
+  };
+  const close = () => {
+    clearTimer();
+    setOpen(null);
+  };
+  const closeSoon = () => {
+    clearTimer();
+    timerRef.current = view.setTimeout(close, CLOSE_DELAY_MS);
+  };
+  const markerAt = (event: PointerEvent, slop: number) => {
+    if (!isElementOfAnyWindow(event.target)) return null;
+    const item = findQuickAnswerItem(event.target, event.clientY);
+    if (!item) return null;
+    const marker = measureQuickAnswerMarker(item);
+    if (marker?.paragraph && viewport) {
+      const { over } = placeMarker(marker, viewport);
+      const atStart =
+        event.clientX <= marker.textLeft + PARAGRAPH_START && event.clientY <= marker.bottom + slop;
+      return atStart || (slop === 0 && !over) ? { item, marker } : null;
+    }
+    return marker &&
+      event.clientX >= marker.left - slop &&
+      event.clientX <= Math.max(marker.right, marker.textLeft - 1) + slop &&
+      event.clientY >= marker.top - slop &&
+      event.clientY <= marker.bottom + slop
+      ? { item, marker }
+      : null;
+  };
+  const onPointerMove = useEffectEvent((event: PointerEvent) => {
+    if (event.pointerType !== "mouse") return;
+    // The marks open under a resting pointer, which leaves the timeline for them.
+    if (event.type === "pointerleave" && isInMarks(event.relatedTarget)) return;
+    // A held button is a selection being made.
+    const found = event.buttons === 0 ? markerAt(event, 0) : null;
+    if (found && found.item === pickedRef.current) return;
+    pickedRef.current = null;
+    const paragraph = open && !open.touch && !open.over ? open.marker.paragraph : undefined;
+    if (
+      !found &&
+      paragraph &&
+      event.type !== "pointerleave" &&
+      event.buttons === 0 &&
+      event.clientX >= paragraph.left - 40 &&
+      event.clientX <= paragraph.right &&
+      event.clientY >= paragraph.top - 12 &&
+      event.clientY <= paragraph.bottom
+    ) {
+      // On the way to the marks, down the margin beside the paragraph.
+      clearTimer();
+      return;
+    }
+    if (!found) {
+      if (pendingRef.current) clearTimer();
+      if (open && !open.touch && timerRef.current === null) closeSoon();
+      return;
+    }
+    if (open?.item === found.item) {
+      clearTimer();
+      return;
+    }
+    if (pendingRef.current === found.item) return;
+    clearTimer();
+    pendingRef.current = found.item;
+    timerRef.current = view.setTimeout(
+      () => {
+        clearTimer();
+        if (!found.item.isConnected || !viewport) return;
+        // Measured again: a streaming reply can move the item during the delay.
+        const marker = measureQuickAnswerMarker(found.item);
+        if (marker && captureQuickAnswerItem(viewport, found.item)) {
+          setOpen({ item: found.item, ...placeMarker(marker, viewport), touch: false });
+        }
+      },
+      found.marker.paragraph ? PARAGRAPH_OPEN_DELAY_MS : OPEN_DELAY_MS,
+    );
+  });
+  const onTap = useEffectEvent((event: MouseEvent) => {
+    if (!("pointerType" in event) || event.pointerType !== "touch" || !viewport) return;
+    if (isElementOfAnyWindow(event.target) && event.target.closest("a, button")) return;
+    const found = markerAt(event as PointerEvent, TOUCH_SLOP);
+    if (found && captureQuickAnswerItem(viewport, found.item)) {
+      setOpen({ ...found, touch: true, over: false });
+    }
+  });
+  const onDismiss = useEffectEvent((event: Event) => {
+    if (event.type === "keydown" && (event as KeyboardEvent).key !== "Escape") return;
+    if (event.type === "pointerdown" && isInMarks(event.target)) return;
+    clearTimer();
+    if (open) setOpen(null);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the pointer over the timeline's generated Markdown, which renders no elements of ours
+  useEffect(() => {
+    if (!viewport) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    viewport.addEventListener("pointermove", onPointerMove, { signal });
+    view.addEventListener("pointerdown", onDismiss, { signal, capture: true });
+    viewport.addEventListener("pointerleave", onPointerMove, { signal });
+    viewport.addEventListener("click", onTap, { signal });
+    viewport.addEventListener("scroll", onDismiss, { signal, capture: true, passive: true });
+    view.addEventListener("resize", onDismiss, { signal });
+    view.addEventListener("keydown", onDismiss, { signal, capture: true });
+    return () => {
+      controller.abort();
+      if (timerRef.current !== null) view.clearTimeout(timerRef.current);
+      timerRef.current = null;
+      pendingRef.current = null;
+    };
+  }, [view, viewport]);
+
+  if (!open || !viewport) return null;
+
+  const act = (
+    send: (citation: AssistantCitation, anchor: AssistantCitationSourceAnchor) => void,
+  ) => {
+    const captured = open.item.isConnected ? captureQuickAnswerItem(viewport, open.item) : null;
+    const messageId = captured?.source.dataset.assistantCitationSource;
+    close();
+    pickedRef.current = open.item;
+    if (!captured || !messageId) return;
+    send(
+      { version: 1, ...threadRef, messageId: MessageId.make(messageId), ...captured.selector },
+      { source: captured.source, range: captured.range, viewport },
+    );
+  };
+  const { box, center, marks, cite } = layoutMarks(open, view);
+  const citeLabel = gt({ context: "verb, button that quotes the selected text" })`Cite`;
+
+  return createPortal(
+    <div
+      data-quick-answer-marks=""
+      dir="ltr"
+      className={cn(
+        "fixed z-40 select-none",
+        open.touch && "rounded-full border border-border bg-popover shadow-lg",
+        open.over && "rounded-md bg-popover",
+      )}
+      style={box}
+      onPointerDown={(event) => event.preventDefault()}
+      onPointerEnter={clearTimer}
+      onPointerLeave={(event) => {
+        if (event.pointerType === "mouse") closeSoon();
+      }}
+      onWheel={(event) => {
+        close();
+        scrollBehind(open.item, view, event.deltaY);
+      }}
+    >
+      {QUICK_ANSWERS.map((answer) => (
+        <SharedTooltipTrigger
+          key={answer}
+          label={m(QUICK_ANSWER_LABELS[answer])}
+          className="pointer-events-none"
+          render={
+            <button
+              type="button"
+              aria-label={m(QUICK_ANSWER_LABELS[answer])}
+              data-quick-answer={answer}
+              className={cn(
+                "group absolute inset-0 cursor-pointer font-extrabold outline-none",
+                open.touch ? "text-xl" : "text-2xs",
+                MARK_COLORS[answer],
+              )}
+              style={{ clipPath: `polygon(${center}, ${marks[answer].area})` }}
+              onClick={() => act((citation) => onAnswer(citation, answer))}
+            />
+          }
+        >
+          <span
+            aria-hidden="true"
+            className="absolute -translate-1/2 leading-none transition-transform group-hover:scale-145 group-focus-visible:scale-145"
+            style={{ left: marks[answer].x - box.left, top: marks[answer].y - box.top }}
+          >
+            {QUICK_ANSWER_GLYPHS[answer]}
+          </span>
+        </SharedTooltipTrigger>
+      ))}
+      <SharedTooltipTrigger
+        label={citeLabel}
+        className="pointer-events-none"
+        // Above the whole control, clear of the upper mark.
+        sideOffset={cite.top - box.top + 4}
+        render={
+          <button
+            type="button"
+            aria-label={citeLabel}
+            data-quick-answer="cite"
+            className="absolute grid cursor-pointer place-items-center text-muted-foreground outline-none"
+            style={{ ...cite, left: cite.left - box.left, top: cite.top - box.top }}
+            onClick={() => act(onCite)}
+          />
+        }
+      >
+        {open.touch || open.marker.paragraph ? (
+          <QuoteIcon aria-hidden="true" className={open.touch ? "size-4" : "size-2"} />
+        ) : null}
+      </SharedTooltipTrigger>
+    </div>,
+    portalContainer ?? view.document.body,
+  );
+}
