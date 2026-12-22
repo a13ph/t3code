@@ -19,15 +19,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as DelegateLaunches from "./DelegateLaunches.ts";
-import {
-  closeKeeperThread,
-  dropDetachedTurnState,
-  keeperDetachedThreads,
-  listKeeperThreads,
-} from "./Adapters/ClaudeKeeperSpawn.ts";
+import * as KeeperReattachRecovery from "./KeeperReattachRecovery.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -124,7 +118,7 @@ function isNonterminalTurnItemStatus(status: string): boolean {
  * (here, or in the linked environment it runs in) and reports back through
  * the app, so it is not provider background work.
  */
-export function isAppOwnedDelegation(task: {
+function isAppOwnedDelegation(task: {
   readonly origin: OrchestrationV2Subagent["origin"];
   readonly childThreadId: ThreadId | null;
   readonly remoteChild?: OrchestrationV2Subagent["remoteChild"];
@@ -134,7 +128,7 @@ export function isAppOwnedDelegation(task: {
   );
 }
 
-export function isAppOwnedDelegationItem(
+function isAppOwnedDelegationItem(
   item: OrchestrationV2ThreadProjection["turnItems"][number],
 ): boolean {
   return item.type === "subagent" && isAppOwnedDelegation(item);
@@ -170,7 +164,7 @@ function resolveStaleBackgroundItemProviderInstanceId(
   return projection.providerThreads[0]?.providerInstanceId ?? projection.thread.providerInstanceId;
 }
 
-export const cancelledItem = (
+const cancelledItem = (
   item: OrchestrationV2ThreadProjection["turnItems"][number],
   now: DateTime.Utc,
 ): OrchestrationV2ThreadProjection["turnItems"][number] =>
@@ -184,57 +178,7 @@ export const cancelledItem = (
         updatedAt: now,
       };
 
-/** Effects a reconcile cancels: those of the process that ended, and its reattach. */
-const RECONCILE_CANCELLED_EFFECT_TYPES = [
-  ...EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
-  "provider-turn.reattach",
-] as const satisfies ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
-
-export const keeperReattachCommandId = (
-  runId: OrchestrationV2ThreadProjection["runs"][number]["id"],
-) => CommandId.make(`command:keeper-reattach:${runId}`);
-
-/**
- * Closes, all at once, each CLI shutdown left in t3-keeper for a thread that
- * got no reattach record. Returns the handles it closed.
- */
-export async function closeUnrecordedKeeperThreads(
-  detached: ReadonlyMap<string, { readonly handle: string }>,
-  recorded: ReadonlySet<string>,
-  close: (handle: string) => Promise<boolean>,
-): Promise<ReadonlyArray<string>> {
-  const handles = [...detached]
-    .filter(([threadId]) => !recorded.has(threadId))
-    .map(([, thread]) => thread.handle);
-  await Promise.all(handles.map((handle) => close(handle)));
-  return handles;
-}
-
-/**
- * The run a t3-keeper reattach can continue: the thread's only unfinished run, running a root turn
- * with nothing waiting on an answer. Its own subagents go on in the same CLI. A native subagent an
- * earlier run left would not be routed to it, so it refuses.
- */
-function keeperReattachableRun(projection: ProjectionStore.ProjectionRuntimeRecoveryState) {
-  const unfinished = nonterminalRuns(projection);
-  const run = unfinished[0];
-  if (unfinished.length !== 1 || run === undefined || run.status !== "running") return undefined;
-  if (projection.runtimeRequests.some((request) => request.status === "pending")) return undefined;
-  if (
-    (projection.subagents ?? []).some(
-      (subagent) =>
-        subagent.runId !== run.id &&
-        !isAppOwnedDelegation(subagent) &&
-        isOrchestrationV2WorkActive(subagent.status),
-    )
-  )
-    return undefined;
-  const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
-  const providerTurn = projection.providerTurns.find(
-    (candidate) => candidate.runAttemptId === attempt?.id && candidate.status === "running",
-  );
-  return attempt?.status === "running" && providerTurn !== undefined ? run : undefined;
-}
+export { cancelledItem, isAppOwnedDelegation, isAppOwnedDelegationItem };
 
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -243,6 +187,11 @@ export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const keeperReattach = yield* KeeperReattachRecovery.make({
+    nonterminalRuns,
+    isAppOwnedDelegation,
+    RecoveryError: ProviderRuntimeRecoveryError,
+  });
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -1199,7 +1148,7 @@ export const make = Effect.gen(function* () {
         const retiredEffectIds = yield* outbox
           .cancelUnsettled({
             threadId: projection.thread.id,
-            effectTypes: RECONCILE_CANCELLED_EFFECT_TYPES,
+            effectTypes: KeeperReattachRecovery.RECONCILE_CANCELLED_EFFECT_TYPES,
             reason: detail,
           })
           .pipe(
@@ -1226,7 +1175,7 @@ export const make = Effect.gen(function* () {
             ),
             effects,
             cancelUnsettledEffects: {
-              effectTypes: RECONCILE_CANCELLED_EFFECT_TYPES,
+              effectTypes: KeeperReattachRecovery.RECONCILE_CANCELLED_EFFECT_TYPES,
               reason: detail,
             },
           })
@@ -1252,122 +1201,6 @@ export const make = Effect.gen(function* () {
       };
     },
   );
-
-  /** `keeperReattachableRun`, unless a Stop was asked for: a reattached turn would ignore it. */
-  const unstoppedReattachableRun = Effect.fn(
-    "ProviderRuntimeRecoveryService.unstoppedReattachableRun",
-  )(function* (projection: ProjectionStore.ProjectionRuntimeRecoveryState) {
-    const run = keeperReattachableRun(projection);
-    if (run === undefined) return undefined;
-    const stopped = yield* restartStopRequested(
-      projections.getThreadRecords,
-      projection.thread,
-      run,
-    ).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProviderRuntimeRecoveryError({
-            operation: "read-projections",
-            threadId: projection.thread.id,
-            cause,
-          }),
-      ),
-    );
-    return stopped ? undefined : run;
-  });
-
-  // The CLIs the last shutdown closes instead of leaving them to a reattach.
-  let closingKeeperThreads: Promise<unknown> = Promise.resolve();
-
-  // A reattach recorded at shutdown for this thread's running run and the
-  // keeper handle it still has.
-  const awaitsKeeperReattach = Effect.fn("ProviderRuntimeRecoveryService.awaitsKeeperReattach")(
-    function* (projection: ProjectionStore.ProjectionRuntimeRecoveryState, handle: string) {
-      const run = yield* unstoppedReattachableRun(projection);
-      if (run === undefined) return false;
-      const effects = yield* outbox.listByCommandId(keeperReattachCommandId(run.id)).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderRuntimeRecoveryError({
-              operation: "reconcile",
-              threadId: projection.thread.id,
-              cause,
-            }),
-        ),
-      );
-      return effects.some(
-        (effect) =>
-          effect.status === "pending" &&
-          effect.request.type === "provider-turn.reattach" &&
-          effect.request.runId === run.id &&
-          effect.request.handle === handle,
-      );
-    },
-  );
-
-  // Shutdown, before the sessions are released: for each thread whose CLI
-  // was left in t3-keeper mid-turn, records the reattach the next server runs.
-  const recordKeeperReattaches = Effect.gen(function* () {
-    const recorded = new Set<ThreadId>();
-    for (const [rawThreadId, detached] of keeperDetachedThreads()) {
-      const threadId = ThreadId.make(rawThreadId);
-      if (detached.adapterState === null) continue;
-      yield* Effect.gen(function* () {
-        const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
-        const run = yield* unstoppedReattachableRun(projection);
-        if (run === undefined) return;
-        const now = DateTime.formatIso(yield* DateTime.now);
-        const commandId = keeperReattachCommandId(run.id);
-        // A reattach this server was still running when the shutdown cut it
-        // would hold the thread's effect lane; the new record replaces it.
-        yield* outbox.signalCancellations(
-          yield* outbox.cancelUnsettled({
-            threadId,
-            effectTypes: ["provider-turn.reattach"],
-            reason: "Replaced by the reattach recorded at the next shutdown.",
-          }),
-        );
-        yield* eventSink.writeWithEffects({
-          commandId,
-          events: [],
-          effects: [
-            {
-              id: `effect:keeper-reattach:${run.id}:${now}`,
-              commandId,
-              threadId,
-              request: {
-                type: "provider-turn.reattach",
-                runId: run.id,
-                handle: detached.handle,
-                adapterState: detached.adapterState,
-              },
-            },
-          ],
-        });
-        recorded.add(threadId);
-      }).pipe(
-        Effect.catchCauseIf(
-          (cause) => !Cause.hasInterruptsOnly(cause),
-          (cause) =>
-            Effect.logWarning("Failed to record a t3-keeper reattach", { threadId, cause }),
-        ),
-      );
-    }
-    // Detached, but no next server will take it up: close it now, as a shutdown without t3-keeper
-    // would, so it does not work on unseen. The shutdown's reconcile waits for it, since a CLI slow
-    // to exit must not use up the time the sessions need to be released.
-    const env = yield* HostProcess.Environment;
-    closingKeeperThreads = closeUnrecordedKeeperThreads(
-      keeperDetachedThreads(),
-      recorded,
-      (handle) => closeKeeperThread(handle, { env }),
-    );
-    // The release of their sessions then parks the wakeups these CLIs held.
-    for (const threadId of keeperDetachedThreads().keys()) {
-      if (!recorded.has(ThreadId.make(threadId))) dropDetachedTurnState(threadId);
-    }
-    return recorded;
-  });
 
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
@@ -1403,21 +1236,7 @@ export const make = Effect.gen(function* () {
           (cause) => new ProviderRuntimeRecoveryError({ operation: "read-projections", cause }),
         ),
       );
-    // Shutdown leaves alone a thread whose CLI it left in t3-keeper; startup
-    // leaves it to its reattach while the keeper still holds that CLI.
-    const hostEnvironment = yield* HostProcess.Environment;
-    const keeperThreads =
-      trigger === "startup"
-        ? yield* Effect.promise(() => listKeeperThreads({ env: hostEnvironment }))
-        : new Map(
-            [...keeperDetachedThreads()].map(([threadId, detached]) => [
-              threadId,
-              { handle: detached.handle },
-            ]),
-          );
-    // A crash records no reattach, and a CLI the keeper still holds then must not work on beside
-    // the run's continuation.
-    const abandonedKeeperHandles: string[] = [];
+    const keeper = yield* keeperReattach.beginReconcile(trigger);
     let terminalizedRuns = 0;
     let stoppedSessions = 0;
     let closedRequests = 0;
@@ -1441,11 +1260,7 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
-          const keeperThread = keeperThreads?.get(threadId);
-          if (keeperThread !== undefined) {
-            if (yield* awaitsKeeperReattach(projection, keeperThread.handle)) continue;
-            if (trigger === "startup") abandonedKeeperHandles.push(keeperThread.handle);
-          }
+          if (yield* keeper.leavesToReattach(projection, threadId)) continue;
           const enabled =
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
@@ -1474,11 +1289,7 @@ export const make = Effect.gen(function* () {
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
     }
-    yield* Effect.forEach(
-      abandonedKeeperHandles,
-      (handle) => Effect.promise(() => closeKeeperThread(handle, { env: hostEnvironment })),
-      { concurrency: "unbounded", discard: true },
-    );
+    yield* keeper.closeAbandoned;
     const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
       Effect.mapError(
         (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
@@ -1494,7 +1305,7 @@ export const make = Effect.gen(function* () {
           ),
         );
     }
-    if (trigger === "shutdown") yield* Effect.promise(() => closingKeeperThreads);
+    if (trigger === "shutdown") yield* keeperReattach.closed;
     return {
       terminalizedRuns,
       stoppedSessions,
@@ -1505,7 +1316,7 @@ export const make = Effect.gen(function* () {
   });
 
   const prepareForShutdown = Effect.gen(function* () {
-    const reattaching = yield* recordKeeperReattaches;
+    const reattaching = yield* keeperReattach.record;
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (!enabled) return;
     const enabledProjects = Object.entries(enabled.projectSettingsOverrides)

@@ -49,6 +49,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as KeeperReattachRecovery from "./KeeperReattachRecovery.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -417,7 +418,7 @@ const restartDuringTurn = ({ marker, prompt, runs, subagent = false }: Scenario)
         );
         assert.equal(projection.runs.find((run) => run.id === runId)?.status, "running");
         const reattaches = yield* (yield* EffectOutbox.EffectOutboxV2).listByCommandId(
-          ProviderRuntimeRecoveryService.keeperReattachCommandId(runId),
+          KeeperReattachRecovery.keeperReattachCommandId(runId),
         );
         assert.deepEqual(
           reattaches.map((effect) => [effect.request.type, effect.status]),
