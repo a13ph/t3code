@@ -85,6 +85,7 @@ export function useThreadListV2(input: {
   readonly shelfPreferencesLoaded: boolean;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
+  readonly waitingFirst: boolean;
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
@@ -105,8 +106,12 @@ export function useThreadListV2(input: {
     () => observeInbox(workingShelfEnabled ? threads : null, inboxVersion),
     [threads, workingShelfEnabled, inboxVersion],
   );
+  // Not the layout time: that only moves at snooze wakes, and a wait ages by the minute.
+  const waitingFirstAtMs = input.waitingFirst ? Date.parse(input.now) : undefined;
   // Compute move availability per section; per-row planning is quadratic.
   const moveAvailability = useMemo(() => {
+    // Waiting-first is not the stored order, so there is nothing to move within.
+    if (input.waitingFirst) return new Map();
     const sectionAvailability = (section: "pinned" | "active") =>
       computeThreadMoveAvailability({
         allThreads: threads,
@@ -138,6 +143,7 @@ export function useThreadListV2(input: {
     input.snoozeEnvironmentIds,
     input.queuedThreadKeys,
     workingShelfEnabled,
+    input.waitingFirst,
   ]);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const scopes = useMemo(
@@ -179,6 +185,7 @@ export function useThreadListV2(input: {
         settledLimit: input.settledLimit,
         now: layoutTime,
         workingShelfEnabled,
+        waitingFirstAtMs,
         workingShelfExpanded: input.workingShelfExpanded,
         inboxReturnAt: inbox.returnedAt,
         isWorking: inbox.isWorking,
@@ -213,6 +220,7 @@ export function useThreadListV2(input: {
       input.settledLimit,
       layoutTime,
       workingShelfEnabled,
+      waitingFirstAtMs,
       input.workingShelfExpanded,
       inbox.returnedAt,
       inbox.isWorking,

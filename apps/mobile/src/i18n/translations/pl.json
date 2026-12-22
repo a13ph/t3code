@@ -14606,5 +14606,9 @@
   "febf738a3e059f81": "Work PC",
   "6fa8196e82ab0663": "Home server",
   "b1775a9d025d8599": "Zapowiedziano reset",
-  "3a369c92e3d394e0": "Wykorzystaj resztę limitu przed resetem i zachowaj odłożone resety."
+  "3a369c92e3d394e0": "Wykorzystaj resztę limitu przed resetem i zachowaj odłożone resety.",
+  "82ccb4a56c63481d": "Kolejność",
+  "23ba1f5955bd4462": "Zwykła kolejność",
+  "312e25bdabd67a7d": "Najpierw czekające na ciebie",
+  "c908e502608753e3": "Czekające krócej niż godzinę na początku"
 }
