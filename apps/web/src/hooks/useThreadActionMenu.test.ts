@@ -48,6 +48,13 @@ vi.mock("../components/ThreadGroupDialog", () => ({
   ungrouped: vi.fn(),
   useSetThreadGroups: () => vi.fn(),
 }));
+vi.mock("../components/threadKeyDialogStore", () => ({
+  openThreadKeyDialog: () => recordEffect("set-key"),
+}));
+vi.mock("../keybindings", () => ({ shortcutLabelForCommand: () => null }));
+vi.mock("../rpc/atomRegistry", () => ({ appAtomRegistry: { get: () => [] } }));
+vi.mock("../state/server", () => ({ primaryServerKeybindingsAtom: {} }));
+vi.mock("../threadOpenKeys", () => ({ commandForThread: () => null }));
 vi.mock("react", () => ({
   useCallback: (callback: unknown) => callback,
   useMemo: (factory: () => unknown) => factory(),
