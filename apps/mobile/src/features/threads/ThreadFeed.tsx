@@ -78,6 +78,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
   IDLE_COMPACTING_LABELS,
+  escapeLoneListMarker,
   fileQuotePreview,
   resolveUserMessageDelivery,
   resolveUserMessageFileCards,
@@ -3467,7 +3468,7 @@ function UserMessageContent(props: UserMessageContentProps) {
     <>
       <UserMessageMarkdownContent
         {...props}
-        text={text}
+        text={escapeLoneListMarker(text)}
         linkHandlers={{
           ...props.linkHandlers,
           onLinkPress,
