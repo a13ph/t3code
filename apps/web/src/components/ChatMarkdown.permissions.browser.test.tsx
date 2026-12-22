@@ -121,9 +121,13 @@ vi.mock(import("../state/portForwards"), async (original) => ({
 vi.mock(import("../state/presentation"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
+  const Option = await import("effect/Option");
   const environment = {
     connection: { phase: "connected" },
-    entry: { target: { _tag: "BearerConnectionTarget", connectionId: "saved:remote" } },
+    entry: {
+      target: { _tag: "BearerConnectionTarget", connectionId: "saved:remote" },
+      profile: Option.none(),
+    },
     serverConfig: null,
   };
   return {
