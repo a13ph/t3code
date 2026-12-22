@@ -52,6 +52,11 @@ import {
   workEntryIsFoldableTrailingActivity,
 } from "@t3tools/client-runtime/work-log/presentation";
 import {
+  questionLeadInIds,
+  workEntryReplyStep,
+  type ReplyTimelineStep,
+} from "@t3tools/client-runtime/work-log/question-lead-ins";
+import {
   deriveRevertTurnCountByUserMessageId,
   isStreamingMessageTextUpdate,
   isStreamingTurnItemTextUpdate,
@@ -1211,6 +1216,19 @@ function timelineEntryToTurnFoldReplyEntry(entry: TimelineEntry): TurnFoldReplyE
   return turnItemFoldReplyEntry(entry.kind === "event" ? entry.projectedItem.item : undefined);
 }
 
+/** The entry as the question lead-in rules read it; a blank reply says nothing. */
+function timelineEntryReplySteps(entry: TimelineEntry): ReplyTimelineStep[] {
+  if (entry.kind === "message" && entry.message.role === "assistant") {
+    return isBlankSettledReply(entry.message)
+      ? []
+      : [{ kind: "reply", id: entry.id, text: entry.message.text }];
+  }
+  if (entry.kind === "work") {
+    return [workEntryReplyStep(entry.entry, entry.entry.projectedItem?.item, entry.id)];
+  }
+  return [{ kind: "other" }];
+}
+
 interface TurnGroup {
   entries: Array<TimelineEntry>;
   /** An imported V1 turn, keyed by its prompt instead of a run. */
@@ -1338,8 +1356,9 @@ function turnGroupIsStreaming(group: TurnGroup): boolean {
 }
 
 /**
- * Replies the shared fold rules keep visible in settled turns. Pass the entries
- * before tool visibility filtering: hidden tools still count as work.
+ * Replies the shared fold rules keep visible in settled turns, and the questions their
+ * lead-ins belong to. Pass the entries before tool visibility filtering: hidden tools
+ * still count as work.
  */
 function deriveFoldRetainedAssistantEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
@@ -1367,6 +1386,9 @@ function deriveFoldRetainedAssistantEntryIds(
       if (reply !== null) replies.push(reply);
     }
     for (const id of selectRetainedTurnFoldAssistantIds(replies)) retained.add(id);
+    for (const id of questionLeadInIds(group.entries.flatMap(timelineEntryReplySteps))) {
+      retained.add(id);
+    }
   }
   return retained;
 }

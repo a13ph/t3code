@@ -941,6 +941,46 @@ describe("buildThreadFeed", () => {
     },
   );
 
+  it("keeps a question and the text before it outside settled work when no answer came", () => {
+    const reply = (id: string, ordinal: number): OrchestrationV2TurnItem => ({
+      ...assistantMessage(),
+      ...base(id, `2026-06-20T00:00:0${ordinal}.000Z`, ordinal),
+      type: "assistant_message",
+      messageId: MessageId.make(id),
+      text: id,
+      streaming: false,
+    });
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(reply("narration", 1), 1),
+      projected(command("2026-06-20T00:00:02.000Z"), 2),
+      projected(reply("lead-in", 3), 3),
+      projected(
+        {
+          ...base("question", "2026-06-20T00:00:04.000Z", 4),
+          type: "user_input_request",
+          requestId: RuntimeRequestId.make("question"),
+          questions: [],
+        },
+        4,
+      ),
+      projected(
+        { ...command("2026-06-20T00:00:05.000Z"), id: TurnItemId.make("after"), ordinal: 5 },
+        5,
+      ),
+      projected(reply("final", 6), 6),
+    ]);
+    expect(
+      deriveThreadFeedPresentation(feed, null, new Set()).flatMap((entry) =>
+        entry.type === "message" && entry.message.role === "assistant"
+          ? [entry.message.text]
+          : entry.type === "activity-group"
+            ? entry.activities.map(({ projectedItem }) => String(projectedItem.item.id))
+            : [],
+      ),
+    ).toEqual(["lead-in", "question", "final"]);
+  });
+
   it("omits cached tool output and patch bodies from expanded and copied activity", () => {
     const rawOutput = "RAW_TOOL_OUTPUT";
     const items: OrchestrationV2TurnItem[] = [

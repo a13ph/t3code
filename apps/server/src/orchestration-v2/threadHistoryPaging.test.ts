@@ -1459,6 +1459,45 @@ describe("threadHistoryPaging", () => {
     expect(parityIds.has("item-245")).toBe(false);
     expect(parityIds.has("item-326")).toBe(true);
 
+    // Text written right before a question stays, across the question's own tool call.
+    const questionRow = (ordinal: number, type: string, extra: object) => {
+      const row = baseRow(ordinal);
+      return { ...row, item: { ...row.item, type, ...extra } } as typeof row;
+    };
+    const questionTimeline = [
+      userRow(0, "turn_start", "msg-q-u0"),
+      ...Array.from({ length: 155 }, (_, i) => cmdRow(1 + i)),
+      assistantRow(156, "msg-q-lead-in", "A or B?"),
+      questionRow(157, "dynamic_tool", { toolName: "AskUserQuestion" }),
+      questionRow(158, "user_input_request", { questions: [] }),
+      assistantRow(159, "msg-q-narration", "Reading the logs."),
+      ...Array.from({ length: 5 }, (_, i) => cmdRow(160 + i)),
+      assistantRow(165, "msg-q-final", "Done."),
+    ];
+    const questionIds = new Set(
+      deferWorkHistoryRows(questionTimeline, undefined, undefined, "turn").map((row) =>
+        String(row.sourceItemId),
+      ),
+    );
+    expect(questionIds.has("item-156")).toBe(true);
+    expect(questionIds.has("item-159")).toBe(false);
+
+    // A notice or a steer between the two does not part them.
+    const interruptedLeadInTimeline = [
+      userRow(0, "turn_start", "msg-n-u0"),
+      ...Array.from({ length: 155 }, (_, i) => cmdRow(1 + i)),
+      assistantRow(156, "msg-n-lead-in", "A or B?"),
+      typedRow(157, "system_notice"),
+      userRow(158, "steer", "msg-n-steer"),
+      questionRow(159, "user_input_request", { questions: [] }),
+      assistantRow(160, "msg-n-final", "Done."),
+    ];
+    expect(
+      deferWorkHistoryRows(interruptedLeadInTimeline, undefined, undefined, "turn").some(
+        (row) => String(row.sourceItemId) === "item-156",
+      ),
+    ).toBe(true);
+
     // 2. A deferred range that only hides work + mid-turn checkpoints sets cursor.dt=true for
     //    view=work restoration, but omits deferredWork.deferredTurn so hideAll/find/citations do
     //    not trigger unnecessary work loads when no assistant message or subagent was deferred.

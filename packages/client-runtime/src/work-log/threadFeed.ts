@@ -18,6 +18,11 @@ import {
   createSubagentWakeMatcher,
   waitingOnSubagentsLabel,
 } from "../state/subagentRuntime.ts";
+import {
+  questionLeadInIds,
+  workEntryReplyStep,
+  type ReplyTimelineStep,
+} from "./questionLeadIns.ts";
 import { extractToolActivityPresentation } from "./toolPresentation.ts";
 import { getQuestionAnswerHistory, getQuestionTextPreview } from "./userInput.ts";
 import {
@@ -1326,6 +1331,9 @@ function groupAdjacentActivities(
 
     const isStandaloneActivity =
       entry.activity.workEntry.questionAnswer !== undefined ||
+      // A question closed with no answer can outlive the fold of the work around it.
+      (entry.activity.projectedItem.item.type === "user_input_request" &&
+        entry.activity.lifecycleStatus !== "inProgress") ||
       entry.activity.projectedItem.item.type === "compaction" ||
       entry.activity.projectedItem.item.type === "handoff" ||
       (entry.activity.projectedItem.item.type === "notification" &&
@@ -1572,6 +1580,18 @@ function feedEntryToTurnFoldReplyEntries(entry: ThreadFeedEntry): TurnFoldReplyE
   return [turnItemFoldReplyEntry(undefined)];
 }
 
+function feedEntryReplySteps(entry: ThreadFeedEntry): ReadonlyArray<ReplyTimelineStep> {
+  if (entry.type === "message" && entry.message.role === "assistant") {
+    return [{ kind: "reply", id: entry.id, text: entry.message.text }];
+  }
+  if (entry.type === "activity-group") {
+    return entry.activities.map((activity) =>
+      workEntryReplyStep(activity.workEntry, activity.projectedItem.item, activity.id),
+    );
+  }
+  return [{ kind: "other" }];
+}
+
 interface FeedRunGroup {
   entries: ThreadFeedEntry[];
   /** An imported V1 turn, keyed by its prompt instead of a run. */
@@ -1713,6 +1733,9 @@ function deriveFeedFoldRetainedAssistantIds(
       if (entry !== undefined) replies.push(...feedEntryToTurnFoldReplyEntries(entry));
     }
     for (const id of selectRetainedTurnFoldAssistantIds(replies)) retained.add(id);
+    for (const id of questionLeadInIds(group.entries.flatMap(feedEntryReplySteps))) {
+      retained.add(id);
+    }
   }
   return retained;
 }
@@ -1788,6 +1811,10 @@ function deriveThreadFeedRunFolds(
           }
           return (
             !(entry.type === "message" && retainedAnswerIds.has(entry.message.id)) &&
+            !(
+              entry.type === "activity-group" &&
+              entry.activities.some(({ id }) => retainedAnswerIds.has(id))
+            ) &&
             entry.id !== visibleCompactionId &&
             (!staysOutOfFold(entry) || wakeEntryIds.has(entry.id))
           );

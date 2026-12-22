@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import {
   findTerminalTurnFoldAssistantIndex,
+  isQuestionToolName,
   selectRetainedTurnFoldAssistantIds,
   selectTurnFoldSteerAnswerIds,
   turnItemFoldReplyEntry,
@@ -420,6 +421,34 @@ type CompletedRunTurnFoldInfo<Row extends HistoryRow> = {
   readonly retainedAssistantIds: ReadonlySet<string>;
 };
 
+/** Replies written right before a question, which clients keep visible beside it. */
+function questionLeadInReplyIds<Row extends HistoryRow>(
+  rows: ReadonlyArray<Row>,
+  onUnreadRow: ((row: Row) => void) | undefined,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const [index, row] of rows.entries()) {
+    if (row.item.type !== "user_input_request") continue;
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      const before = rows[cursor]!;
+      // Clients pair the text with the question across a notice or a steer.
+      if (before.item.type === "system_notice" || before.item.type === "user_message") continue;
+      if (before.item.type === "assistant_message") {
+        ids.add(String(before.sourceItemId));
+        continue;
+      }
+      if (before.item.type === "reasoning" || before.item.type === "checkpoint") continue;
+      if (before.item.type !== "dynamic_tool") break;
+      if (before.item.workDetailsUnread === true) {
+        onUnreadRow?.(before);
+        break;
+      }
+      if (!isQuestionToolName(before.item.toolName)) break;
+    }
+  }
+  return ids;
+}
+
 function computeCompletedRunTurnFoldInfo<Row extends HistoryRow>(
   items: ReadonlyArray<Row>,
   blocked: ReadonlySet<string>,
@@ -492,6 +521,7 @@ function computeCompletedRunTurnFoldInfo<Row extends HistoryRow>(
       retainedAssistantIds.add(String(runRows[terminalAssistantIndex]!.sourceItemId));
     }
     for (const id of finalAnswerIds) retainedAssistantIds.add(id);
+    for (const id of questionLeadInReplyIds(runRows, onUnreadRow)) retainedAssistantIds.add(id);
     for (const id of selectTurnFoldSteerAnswerIds(replyEntries, {
       includeConfirmingReply: true,
       onUnread,
