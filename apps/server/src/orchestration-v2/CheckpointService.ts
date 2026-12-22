@@ -31,6 +31,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Diffs.ts";
+import { ownChangeFilter, type TurnAttribution } from "./turnAttribution.ts";
 import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -234,6 +235,8 @@ export interface CheckpointServiceV2Shape {
     readonly excludePaths?: ReadonlyArray<string>;
     /** `capturesSoFar` from before an earlier wait on the folder's lock, when there was one. */
     readonly capturesBeforeLock?: number;
+    /** Keeps the file list to what the run's own tools changed; absent keeps every file. */
+    readonly attribution?: TurnAttribution | null;
   }) => Effect.Effect<OrchestrationV2Checkpoint, CheckpointServiceV2Error>;
   /** How many captures have finished in a folder, for a caller that waits on it before `capture`. */
   readonly capturesSoFar: (cwd: string) => Effect.Effect<number>;
@@ -252,6 +255,7 @@ export interface CheckpointServiceV2Shape {
     readonly baselineCapturedAt: DateTime.Utc;
     readonly baselineRecorded: boolean;
     readonly excludePaths?: ReadonlyArray<string>;
+    readonly attribution?: TurnAttribution | null;
   }) => Effect.Effect<
     Option.Option<{
       readonly baseline: OrchestrationV2Checkpoint | null;
@@ -760,6 +764,7 @@ export const layer: Layer.Layer<
                 capturedAt: input.capturedAt,
               }),
               summaryFailed: false,
+              changed: false,
             };
           }
 
@@ -827,6 +832,7 @@ export const layer: Layer.Layer<
                 capturedAt: input.capturedAt,
               }),
               summaryFailed: false,
+              changed: false,
             };
           }
 
@@ -855,9 +861,9 @@ export const layer: Layer.Layer<
             ...(range === undefined || range === null ? {} : { range }),
           };
           // A pull or rebase can change thousands of files the turn did not write.
-          const files =
+          const summary =
             !previousExists || range?.unchanged === true
-              ? []
+              ? { changed: false, files: [] }
               : yield* Effect.all([
                   checkpointStore.diffCheckpoints({
                     ...refs,
@@ -879,16 +885,24 @@ export const layer: Layer.Layer<
                     ),
                   ),
                 ]).pipe(
-                  Effect.map(([diff, authoredPaths]) =>
-                    parseTurnDiffFilesFromNumstat(diff)
-                      .filter((file) => !isGitImport(file, authoredPaths))
-                      .map((file) => ({
+                  Effect.map(([diff, authoredPaths]) => {
+                    const isOwnChange =
+                      input.attribution == null
+                        ? () => true
+                        : ownChangeFilter(input.scope.cwd, input.attribution);
+                    const changes = parseTurnDiffFilesFromNumstat(diff).filter(
+                      (file) => !isGitImport(file, authoredPaths),
+                    );
+                    return {
+                      changed: changes.length > 0,
+                      files: changes.filter(isOwnChange).map((file) => ({
                         path: file.path,
                         kind: "modified",
                         additions: file.additions,
                         deletions: file.deletions,
                       })),
-                  ),
+                    };
+                  }),
                   Effect.catch((cause) =>
                     Effect.logWarning("orchestration V2 checkpoint diff summary failed", {
                       scopeId: input.scope.id,
@@ -909,10 +923,12 @@ export const layer: Layer.Layer<
               appRunOrdinal: input.appRunOrdinal,
               ref: checkpointRef,
               status: "ready",
-              files: files ?? [],
+              files: summary?.files ?? [],
               capturedAt: input.capturedAt,
             }),
-            summaryFailed: files === null,
+            summaryFailed: summary === null,
+            // Counts the files attribution keeps off the list: a rewind restores those too.
+            changed: summary?.changed ?? false,
           };
         }),
       ).pipe(
@@ -1223,7 +1239,7 @@ export const layer: Layer.Layer<
             nodeId: input.nodeId,
             capturedAt: input.baselineCapturedAt,
           });
-      const { checkpoint, summaryFailed } = yield* captureSummarized({
+      const { checkpoint, summaryFailed, changed } = yield* captureSummarized({
         scope: input.scope,
         runId: input.runId,
         nodeId: input.nodeId,
@@ -1233,6 +1249,7 @@ export const layer: Layer.Layer<
         capturesBeforeLock,
         ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
         ...(start.cleanHead === null ? {} : { cleanHead: start.cleanHead }),
+        attribution: input.attribution ?? null,
       });
       if (checkpoint.status !== "ready") {
         repositoryStates.delete(id);
@@ -1240,9 +1257,7 @@ export const layer: Layer.Layer<
       }
       yield* noteRepositoryState(id, settled);
       // A pull or a commit of what was already there moves the snapshot and lists no file.
-      return !summaryFailed &&
-        checkpoint.files.length === 0 &&
-        (baseline === null || baseline.status === "ready")
+      return !summaryFailed && !changed && (baseline === null || baseline.status === "ready")
         ? Option.none()
         : Option.some({ baseline, checkpoint });
     });
