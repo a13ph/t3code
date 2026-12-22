@@ -21,6 +21,7 @@ export type ThreadActionMenuId =
   | `snooze:${string}`
   | "unsnooze"
   | GroupMenuId
+  | "set-key"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -116,6 +117,8 @@ export interface ThreadActionMenuState {
   readonly groups?: ReadonlyArray<ThreadGroup>;
   readonly branch: string | null;
   readonly isPinned: boolean;
+  /** The key that opens this thread, null without one. Left out where none can be set. */
+  readonly openKeyLabel?: string | null;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -170,6 +173,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "new-thread-on-branch",
     "project-settings",
     "mark-unread",
+    "set-key",
     "share-guest",
     "copy",
     "copy-path",
@@ -271,6 +275,21 @@ function withShortcutDetails(
     const label = command ? shortcutLabel(command) : null;
     return label ? { ...item, detail: label } : item;
   });
+}
+
+function openKeyItem(
+  openKeyLabel: string | null | undefined,
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (openKeyLabel === undefined) return [];
+  return [
+    {
+      id: "set-key",
+      label: resolve(msg("Set key…")),
+      icon: "keyboard",
+      ...(openKeyLabel === null ? {} : { detail: openKeyLabel }),
+    },
+  ];
 }
 
 function snoozeChildren(
@@ -470,6 +489,7 @@ export function buildSidebarThreadMenuItems(
         label: resolve(msg("Rename…")),
         disabled: state.canRename === false,
       },
+      ...openKeyItem(state.openKeyLabel, resolve).map(({ icon: _icon, ...item }) => item),
       ...(state.supports.titleRegeneration
         ? [
             {
@@ -610,6 +630,7 @@ export function buildThreadActionMenuItems(
       disabled: state.canRename === false,
       separatorBefore: true,
     },
+    ...openKeyItem(state.openKeyLabel, resolve),
     ...(state.supports.titleRegeneration
       ? [
           {

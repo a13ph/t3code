@@ -1,5 +1,6 @@
 import { type M, mSource } from "gt-react-native";
 import { markdownMathRanges } from "@t3tools/shared/markdownMath";
+import { findSectionNumber } from "@t3tools/client-runtime/quick-answers";
 import { createAssistantTextSelector } from "@t3tools/shared/assistantCitations";
 import {
   splitCodexArtifactTemplateMarkdown,
@@ -41,7 +42,7 @@ function renderedText(node: MarkdownNode, restoreMath: (value: string) => string
   return node.type === "break" ? "\n" : "";
 }
 
-function citationText(markdown: string): string {
+function parseCitationDocument(markdown: string) {
   const formulas = markdownMathRanges(markdown);
   let marker = "\ue000t3math";
   while (markdown.includes(marker)) marker += "_";
@@ -53,13 +54,80 @@ function citationText(markdown: string): string {
     cursor = formula.end;
   }
   prose += markdown.slice(cursor);
-  return renderedText(parseMarkdownDocument(prose), (value) =>
+  const restoreMath = (value: string) =>
     value.replace(new RegExp(`${marker}(\\d+)\ue001`, "g"), (_, index: string) => {
       const formula = formulas[Number(index)]!;
       const tex = formula.tex.trim();
       return formula.display ? `\\[\n${tex}\n\\]` : `\\(${tex}\\)`;
-    }),
-  );
+    });
+  return {
+    root: parseMarkdownDocument(prose),
+    textOf: (node: MarkdownNode) => renderedText(node, restoreMath),
+  };
+}
+
+function citationText(markdown: string): string {
+  const { root, textOf } = parseCitationDocument(markdown);
+  return textOf(root);
+}
+
+/**
+ * The list items, headings, paragraphs and code blocks of a reply, each with its own text and no
+ * nested list. `markerEnd` is where a number written in the text ends; a list draws its markers
+ * beside the text, a block without a number has its first word for one, and code none.
+ */
+export function collectCitationItems(markdown: string) {
+  const { root, textOf } = parseCitationDocument(markdown);
+  const items: Array<{ text: string; label: string; markerEnd: number }> = [];
+  const addBlock = (node: MarkdownNode, numbered: boolean) => {
+    const text = textOf(node);
+    const number = numbered ? findSectionNumber(text) : null;
+    if (number) {
+      items.push({
+        text,
+        label: text.slice(number.start, number.end),
+        markerEnd: number.end - 1,
+      });
+      return;
+    }
+    const word = /^\s*\S+/.exec(text)?.[0].length ?? 0;
+    if (word > 0) items.push({ text, label: "\u00b6", markerEnd: Math.max(word - 1, 2) });
+  };
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "list") {
+      for (const [index, item] of node.children.entries()) {
+        const nested = item.children.findIndex((child) => child.type === "list");
+        // A task's checkbox takes the taps.
+        if (typeof item.checked !== "boolean") {
+          items.push({
+            text: textOf({
+              ...item,
+              children: nested === -1 ? item.children : item.children.slice(0, nested),
+            }),
+            label: node.ordered ? `${(node.start ?? 1) + index}.` : "\u2022",
+            markerEnd: 0,
+          });
+        }
+        for (const child of item.children) if (child.type === "list") visit(child);
+      }
+    } else if (node.type === "heading") {
+      addBlock(node, true);
+    } else if (node.type === "code") {
+      const text = textOf(node);
+      if (text.trim()) items.push({ text, label: "\u00b6", markerEnd: -1 });
+    } else if (node.type === "paragraph") {
+      // Plain prose can open with a number too; only a bold one is a section's.
+      const [first, second] = node.children;
+      const marked =
+        first?.type === "text" && /^\p{Extended_Pictographic}\uFE0F?\s*$/u.test(first.value);
+      const lead = marked ? second : first;
+      addBlock(node, lead?.type === "strong" && findSectionNumber(textOf(lead)) !== null);
+    } else if (node.type === "root" || node.type === "blockquote") {
+      for (const child of node.children) visit(child);
+    }
+  };
+  visit(root);
+  return items;
 }
 
 function citationSegments(

@@ -50,7 +50,7 @@ type TextChunk = { node: Text | Element; start: number; end: number };
 
 const isText = (node: Node): node is Text => node.nodeType === 3;
 
-function readAssistantText(root: HTMLElement) {
+export function readAssistantText(root: HTMLElement) {
   const parts: string[] = [];
   const chunks: TextChunk[] = [];
   let length = 0;
@@ -137,7 +137,7 @@ function selectedTextBoundary(range: Range, node: Node, last: boolean): Text | n
 
 export function captureAssistantTextSelection(
   viewport: HTMLElement,
-  selection: Selection | null,
+  selection: Pick<Selection, "isCollapsed" | "rangeCount" | "getRangeAt"> | null,
 ): { source: HTMLElement; selector: AssistantTextSelector; range: Range } | null {
   if (selection === null || selection.isCollapsed || selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0).cloneRange();

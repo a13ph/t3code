@@ -1,13 +1,15 @@
 import {
   collectCitedAssistantSpans,
   type CitedAssistantSpan,
+  type QuickAnswer,
 } from "@t3tools/shared/assistantCitations";
 import { useState } from "react";
 import { resolveAssistantCitationRange } from "~/lib/assistantTextSelection";
 import type { TimelineEntry } from "../../session-logic";
 
 export const CITED_SPAN_HIGHLIGHT_NAME = "t3-assistant-cited";
-export const ACKNOWLEDGED_SPAN_HIGHLIGHT_NAME = "t3-assistant-cited-acknowledged";
+export const quickAnswerHighlightName = (answer: QuickAnswer) =>
+  `${CITED_SPAN_HIGHLIGHT_NAME}-${answer}`;
 // Below find matches and the citation jump flash, which register at the default priority 0.
 const CITED_SPAN_HIGHLIGHT_PRIORITY = -1;
 // The delay every other tooltip opens after.
@@ -17,14 +19,21 @@ type CitedSpansByMessage = ReadonlyMap<string, ReadonlyArray<CitedAssistantSpan>
 
 const NO_CITED_SPANS: CitedSpansByMessage = new Map();
 
-/** Reasoning and tool deltas replace the entries; the map changes only with the citations sent. */
-export function useStableCitedSpans(entries: ReadonlyArray<TimelineEntry>): CitedSpansByMessage {
+/**
+ * Reasoning and tool deltas replace the entries; the map changes only with the citations sent and
+ * those in the draft.
+ */
+export function useStableCitedSpans(
+  entries: ReadonlyArray<TimelineEntry>,
+  draftCitations = "",
+): CitedSpansByMessage {
   const [state, setState] = useState<{
     readonly source: ReadonlyArray<TimelineEntry> | null;
+    readonly draftCitations: string;
     readonly signature: string;
     readonly value: CitedSpansByMessage;
-  }>({ source: null, signature: "", value: NO_CITED_SPANS });
-  if (state.source === entries) return state.value;
+  }>({ source: null, draftCitations: "", signature: "", value: NO_CITED_SPANS });
+  if (state.source === entries && state.draftCitations === draftCitations) return state.value;
   const texts = entries.flatMap((entry) =>
     entry.kind === "message" &&
     entry.message.role === "user" &&
@@ -32,6 +41,7 @@ export function useStableCitedSpans(entries: ReadonlyArray<TimelineEntry>): Cite
       ? [entry.message.text]
       : [],
   );
+  if (draftCitations) texts.push(draftCitations);
   const signature = texts.join("\u0000");
   const value =
     signature === state.signature
@@ -39,7 +49,7 @@ export function useStableCitedSpans(entries: ReadonlyArray<TimelineEntry>): Cite
       : texts.length === 0
         ? NO_CITED_SPANS
         : collectCitedAssistantSpans(texts);
-  setState({ source: entries, signature, value });
+  setState({ source: entries, draftCitations, signature, value });
   return value;
 }
 
@@ -49,7 +59,10 @@ export interface HoveredCitedSpan {
   readonly line: DOMRect;
 }
 
-/** Paints the spans the thread cites in one response and reports the commented one hovered. */
+/**
+ * Paints the spans the thread or its draft cites in one response and reports the commented one
+ * hovered.
+ */
 export function observeCitedSpans(
   root: HTMLElement,
   spans: ReadonlyArray<CitedAssistantSpan>,
@@ -103,7 +116,7 @@ export function observeCitedSpans(
     for (const span of spans) {
       const range = resolveAssistantCitationRange(root, span.citation);
       if (!range) continue;
-      const name = span.acknowledged ? ACKNOWLEDGED_SPAN_HIGHLIGHT_NAME : CITED_SPAN_HIGHLIGHT_NAME;
+      const name = span.answer ? quickAnswerHighlightName(span.answer) : CITED_SPAN_HIGHLIGHT_NAME;
       painted.push({ range, name, comments: span.comments.join("\n") });
       highlightFor(name)?.add(range);
     }

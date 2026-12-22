@@ -37,6 +37,8 @@ export function AssistantCitationSheet(props: {
   readonly onRemove?: () => void;
   readonly onCommentChange?: (comment: string) => void;
   readonly canChangeComment?: (comment: string) => boolean;
+  /** Opens ready to type the comment. */
+  readonly autoFocusComment?: boolean;
 }) {
   const gt = useGT();
   const openLinkedThread = useOpenLinkedThread();
@@ -84,6 +86,7 @@ export function AssistantCitationSheet(props: {
               placeholder={gt`Add an optional comment…`}
               placeholderTextColorClassName="accent-foreground-muted"
               multiline
+              autoFocus={props.autoFocusComment ?? false}
               maxLength={ASSISTANT_CITATION_MAX_COMMENT_LENGTH}
               value={comment}
               onChangeText={setComment}

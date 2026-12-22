@@ -83,6 +83,7 @@ import { projectEnvironment } from "../../state/projects";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
+import { quickAnswerEdit } from "@t3tools/client-runtime/quick-answers";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import {
   detectPastedSecrets,
@@ -159,6 +160,7 @@ import {
   useComposerDraftStore,
   useComposerThreadDraft,
 } from "../../composerDraftStore";
+import { isRemoteDraftText } from "../../remoteDraftText";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threadRoutes";
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
@@ -318,7 +320,11 @@ import { toastManager } from "../ui/toast";
 
 import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
+import {
+  assistantCitationLabel,
+  QUICK_ANSWER_COMMENTS,
+  type QuickAnswer,
+} from "@t3tools/shared/assistantCitations";
 import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
 import { closeOpenPopups } from "../ui/open-popups";
@@ -464,6 +470,8 @@ export interface ChatComposerHandle {
     citation: AssistantCitation,
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
+  /** Adds, changes or takes back the quick answer to a passage, leaving focus where it is. */
+  answerAssistantText: (citation: AssistantCitation, answer: QuickAnswer) => boolean;
   replyToResponse: (response: ResponseContextRecord) => boolean;
   openModelPicker: () => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
@@ -1871,18 +1879,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const answeringPendingQuestion = activePendingProgress !== null;
+  const editsPendingAnswer = typeof activePendingProgress?.customAnswer === "string";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the shared prompt ref in step with the committed draft prompt for imperative handlers
   useEffect(() => {
-    if (isLiteralPendingAnswer) return;
+    // The effect for a pending question keeps the ref on that question's answer.
+    if (isLiteralPendingAnswer || editsPendingAnswer) return;
     // A handoff can fill an empty draft after the composer mounted and took focus; its caret
-    // belongs after that text, not at the start where the empty draft left it.
-    if (!answeringPendingQuestion && promptRef.current === "" && prompt !== "") {
+    // belongs after that text, not at the start where the empty draft left it. The same goes
+    // for text that another device added to the draft.
+    const isFilled =
+      promptRef.current === "" || (promptRef.current !== prompt && isRemoteDraftText(prompt));
+    if (!answeringPendingQuestion && isFilled && prompt !== "") {
       const { cursor, trigger } = composerStateAtPromptEnd(prompt);
       setComposerCursor(cursor);
-      resetComposerTrigger(trigger);
+      // A "/" typed on another device opens its menu there only.
+      resetComposerTrigger(isRemoteDraftText(prompt) ? null : trigger);
     }
     promptRef.current = prompt;
-  }, [answeringPendingQuestion, isLiteralPendingAnswer, prompt, promptRef, resetComposerTrigger]);
+  }, [
+    answeringPendingQuestion,
+    editsPendingAnswer,
+    isLiteralPendingAnswer,
+    prompt,
+    promptRef,
+    resetComposerTrigger,
+  ]);
   if (!activePendingProgress) {
     const boundedCursor = promptCursorClamper.clamp(prompt, composerCursor);
     if (boundedCursor !== composerCursor) setComposerCursor(boundedCursor);
@@ -4640,6 +4661,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           "cursor",
           { ensureLeadingBoundary: true, citationCommentAnchor: sourceAnchor },
         ),
+      answerAssistantText: (citation, answer) => {
+        const edit = quickAnswerEdit(promptRef.current, citation, answer);
+        if (!edit) {
+          return insertComposerTextStable(
+            formatAssistantCitationForComposer(citation, QUICK_ANSWER_COMMENTS[answer]),
+            "cursor",
+            { ensureLeadingBoundary: true, focus: false },
+          );
+        }
+        if (!acceptsComposerText || speechInput.freezesEditor) return false;
+        const cursor = readLiveComposerSelection().start;
+        return applyPromptReplacementStable(edit.start, edit.end, edit.text, {
+          expandedCursorAfterReplace:
+            cursor >= edit.end
+              ? cursor + edit.text.length - (edit.end - edit.start)
+              : Math.min(cursor, edit.start),
+          focusEditorAfterReplace: false,
+        });
+      },
       replyToResponse: (response) => {
         // An open question owns the composer, and its answer would not carry the reply.
         if (speechInput.freezesEditor || pendingUserInputs.length > 0 || projectSelectionRequired)

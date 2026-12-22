@@ -1827,6 +1827,10 @@ export function moveComposerDraftContent(from: string, to: string): void {
   updateComposerDrafts((current) => {
     const source = current[from];
     const destination = normalizeDraft(current[to]);
+    // Another device moved this shared draft first, so only the copy left behind goes.
+    if (source?.text && source.attachments.length === 0 && source.text === destination.text) {
+      return clearComposerDraftContentState(current, from);
+    }
     if (!source || destination.text.length > 0 || destination.attachments.length > 0) {
       return current;
     }

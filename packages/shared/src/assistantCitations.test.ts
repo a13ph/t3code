@@ -161,23 +161,25 @@ describe("assistant citation references", () => {
       `${quote("+", "plus")} ${quote(" OK ", "upper ok")} ${quote("ok thanks", "longer")}`,
       `${quote(undefined, "bare")} ${quote("++", "double plus")} ${quote("+", "mixed")}`,
       `${quote("why?", "mixed")} ${quote("+", "mixed")} no citations here`,
+      `${quote("later", "changed")} ${quote("-", "changed")}`,
       serializeAssistantCitation(legacyCitation),
     ]);
 
     expect([...spans.keys()]).toEqual([citation.messageId, legacyCitation.messageId]);
     expect(
-      spans.get(citation.messageId)?.map(({ citation: { text }, comments, acknowledged }) => ({
+      spans.get(citation.messageId)?.map(({ citation: { text }, comments, answer }) => ({
         text,
         comments,
-        acknowledged,
+        answer,
       })),
     ).toEqual([
-      { text: "plus", comments: ["+"], acknowledged: true },
-      { text: "upper ok", comments: ["OK"], acknowledged: true },
-      { text: "longer", comments: ["ok thanks"], acknowledged: false },
-      { text: "bare", comments: [], acknowledged: false },
-      { text: "double plus", comments: ["++"], acknowledged: false },
-      { text: "mixed", comments: ["+", "why?"], acknowledged: false },
+      { text: "plus", comments: ["+"], answer: "yes" },
+      { text: "upper ok", comments: ["OK"], answer: "yes" },
+      { text: "longer", comments: ["ok thanks"], answer: null },
+      { text: "bare", comments: [], answer: null },
+      { text: "double plus", comments: ["++"], answer: null },
+      { text: "mixed", comments: ["+", "why?"], answer: null },
+      { text: "changed", comments: ["later", "-"], answer: "no" },
     ]);
   });
 });

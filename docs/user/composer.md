@@ -55,6 +55,14 @@ Slash commands (such as `/compact` or `/context`) wait for the current turn to f
 
 Mobile keeps local copies of draft attachments so you can preview them and queue messages offline. Uploads resume on reconnect, and drafts/queued messages survive app restarts and T3 Connect sign-out (restored when signing back into the same account).
 
+## Continue a draft on another device
+
+An unsent message in an existing thread is the same on web, desktop, and mobile. Sending or clearing it on one device clears it on the others. While a device is offline it keeps your edits and shares them on reconnect; if you changed the message on two devices in the meantime, both versions are kept in the composer.
+
+- Text and its context chips are shared. Images, files, and the message you are replying to stay on the device where you added them.
+- A new thread is shared once its first message is sent.
+- Drafts are stored on the thread's server. Read-only sessions cannot see them.
+
 ## Custom models and defaults
 
 - **Remembered defaults**: T3 Code remembers your last provider, model, and options for new threads. A project's configured model overrides this. Leaving reasoning level or service tier unset uses the provider's default.
@@ -76,6 +84,7 @@ Mobile keeps local copies of draft attachments so you can preview them and queue
 
 - **Web and desktop**: Select text in an assistant message or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.
 - **Cite on selection** (web and desktop): Turn on **Settings → Chat → Cite on selection** to skip the toolbar. Selecting text with the mouse then cites it and opens its comment right away. Selecting the next passage keeps the citation if it has a comment and drops it if not. Press `Esc` to drop it without selecting more.
+- **Quick answers**: Point at the number or bullet of an item in a reply. Four marks appear around it: `+` yes, `−` no, `?` explain, `›` later. Picking one quotes the item with that comment and colors it. Pick another to change the answer, or the same one to take it back. Click the number or bullet itself to quote the item and write your own comment. On mobile, tap the number or bullet to open the marks.
 - **Mobile**: Long-press an assistant response or proposed plan, select text, and tap **Cite**. Tap a quote chip to edit its comment, remove it, or jump to the source.
 
 Quoted text and comments count toward the message length limit and are preserved across copy/paste and [stashed prompts](#prompt-stash).
