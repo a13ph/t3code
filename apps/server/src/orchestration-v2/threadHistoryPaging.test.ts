@@ -1472,7 +1472,10 @@ describe("threadHistoryPaging", () => {
       questionRow(158, "user_input_request", { questions: [] }),
       assistantRow(159, "msg-q-narration", "Reading the logs."),
       ...Array.from({ length: 5 }, (_, i) => cmdRow(160 + i)),
-      assistantRow(165, "msg-q-final", "Done."),
+      assistantRow(165, "msg-q-refused", "Context. C or D?"),
+      questionRow(166, "dynamic_tool", { toolName: "AskUserQuestion", status: "failed" }),
+      ...Array.from({ length: 5 }, (_, i) => cmdRow(167 + i)),
+      assistantRow(172, "msg-q-final", "Done."),
     ];
     const questionIds = new Set(
       deferWorkHistoryRows(questionTimeline, undefined, undefined, "turn").map((row) =>
@@ -1481,6 +1484,7 @@ describe("threadHistoryPaging", () => {
     );
     expect(questionIds.has("item-156")).toBe(true);
     expect(questionIds.has("item-159")).toBe(false);
+    expect(questionIds.has("item-165")).toBe(true);
 
     // A notice or a steer between the two does not part them.
     const interruptedLeadInTimeline = [

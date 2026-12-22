@@ -31,32 +31,37 @@ export function workEntryReplyStep(
 }
 
 /**
- * The text an agent wrote right before asking the user a question, and the question itself. The
- * user answered with that text in view, so both stay readable after the turn folds. Reasoning and
- * the question's own tool call between the two keep the pair; any other work breaks it.
+ * The text an agent wrote right before asking the user a question, and the question itself, stay
+ * readable after the turn folds. Reasoning and the question's own tool call between the two keep
+ * the pair; any other work breaks it. A refused call's lead-in carries to the next question when
+ * the agent writes no new text in between.
  */
 export function questionLeadInIds(steps: ReadonlyArray<ReplyTimelineStep>): ReadonlySet<string> {
   const kept = new Set<string>();
   let leadIn: string[] = [];
+  let refusedLeadIn: string[] = [];
   let inQuestion = false;
   for (const step of steps) {
     if (step.kind === "reasoning") continue;
     if (step.kind === "reply") {
       if (inQuestion) leadIn = [];
       inQuestion = false;
+      refusedLeadIn = [];
       leadIn.push(step.id);
       continue;
     }
-    // A refused call asked nothing, so its lead-in folds like other work's.
     if (step.kind === "other" || step.kind === "refused-question") {
+      if (step.kind === "refused-question" && leadIn.length > 0) refusedLeadIn = leadIn;
       leadIn = [];
       inQuestion = false;
       continue;
     }
     // The call itself folds; its lead-in stays even if no request follows.
-    inQuestion = inQuestion || leadIn.length > 0;
-    for (const id of leadIn) kept.add(id);
+    const context = leadIn.length > 0 ? leadIn : refusedLeadIn;
+    inQuestion = inQuestion || context.length > 0;
+    for (const id of context) kept.add(id);
     leadIn = [];
+    refusedLeadIn = [];
     if (step.kind === "question-request" && inQuestion) kept.add(step.id);
   }
   return kept;

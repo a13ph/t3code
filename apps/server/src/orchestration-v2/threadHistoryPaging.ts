@@ -421,14 +421,22 @@ type CompletedRunTurnFoldInfo<Row extends HistoryRow> = {
   readonly retainedAssistantIds: ReadonlySet<string>;
 };
 
-/** Replies written right before a question, which clients keep visible beside it. */
+/**
+ * Replies written right before a question, which clients keep visible beside it. A refused
+ * question's are sent too: clients compare the full texts to decide whether those fold.
+ */
 function questionLeadInReplyIds<Row extends HistoryRow>(
   rows: ReadonlyArray<Row>,
   onUnreadRow: ((row: Row) => void) | undefined,
 ): ReadonlySet<string> {
   const ids = new Set<string>();
   for (const [index, row] of rows.entries()) {
-    if (row.item.type !== "user_input_request") continue;
+    if (row.item.type === "dynamic_tool" && row.item.status === "failed") {
+      if (row.item.workDetailsUnread === true) onUnreadRow?.(row);
+      if (!isQuestionToolName(row.item.toolName)) continue;
+    } else if (row.item.type !== "user_input_request") {
+      continue;
+    }
     for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
       const before = rows[cursor]!;
       // Clients pair the text with the question across a notice or a steer.
