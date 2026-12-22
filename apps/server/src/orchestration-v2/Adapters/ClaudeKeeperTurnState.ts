@@ -391,7 +391,9 @@ export function makeClaudeKeeperSubagents(session: {
         startedAt: call.startedAt,
         ...(call.presentation === undefined
           ? {}
-          : { presentation: call.presentation as ActiveClaudeToolCall["presentation"] }),
+          : {
+              presentation: call.presentation as NonNullable<ActiveClaudeToolCall["presentation"]>,
+            }),
       });
     }
     for (const [toolUseId, launch] of state.pendingLaunches) {
