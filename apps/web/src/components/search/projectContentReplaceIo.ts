@@ -12,10 +12,7 @@ import { withDecodedBom } from "~/lib/addProjectToMachine";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { projectEnvironment } from "~/state/projects";
 
-import {
-  getProjectFileQueryAtom,
-  getUnsavedProjectFile,
-} from "../files/projectFilesQueryState";
+import { getProjectFileQueryAtom, getUnsavedProjectFile } from "../files/projectFilesQueryState";
 import type { ContentReplaceIo } from "./projectContentReplaceRun";
 
 async function failureMessage(
