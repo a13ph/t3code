@@ -187,7 +187,31 @@ describe("tailClaudeTaskOutput", () => {
     ).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("ends a search the file system never answers as soon as stop fires", () =>
+  it.live("reads the file of a command that ended before the first search", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { root, tasks, file } = yield* makeTaskFile;
+        yield* fileSystem.makeDirectory(tasks, { recursive: true });
+        yield* fileSystem.writeFileString(file, "done\n");
+        const stop = yield* Deferred.make<void>();
+        yield* Deferred.succeed(stop, undefined);
+        const chunks: Array<string> = [];
+        yield* tailClaudeTaskOutput({
+          root,
+          cwd: CWD,
+          sessionId: SESSION_ID,
+          taskId: TASK_ID,
+          stop,
+          onChunk: (chunk) => Effect.sync(() => void chunks.push(chunk)),
+        });
+
+        assert.deepEqual(chunks, ["done\n"]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("ends a search the file system never answers soon after stop fires", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const searching = yield* Deferred.make<void>();
