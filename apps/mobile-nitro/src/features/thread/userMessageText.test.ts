@@ -55,6 +55,12 @@ describe("userMessageMarkdown", () => {
     expect(markdown("[docs](https://example.com)")).toBe("[docs](https://example.com)");
   });
 
+  it("shows a message that is only a list marker as typed", () => {
+    expect(markdown("+")).toBeNull();
+    expect(markdown("-")).toBe("\\-");
+    expect(markdown("*")).toBe("\\*");
+  });
+
   it("shows a context reference as its label, not as markdown", () => {
     const source = "look at [a_b*.ts](t3-context://v1/mention/ctx1) and https://example.com";
     expect(userMessageMarkdown(source, "look at a_b*.ts and https://example.com")).toBe(
