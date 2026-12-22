@@ -149,6 +149,17 @@ type ComposerPersistState =
 const composerDraftBaseStorage =
   typeof localStorage !== "undefined" ? localStorage : createMemoryStorage();
 
+export const THREAD_DRAFT_SYNC_STORAGE_KEY = "t3code:thread-draft-sync:v1";
+/** Read before the drafts load, since a state newer than its drafts would undo another tab's edit. */
+export const threadDraftSyncStateAtLoad = ((): string | null => {
+  try {
+    const state = composerDraftBaseStorage.getItem(THREAD_DRAFT_SYNC_STORAGE_KEY);
+    return typeof state === "string" ? state : null;
+  } catch {
+    return null;
+  }
+})();
+
 interface ComposerDraftWrite {
   readonly text: string;
   /** This tab's own state as of the write; entries it still matches were not edited here. */
@@ -159,6 +170,7 @@ interface ComposerDraftWrite {
 let composerDraftLoadedState: PersistedComposerDraftStoreState | null = null;
 let composerDraftLastWrite: ComposerDraftWrite | null = null;
 let composerDraftPendingWrite: ComposerDraftWrite | null = null;
+let composerDraftWriteFailed = false;
 // Drafts sent or cleared here since the last save. What is typed next is a new message,
 // so it must not take over images another tab saved for the old one. A draft restored
 // unchanged (undo, failed send) equals the last save and is skipped like any unedited draft.
@@ -173,6 +185,20 @@ function readStoredComposerDraftState(): PersistedComposerDraftStoreState | null
     return parsed.version === COMPOSER_DRAFT_STORAGE_VERSION ? parsed.state : null;
   } catch {
     return null;
+  }
+}
+
+/** True for a text not edited here since it was saved, which another tab has changed or sent. */
+function isDraftOutdated(key: string): boolean {
+  const baseline = composerDraftLastWrite?.local ?? composerDraftLoadedState;
+  const known = baseline?.draftsByThreadKey[key]?.prompt;
+  if (!known || known !== composerDraftStore.getState().draftsByThreadKey[key]?.prompt)
+    return false;
+  try {
+    const stored = readStoredComposerDraftState();
+    return stored !== null && stored.draftsByThreadKey[key]?.prompt !== known;
+  } catch {
+    return false;
   }
 }
 
@@ -281,7 +307,9 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
     },
     setItem: (name, text) => {
       try {
+        composerDraftWriteFailed = true;
         composerDraftBaseStorage.setItem(name, text);
+        composerDraftWriteFailed = false;
         if (composerDraftPendingWrite?.text === text) {
           composerDraftLastWrite = composerDraftPendingWrite;
           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
@@ -317,6 +345,10 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
   setItem: (name, value) => composerDebouncedStorage.setItem(name, value),
   removeItem: (name) => composerDebouncedStorage.removeItem(name),
 };
+
+/** Writes the drafts now; false when the write has to wait or the storage is full. */
+export const flushComposerDraftStorage = () =>
+  composerDebouncedStorage.flush() && !composerDraftWriteFailed;
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", () => {
@@ -880,7 +912,11 @@ interface ComposerDraftStoreState {
   ) => Promise<boolean>;
   clearComposerContent: (
     threadRef: ComposerThreadTarget,
-    options?: { readonly keepSavedUntil?: Promise<unknown> },
+    options?: {
+      readonly keepSavedUntil?: Promise<unknown>;
+      /** For a draft another device sent or cleared: pasted keys are on this device only. */
+      readonly keepsPendingKeys?: boolean;
+    },
   ) => void;
   /** Clears text and attachments, preserving terminal/element contexts, preview annotations, and review comments. */
   clearComposerPromptAndImages: (threadRef: ComposerThreadTarget) => void;
@@ -1020,7 +1056,7 @@ const EMPTY_THREAD_DRAFT = Object.freeze<ComposerThreadDraftState>({
   interactionMode: null,
 });
 
-function createEmptyThreadDraft(): ComposerThreadDraftState {
+export function createEmptyThreadDraft(): ComposerThreadDraftState {
   return {
     prompt: "",
     images: EMPTY_IMAGES,
@@ -4780,9 +4816,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
-          clearPendingKeysWhere(
-            (_, owner) => owner === threadKey || owner === composerTargetKey(threadRef),
-          );
+          if (!options?.keepsPendingKeys) {
+            clearPendingKeysWhere(
+              (_, owner) => owner === threadKey || owner === composerTargetKey(threadRef),
+            );
+          }
           forgetComposerDraftEditorState(threadKey);
           forgetComposerDraftEditorState(composerTargetKey(threadRef));
           const current = get().draftsByThreadKey[threadKey];
@@ -5023,7 +5061,17 @@ export function subscribeMovedComposerDrafts(
   const unsubscribeMoves = subscribeMovedThreadDrafts({
     ...input,
     draftKeysAtom,
-    move: (from, to) => composerDraftStore.getState().moveComposerContent(from, to),
+    move: (from, to) => {
+      const store = composerDraftStore.getState();
+      const left = store.getComposerDraft(from);
+      const isMoved =
+        left?.prompt.trim() &&
+        left.images.length + left.files.length === 0 &&
+        left.prompt === store.getComposerDraft(to)?.prompt;
+      // Another device moved this shared draft first, so only the copy left behind goes.
+      if (isMoved) store.clearComposerContent(from, { keepsPendingKeys: true });
+      else store.moveComposerContent(from, to);
+    },
   });
   return () => {
     unsubscribeMoves();
@@ -5347,11 +5395,14 @@ export function subscribeDraftThreadPromotion(input: {
   });
   let disposed = false;
   const finalizing = new Set<DraftId>();
+  // The tab that sends a new chat marks it itself, before the server has its thread.
+  const sentElsewhere = new Set<DraftId>();
   const unsubscribeMilestones = input.registry.subscribe(
     milestonesAtom,
     ({ arrived, owned }) => {
       const store = composerDraftStore.getState();
       for (const [draftId, ref] of arrived) {
+        sentElsewhere.add(draftId);
         store.markDraftThreadPromoting(draftId, ref);
       }
       for (const [draftId, ref] of owned) {
@@ -5362,6 +5413,10 @@ export function subscribeDraftThreadPromotion(input: {
           if (disposed) return;
           const current = composerDraftStore.getState().draftThreadsByThreadKey[draftId];
           if (!current || !scopedThreadRefsEqual(current.promotedTo, ref)) return;
+          // Moved to the thread, the sent text would be shared as its next message.
+          if (sentElsewhere.delete(draftId) && isDraftOutdated(draftId)) {
+            composerDraftStore.getState().clearComposerContent(draftId, { keepsPendingKeys: true });
+          }
           finalizePromotedDraftThreadByRef(ref);
         });
       }
