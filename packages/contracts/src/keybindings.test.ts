@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 
-import { ResolvedKeybindingsConfig } from "./keybindings.ts";
+import { KeybindingCommand, ResolvedKeybindingsConfig } from "./keybindings.ts";
 
 const decode = <S extends Schema.Top>(
   schema: S,
@@ -36,3 +36,17 @@ it.effect("drops resolved rules with commands this build does not know", () =>
     );
   }),
 );
+
+it("takes a command that opens one thread, only with both of its ids", () => {
+  const isCommand = Schema.is(KeybindingCommand);
+  assert.isTrue(isCommand("thread.open.env-1:thread-1"));
+  assert.isTrue(isCommand("thread.open.env:thread:project:p:1"));
+  for (const command of [
+    "thread.open.",
+    "thread.open.env",
+    "thread.open.:one",
+    "thread.open.a b:c",
+  ])
+    assert.isFalse(isCommand(command), command);
+  assert.isFalse(isCommand(`thread.open.env:${"x".repeat(300)}`));
+});

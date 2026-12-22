@@ -115,3 +115,17 @@ describe("buildSidebarThreadMenuItems", () => {
     ]);
   });
 });
+
+it.each([buildSidebarThreadMenuItems, buildThreadActionMenuItems])(
+  "offers the thread's key to read-only clients, and hides it where none can be set",
+  (build) => {
+    const setKey = (state: Partial<ThreadActionMenuState>) =>
+      build({ ...baseState, canOperate: false, confirmsDelete: true, ...state }).find(
+        (item) => item.id === "set-key",
+      );
+    expect(setKey({})).toBeUndefined();
+    expect(setKey({ openKeyLabel: null })?.detail).toBeUndefined();
+    expect(setKey({ openKeyLabel: null })?.disabled).toBeFalsy();
+    expect(setKey({ openKeyLabel: "Ctrl+Alt+J" })?.detail).toBe("Ctrl+Alt+J");
+  },
+);

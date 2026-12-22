@@ -89,6 +89,7 @@ The last matching rule in `keybindings.json` wins, even across different command
 - `thread.previousTurn` / `thread.nextTurn` (unbound by default): Jumps to the previous or next prompt in the open thread, like the minimap arrows.
 - `chat.turn.previous` (`alt+[`) / `chat.turn.next` (`alt+]`): Do the same as the two commands above. `chat.turn.first` (`alt+shift+[`) and `chat.turn.last` (`alt+shift+]`) go to the first and last prompt.
 - `thread.jumpLast` (`alt+0`): Opens the last pinned or active thread in the sidebar. `composer.sendAndJumpLast` (`alt+shift+Enter`) sends first, then opens it.
+- `thread.open.<environment id>:<thread id>`: Opens one thread, also while it is snoozed, settled or unpinned. Choose **Set key…** in the thread's menu or the command palette. The key is saved on every connected environment.
 - `thread.snooze` (`alt+z`): Opens the snooze choices for the focused thread, or wakes it if it is snoozed.
 - `thread.toggleRead` (unbound by default): Marks the focused thread's latest result read or unread.
 - `chat.citeSelection`: Cites the text selected in an assistant message, like clicking **Cite** (unbound by default).

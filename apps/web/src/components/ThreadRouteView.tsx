@@ -9,7 +9,7 @@ import {
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
-import { T, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
@@ -19,9 +19,12 @@ import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundT
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
+import { stackedThreadToast, toastManager } from "./ui/toast";
+import { openThreadKeyDialog } from "./threadKeyDialogStore";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
+import { takeThreadOpenedByKey } from "../shortcuts/threadOpenShortcuts";
 import { useThreadPopout } from "../threadPopoutStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
@@ -91,6 +94,7 @@ export function ThreadRouteView({
   background?: boolean;
 }) {
   const navigate = useNavigate();
+  const gt = useGT();
   // Matches still name the thread being left while a navigation away from it loads.
   const navigating = useRouterState({ select: (state) => state.isLoading });
   const draftId = target.kind === "draft" ? target.draftId : null;
@@ -174,6 +178,7 @@ export function ThreadRouteView({
     draftThreadExists: draftThread !== null,
     environmentUnreachable,
   });
+  const serverThreadListed = serverThreadShell !== null && serverThreadShell.deletedAt == null;
   const loadFailure = useThreadLoadFailure(
     unlistedThreadRef,
     renderState,
@@ -185,15 +190,39 @@ export function ThreadRouteView({
     if (target.kind !== "server" || !bootstrapComplete) {
       return;
     }
+    if (serverThreadListed) takeThreadOpenedByKey(target.threadRef);
     if (renderState === "missing") {
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
       // A navigation under way, such as archive opening the project's draft, is not replaced.
       if (!background && !navigating) {
         void navigate({ to: "/", replace: true });
+        const { threadRef } = target;
+        if (takeThreadOpenedByKey(threadRef)) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "warning",
+              title: gt`Thread not found`,
+              description: gt`The thread for this key was archived or deleted.`,
+              actionProps: {
+                children: gt`Edit key…`,
+                onClick: () => openThreadKeyDialog(threadRef),
+              },
+            }),
+          );
+        }
       }
     }
-  }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
+  }, [
+    background,
+    bootstrapComplete,
+    gt,
+    navigate,
+    navigating,
+    renderState,
+    serverThreadListed,
+    target,
+  ]);
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;

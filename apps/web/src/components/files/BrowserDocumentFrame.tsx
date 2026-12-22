@@ -56,6 +56,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
+import { threadRefFromOpenCommand } from "~/threadOpenKeys";
 
 /**
  * The page reports the keys, and a page script can report any key it likes,
@@ -82,6 +83,9 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   ...MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   ...PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS,
 ]);
+
+const isHtmlRenderShortcutCommand = (command: KeybindingCommand): boolean =>
+  HTML_RENDER_SHORTCUT_COMMANDS.has(command) || threadRefFromOpenCommand(command) !== null;
 
 export const isPdfPreviewFile = (path: string): boolean => /\.pdf$/i.test(path);
 
@@ -392,12 +396,12 @@ export function HtmlRenderDocument(props: {
     altKey: shortcut.altKey,
   });
   const blocked = [...keybindings, ...(environmentKeybindings ?? [])]
-    .filter((binding) => !HTML_RENDER_SHORTCUT_COMMANDS.has(binding.command))
+    .filter((binding) => !isHtmlRenderShortcutCommand(binding.command))
     .map((binding) => resolve(binding.shortcut));
   const shortcutsByKey = new Map<string, HtmlRenderShortcut>();
   for (const { command, shortcut } of keybindings) {
     if (
-      HTML_RENDER_SHORTCUT_COMMANDS.has(command) &&
+      isHtmlRenderShortcutCommand(command) &&
       (shortcut.metaKey || shortcut.ctrlKey || shortcut.modKey)
     ) {
       shortcutsByKey.set(shortcutConflictKey(shortcut), resolve(shortcut));
