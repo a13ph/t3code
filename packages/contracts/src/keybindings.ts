@@ -66,6 +66,7 @@ const THREAD_KEYBINDING_COMMANDS = [
   "thread.regenerateTitle",
   "thread.undo",
   "thread.jumpLast",
+  "thread.jumpFirstUnpinned",
   "thread.snooze",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ] as const;

@@ -571,6 +571,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "composer.sendAndNextThread": msg("Composer: Send and Go to Next Thread"),
   "composer.sendAndJumpLast": msg("Composer: Send and Go to Last Thread"),
   "thread.jumpLast": msg("Thread: Go to Last Thread"),
+  "thread.jumpFirstUnpinned": msg("Thread: Go to First Unpinned Thread"),
   "thread.snooze": msg("Thread: Snooze or Wake"),
   "chat.turn.previous": msg("Chat: Previous Turn"),
   "chat.turn.next": msg("Chat: Next Turn"),

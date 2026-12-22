@@ -1715,6 +1715,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     usualActiveKeys: usualActiveThreads.map(threadShellKey),
   });
   const queueThreadKeysRef = useRef(queueThreadKeys);
+  // The unpinned cards as the list shows them, so the waiting-first order applies.
+  const unpinnedThreadKeys = orderedThreadKeys.filter(
+    (threadKey) => sectionByThreadKey.get(threadKey) === "active",
+  );
+  const unpinnedThreadKeysRef = useRef(unpinnedThreadKeys);
 
   const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
@@ -1730,16 +1735,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const openLastQueueThread = useStableCallback((leavingThreadKey: string | null) => {
-    const targetKey = resolveLastQueueThreadKey({
-      queueThreadKeys: queueThreadKeysRef.current,
-      leavingThreadKey,
-    });
+    // Waiting-first puts the next thing to do on top, so go there, past working threads.
+    const targetKey = waitingFirst
+      ? unpinnedThreadKeysRef.current.find((threadKey) => {
+          const thread = threadByKeyRef.current.get(threadKey);
+          return threadKey !== leavingThreadKey && thread && !isThreadWorking(thread);
+        })
+      : resolveLastQueueThreadKey({
+          queueThreadKeys: queueThreadKeysRef.current,
+          leavingThreadKey,
+        });
     const target = targetKey ? threadByKeyRef.current.get(targetKey) : undefined;
     if (!target) return false;
     void navigateToThread(scopeThreadRef(target.environmentId, target.id));
     return true;
   });
-  // The composer's send-and-jump shortcut opens the last chat through this.
+  // The composer's send-and-jump shortcut moves on through this.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's last-thread jump in the module-level jumpToLastThread registry
   useEffect(() => registerJumpToLastThread(openLastQueueThread), [openLastQueueThread]);
 
@@ -1965,8 +1976,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ? [scopeThreadRef(thread.environmentId, thread.id)]
               : [];
           });
+    const topCardRefs = unpinnedThreadKeysRef.current.flatMap((key) => {
+      const thread = threadByKeyRef.current.get(key);
+      return thread && key !== threadKey && !coParkingKeys?.has(key)
+        ? [scopeThreadRef(thread.environmentId, thread.id)]
+        : [];
+    });
     // Send-and-next, which does not wrap, always takes the next row.
-    const opensOldestWaiting = wrap && afterSettleOrSnooze === "oldest_waiting";
+    const opensTopCard = wrap && waitingFirst;
+    const opensOldestWaiting = wrap && !waitingFirst && afterSettleOrSnooze === "oldest_waiting";
     const go = () => {
       // Another client can delete, settle or snooze a candidate while the park is pending.
       const now = new Date().toISOString();
@@ -1994,9 +2012,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             returnedAt: inboxReturns.returnedAt,
           })
         : null;
-      const nextRef = opensOldestWaiting
-        ? oldestWaiting && scopeThreadRef(oldestWaiting.environmentId, oldestWaiting.id)
-        : nextCardRefs.find(stillWaiting);
+      const nextRef = opensTopCard
+        ? topCardRefs.find((ref) => {
+            const thread = readThreadShell(ref);
+            return stillWaiting(ref) && thread !== null && !isThreadWorking(thread);
+          })
+        : opensOldestWaiting
+          ? oldestWaiting && scopeThreadRef(oldestWaiting.environmentId, oldestWaiting.id)
+          : nextCardRefs.find(stillWaiting);
       if (nextRef) return navigateToThread(nextRef);
       if (shell) {
         return handleNewThread(
@@ -2318,6 +2341,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroupsRef.current = projectGroups;
     orderedThreadKeysRef.current = orderedThreadKeys;
     queueThreadKeysRef.current = queueThreadKeys;
+    unpinnedThreadKeysRef.current = unpinnedThreadKeys;
     threadByKeyRef.current = threadByKey;
     activeThreadsRef.current = activeThreads;
     settledThreadKeysRef.current = settledThreadKeys;
@@ -3718,7 +3742,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         matchCommand: (candidate) =>
           capture
             ? threadTraversalDirectionFromCommand(candidate) !== null
-            : candidate === "thread.jumpLast" || threadJumpIndexFromCommand(candidate) !== null,
+            : candidate === "thread.jumpLast" ||
+              candidate === "thread.jumpFirstUnpinned" ||
+              threadJumpIndexFromCommand(candidate) !== null,
         readContext: () => threadShortcutContext(routeThreadRef),
       });
       const navigateToRowKey = (targetRowKey: string | null) => {
@@ -3738,7 +3764,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
       const jumpLast = !capture && command === "thread.jumpLast";
-      if (traversalDirection === null && jumpIndex === null && !jumpLast) return;
+      const jumpFirst = !capture && command === "thread.jumpFirstUnpinned";
+      if (traversalDirection === null && jumpIndex === null && !jumpLast && !jumpFirst) return;
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
         navigateToRowKey(
@@ -3753,6 +3780,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (jumpLast) {
         navigateToRowKey(
           resolveLastQueueThreadKey({ queueThreadKeys, leavingThreadKey: routeRowThreadKey }),
+        );
+        return;
+      }
+      if (jumpFirst) {
+        navigateToRowKey(
+          unpinnedThreadKeys.find((threadKey) => threadKey !== routeRowThreadKey) ?? null,
         );
         return;
       }
@@ -3778,6 +3811,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeRowThreadKey,
     routeThreadRef,
     threadByKey,
+    unpinnedThreadKeys,
   ]);
 
   // "Filter to project N" counts the picker's project rows; the key of the only scoped
