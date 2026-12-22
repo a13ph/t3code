@@ -35,7 +35,7 @@ import { WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
 import { focusedClipboard } from "../../threadPopoutStore";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 
-interface MarkdownFileLinkProps {
+export interface MarkdownFileLinkProps {
   environmentId: EnvironmentId | null;
   href: string;
   targetPath: string;
@@ -76,7 +76,7 @@ interface MarkdownFileLinkProps {
     | undefined;
   /** The tooltip as lines of text, in place of the path. */
   tooltipLines?: ReadonlyArray<string> | undefined;
-  /** One character in front of the chip, such as a resolved link's mark. */
+  /** One character in front of the chip or link, such as a resolved link's mark. */
   leadingMark?: MarkdownFileLinkMark | undefined;
   /** Extra classes for the chip's label. */
   labelClassName?: string | undefined;
@@ -507,6 +507,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         onContextMenu={handleContextMenu}
         onKeyDown={openContextMenuFromKeyboard}
       >
+        {leading}
         <MarkdownLinkContext value>{children}</MarkdownLinkContext>
       </a>
     );

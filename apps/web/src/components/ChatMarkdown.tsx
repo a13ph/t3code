@@ -285,6 +285,7 @@ import {
 } from "./chat/ChatMarkdownMedia";
 import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
+import { MarkdownChatFileLink } from "./chat/MarkdownNoteFileLink";
 import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
 import { openThreadPanelFile } from "./chat/openThreadPanelFile";
 import { handleMarkdownFragmentClick } from "./chat/markdownFragments";
@@ -1432,7 +1433,9 @@ function useChatMarkdownState(
       (!canPreviewMedia && isHostPath(fileLinkMeta.filePath) ? fileLinkMeta.filePath : null);
 
     return (
-      <MarkdownFileLink
+      <MarkdownChatFileLink
+        notePath={fileLinkMeta.filePath}
+        hasOwnLabel={linkLabel !== undefined || chipLabel !== undefined}
         environmentId={environmentId}
         href={fileLinkMeta.targetPath}
         targetPath={fileLinkMeta.targetPath}
@@ -1513,7 +1516,7 @@ function useChatMarkdownState(
         }
       >
         {linkLabel}
-      </MarkdownFileLink>
+      </MarkdownChatFileLink>
     );
   };
 
