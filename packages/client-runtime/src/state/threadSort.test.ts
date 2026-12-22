@@ -9,16 +9,19 @@ import {
   pinOrderKeyBetween,
   planPinnedReorder,
   resolveSettledThreadTimestamp,
-  resolveThreadWaitingSinceMs,
+  resolveThreadActivityTimestamp,
   sortActiveThreadsByOrderKey,
   sortSettledThreads,
   sortThreads,
-  sortWaitingOnUserFirst,
-  WAITING_FIRST_CACHE_WINDOW_MS,
   type SettledThreadTimestampInput,
   type ThreadSortInput,
-  type WaitingFirstSortInput,
 } from "./threadSort.ts";
+import {
+  resolveThreadWaitingSinceMs,
+  sortWaitingOnUserFirst,
+  WAITING_FIRST_CACHE_WINDOW_MS,
+  type WaitingFirstSortInput,
+} from "./threadWaitingFirst.ts";
 
 type TestThread = { readonly id: string } & ThreadSortInput;
 
@@ -244,6 +247,10 @@ describe("sortActiveThreadsByOrderKey", () => {
 });
 
 describe("sortWaitingOnUserFirst", () => {
+  const waitingFirst = <T extends WaitingFirstSortInput>(threads: readonly T[], nowMs: number) =>
+    sortWaitingOnUserFirst(threads, nowMs, resolveThreadActivityTimestamp);
+  const waitingSinceMs = (thread: WaitingFirstSortInput) =>
+    resolveThreadWaitingSinceMs(thread, resolveThreadActivityTimestamp);
   const NOW = "2026-03-09T12:00:00.000Z";
   const NOW_MS = Date.parse(NOW);
   const minutesBefore = (minutes: number) =>
@@ -291,7 +298,7 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "a", activityAt: minutesBefore(90) }),
       thread({ id: "b" }),
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["c", "a", "b"]);
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["c", "a", "b"]);
   });
 
   it("lists waiting threads before the rest, which keep their given order", () => {
@@ -302,7 +309,7 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "input", waiting: "input", requestAt: minutesBefore(10) }),
       thread({ id: "idle-3" }),
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual([
       "input",
       "approval",
       "idle-1",
@@ -317,11 +324,7 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "child-input", waiting: "subagent-input", activityAt: minutesBefore(3) }),
       thread({ id: "child-approval", waiting: "subagent-approval", activityAt: minutesBefore(4) }),
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
-      "child-approval",
-      "child-input",
-      "idle",
-    ]);
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["child-approval", "child-input", "idle"]);
   });
 
   it("leads with waits under an hour, the one closest to its hour first", () => {
@@ -330,11 +333,7 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "fresh-50m", waiting: "approval", requestAt: minutesBefore(50) }),
       thread({ id: "fresh-20m", waiting: "input", requestAt: minutesBefore(20) }),
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
-      "fresh-50m",
-      "fresh-20m",
-      "fresh-2m",
-    ]);
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["fresh-50m", "fresh-20m", "fresh-2m"]);
   });
 
   it("follows with waits of an hour or more, oldest first", () => {
@@ -345,7 +344,7 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "idle" }),
       thread({ id: "stale-61m", waiting: "input", requestAt: minutesBefore(61) }),
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual([
       "fresh-10m",
       "stale-1d",
       "stale-2h",
@@ -360,8 +359,8 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "fresh-5m", waiting: "input", requestAt: minutesBefore(5) }),
     ];
     expect(WAITING_FIRST_CACHE_WINDOW_MS).toBe(60 * 60_000);
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["fresh-5m", "at-60m"]);
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS - 1))).toEqual(["at-60m", "fresh-5m"]);
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["fresh-5m", "at-60m"]);
+    expect(ids(waitingFirst(threads, NOW_MS - 1))).toEqual(["at-60m", "fresh-5m"]);
   });
 
   it("re-sorts as time passes and a wait crosses its hour", () => {
@@ -369,9 +368,9 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "older", waiting: "input", requestAt: minutesBefore(59) }),
       thread({ id: "newer", waiting: "input", requestAt: minutesBefore(30) }),
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["older", "newer"]);
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["older", "newer"]);
     const twoMinutesLater = NOW_MS + 2 * 60_000;
-    expect(ids(sortWaitingOnUserFirst(threads, twoMinutesLater))).toEqual(["newer", "older"]);
+    expect(ids(waitingFirst(threads, twoMinutesLater))).toEqual(["newer", "older"]);
   });
 
   it("keeps the given order for waits that started at the same time", () => {
@@ -381,13 +380,13 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "a", waiting: "approval", requestAt: at }),
       thread({ id: "c", waiting: "input", requestAt: at }),
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["b", "a", "c"]);
-    expect(ids(sortWaitingOnUserFirst([...threads].reverse(), NOW_MS))).toEqual(["c", "a", "b"]);
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["b", "a", "c"]);
+    expect(ids(waitingFirst([...threads].reverse(), NOW_MS))).toEqual(["c", "a", "b"]);
   });
 
   it("dates a wait by its request, then the question stamp, then the latest activity", () => {
     expect(
-      resolveThreadWaitingSinceMs(
+      waitingSinceMs(
         thread({
           id: "request",
           waiting: "input",
@@ -398,7 +397,7 @@ describe("sortWaitingOnUserFirst", () => {
       ),
     ).toBe(NOW_MS - 5 * 60_000);
     expect(
-      resolveThreadWaitingSinceMs(
+      waitingSinceMs(
         thread({
           id: "asked",
           waiting: "input",
@@ -408,11 +407,9 @@ describe("sortWaitingOnUserFirst", () => {
       ),
     ).toBe(NOW_MS - 7 * 60_000);
     expect(
-      resolveThreadWaitingSinceMs(
-        thread({ id: "activity", waiting: "approval", activityAt: minutesBefore(9) }),
-      ),
+      waitingSinceMs(thread({ id: "activity", waiting: "approval", activityAt: minutesBefore(9) })),
     ).toBe(NOW_MS - 9 * 60_000);
-    expect(resolveThreadWaitingSinceMs(thread({ id: "unknown", waiting: "approval" }))).toBeNull();
+    expect(waitingSinceMs(thread({ id: "unknown", waiting: "approval" }))).toBeNull();
   });
 
   it("puts waits with no known start after the dated ones", () => {
@@ -421,11 +418,7 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "stale-3h", waiting: "input", requestAt: minutesBefore(180) }),
       thread({ id: "fresh-1m", waiting: "input", requestAt: minutesBefore(1) }),
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual([
-      "fresh-1m",
-      "stale-3h",
-      "undated",
-    ]);
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["fresh-1m", "stale-3h", "undated"]);
   });
 
   it("dates a subagent's wait by its rolled-up request, not the parent's activity", () => {
@@ -435,14 +428,14 @@ describe("sortWaitingOnUserFirst", () => {
       subagentAt: minutesBefore(2),
       activityAt: minutesBefore(180),
     });
-    expect(resolveThreadWaitingSinceMs(parent)).toBe(NOW_MS - 2 * 60_000);
+    expect(waitingSinceMs(parent)).toBe(NOW_MS - 2 * 60_000);
     const threads = [
       thread({ id: "stale-own", waiting: "input", requestAt: minutesBefore(120) }),
       parent,
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["parent", "stale-own"]);
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["parent", "stale-own"]);
     expect(
-      resolveThreadWaitingSinceMs({
+      waitingSinceMs({
         ...thread({ id: "both", waiting: "input", requestAt: minutesBefore(5) }),
         pendingSubagentRequest: "approval",
         pendingSubagentRequestAt: minutesBefore(8),
@@ -452,7 +445,7 @@ describe("sortWaitingOnUserFirst", () => {
 
   it("ignores an auth refresh as the start of a wait", () => {
     expect(
-      resolveThreadWaitingSinceMs(
+      waitingSinceMs(
         thread({
           id: "refresh",
           waiting: "subagent-approval",
@@ -470,6 +463,6 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "fresh-10m", waiting: "input", requestAt: minutesBefore(10) }),
       thread({ id: "now", waiting: "input", requestAt: minutesBefore(0) }),
     ];
-    expect(ids(sortWaitingOnUserFirst(threads, NOW_MS))).toEqual(["fresh-10m", "ahead", "now"]);
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["fresh-10m", "ahead", "now"]);
   });
 });

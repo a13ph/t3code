@@ -22,9 +22,10 @@ import {
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
-  sortWaitingOnUserFirst,
   type SettledThreadTimestampInput,
 } from "./threadSort.ts";
+import { resolveThreadActivityTimestamp } from "./threadSort.ts";
+import { sortWaitingOnUserFirst } from "./threadWaitingFirst.ts";
 
 export const THREAD_LIST_SETTLED_INITIAL_COUNT = 10;
 export const THREAD_LIST_SETTLED_PAGE_COUNT = 25;
@@ -303,7 +304,11 @@ export function partitionThreadList<T extends PartitionableThread>(
   const { waitingFirstAtMs } = input;
   const waitingFirst = (threads: readonly T[], flat = false): readonly T[] => {
     if (waitingFirstAtMs === undefined) return threads;
-    const sorted = sortWaitingOnUserFirst(threads, waitingFirstAtMs);
+    const sorted = sortWaitingOnUserFirst(
+      threads,
+      waitingFirstAtMs,
+      resolveThreadActivityTimestamp,
+    );
     // A group moves as one block to where its first waiting member lists.
     return flat ? sorted : adjacentGroupMembers(sorted);
   };
