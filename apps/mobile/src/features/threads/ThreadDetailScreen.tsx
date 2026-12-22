@@ -261,7 +261,11 @@ import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
-import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
+import {
+  resolveThreadFeedSubmissionAnchor,
+  type ThreadFeedHold,
+  threadFeedShowsSubmission,
+} from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
@@ -702,9 +706,8 @@ function ThreadDetailBody(
   };
   const [anchorMessageId, setAnchorMessageId] = useState<MessageId | null>(null);
   const [isAtEnd, setIsAtEnd] = useState(true);
-  // The thread whose feed stays put after a send or an answer, until the reader goes to the end.
-  const [heldThreadKey, setHeldThreadKey] = useState<string | null>(null);
-  if (heldThreadKey !== null && heldThreadKey !== selectedThreadKey) setHeldThreadKey(null);
+  const [feedHold, setFeedHold] = useState<ThreadFeedHold | null>(null);
+  if (feedHold !== null && feedHold.threadKey !== selectedThreadKey) setFeedHold(null);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
@@ -1608,7 +1611,9 @@ function ThreadDetailBody(
             );
           }
         : undefined;
-    const showsSentMessage = staysPutOnReply && (isAtEnd || heldThreadKey === targetThreadKey);
+    const showsSentMessage =
+      staysPutOnReply &&
+      threadFeedShowsSubmission({ hold: feedHold, threadKey: targetThreadKey, isAtEnd });
     let dismissingKeyboard = false;
     const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
       if (
@@ -1637,7 +1642,9 @@ function ThreadDetailBody(
       deliveryDeferred: props.connectionStateLabel !== "connected",
     });
     setAnchorMessageId(nextAnchorMessageId);
-    if (staysPutOnReply) setHeldThreadKey(targetThreadKey);
+    if (staysPutOnReply) {
+      setFeedHold({ threadKey: targetThreadKey, readerAway: !showsSentMessage });
+    }
     if (!dismissingKeyboard) composerEditorRef.current?.blur();
     // One scroll shows the sent message; the reply then grows without moving the feed.
     const followSubmission =
@@ -1726,13 +1733,17 @@ function ThreadDetailBody(
   const handleSubmitUserInput = async () => {
     if (!staysPutOnReply) return props.onSubmitUserInput();
     const scope = threadScope.current.signal;
-    const showsAnswer = isAtEnd || heldThreadKey === selectedThreadKey;
+    const showsAnswer = threadFeedShowsSubmission({
+      hold: feedHold,
+      threadKey: selectedThreadKey,
+      isAtEnd,
+    });
     // Held before the card closes, so its closing does not move the feed.
-    setHeldThreadKey(selectedThreadKey);
+    setFeedHold({ threadKey: selectedThreadKey, readerAway: !showsAnswer });
     const result = (await props.onSubmitUserInput()) as { readonly _tag: string } | undefined;
     if (scope.aborted) return result;
     if (result?._tag !== "Success") {
-      setHeldThreadKey(null);
+      setFeedHold(feedHold);
     } else if (showsAnswer) {
       requestAnimationFrame(() => {
         if (scope.aborted) return;
@@ -1744,10 +1755,15 @@ function ThreadDetailBody(
     return result;
   };
 
-  const releaseHeldPosition = () => setHeldThreadKey(null);
+  const releaseHeldPosition = () => setFeedHold(null);
+
+  const handleScrolledShortOfEnd = () =>
+    setFeedHold((current) =>
+      current === null || current.readerAway ? current : { ...current, readerAway: true },
+    );
 
   const handleReachedEndByScroll = () => {
-    if (heldThreadKey === null) return;
+    if (feedHold === null) return;
     releaseHeldPosition();
     // The reply may have grown since the scroll came to rest, and only a feed at its end follows.
     requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: false }));
@@ -1894,8 +1910,9 @@ function ThreadDetailBody(
     usesAutomaticContentInsets: props.usesAutomaticContentInsets,
     onHeaderMaterialVisibilityChange: props.onHeaderMaterialVisibilityChange,
     onIsAtEndChange: setIsAtEnd,
-    holdsPosition: staysPutOnReply && heldThreadKey === selectedThreadKey,
+    holdsPosition: staysPutOnReply && feedHold?.threadKey === selectedThreadKey,
     onReachedEndByScroll: handleReachedEndByScroll,
+    onScrolledShortOfEnd: handleScrolledShortOfEnd,
     skills: selectedProviderSkills,
     onCiteAssistantText: canCiteAssistantText ? handleCiteAssistantText : undefined,
     onAttachPreviewFile:
