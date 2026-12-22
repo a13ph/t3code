@@ -38,11 +38,12 @@ export function claudeTaskOutputRoot(
 /** Claude Code cuts a longer folder name to this length and appends a hash of the path. */
 const CLAUDE_MAX_FOLDER_NAME = 200;
 
-/** Looks in the folder Claude Code names after its launch cwd, and lists the root only when the
- * session is not there. */
+/** Looks in the folders Claude Code names after its launch cwd and the cwd it reports, and lists
+ * the root only when the session is in neither. */
 const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
   readonly root: string;
   readonly cwd: string | null;
+  readonly reportedCwd?: string | undefined;
   readonly sessionId: string;
   readonly taskId: string;
 }) {
@@ -58,18 +59,26 @@ const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
   );
   // Every character outside [a-zA-Z0-9] becomes "-". The native CLI hashes a longer
   // name with Bun.hash, which Node lacks, so only the name's first part is known.
-  const name = input.cwd?.replace(/[^a-zA-Z0-9]/g, "-");
+  const names = new Set(
+    [input.cwd, input.reportedCwd].flatMap((cwd) =>
+      cwd ? [cwd.replace(/[^a-zA-Z0-9]/g, "-")] : [],
+    ),
+  );
   let projects: ReadonlyArray<string> | undefined;
-  let known: ReadonlyArray<string> = [];
-  if (name !== undefined && name.length <= CLAUDE_MAX_FOLDER_NAME) {
-    known = [name];
-  } else if (name !== undefined) {
-    projects = yield* listRoot;
+  const known: Array<string> = [];
+  for (const name of names) {
+    if (name.length <= CLAUDE_MAX_FOLDER_NAME) {
+      known.push(name);
+      continue;
+    }
+    projects ??= yield* listRoot;
     const prefix = `${name.slice(0, CLAUDE_MAX_FOLDER_NAME)}-`;
-    known = projects.filter((project) => project.startsWith(prefix));
+    known.push(...projects.filter((project) => project.startsWith(prefix)));
   }
   for (const project of known) {
     if (yield* exists(taskFile(project))) return Option.some(taskFile(project));
+  }
+  for (const project of known) {
     // The session is in this folder; Claude has not written the file yet.
     if (yield* exists(path.join(input.root, project, input.sessionId))) {
       return Option.none<string>();
@@ -88,6 +97,9 @@ export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(funct
   readonly root: string;
   /** The cwd Claude was launched in; it names Claude's folder under the root. */
   readonly cwd: string | null;
+  /** The cwd Claude reports. A session resumed into its worktree writes to the folder named
+   * after that one, while its folder from before the resume may still exist. */
+  readonly reportedCwd?: string | undefined;
   readonly sessionId: string;
   readonly taskId: string;
   readonly stop: Deferred.Deferred<void>;
