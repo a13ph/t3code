@@ -1050,6 +1050,7 @@ function timelineEntryFoldRunId(entry: TimelineEntry, runlessKey: RunId | null):
   if (entry.kind === "message" && entry.message.role === "assistant") {
     return entry.message.runId ?? runlessKey;
   }
+  if (entry.kind === "sent-message") return entry.runId ?? runlessKey;
   if (entry.kind === "work") {
     return entry.entry.runId ?? runlessKey;
   }
@@ -1231,6 +1232,9 @@ function timelineEntryReplySteps(entry: TimelineEntry): ReplyTimelineStep[] {
   if (entry.kind === "work") {
     return [workEntryReplyStep(entry.entry, entry.entry.projectedItem?.item, entry.id)];
   }
+  if (entry.kind === "sent-message") {
+    return [{ kind: "reply", id: entry.id, text: entry.text, sent: true }];
+  }
   return [{ kind: "other" }];
 }
 
@@ -1410,7 +1414,7 @@ function deriveFoldReplies(
   );
   const retainedIds = new Set<string>();
   const replacedIds = new Set<string>();
-  const restatedLeadInIds = new Set<string>();
+  const restatedIds = new Set<string>();
   for (const group of groupsByRunId.values()) {
     if (turnGroupIsStreaming(group)) continue;
     const steerIndexes = new Set(
@@ -1430,9 +1434,9 @@ function deriveFoldReplies(
     const fold = selectTurnFoldReplies(replies, group.entries.flatMap(timelineEntryReplySteps));
     for (const id of fold.retainedIds) retainedIds.add(id);
     for (const id of fold.replacedIds) replacedIds.add(id);
-    for (const id of fold.restatedLeadInIds) restatedLeadInIds.add(id);
+    for (const id of fold.restatedIds) restatedIds.add(id);
   }
-  return { retainedIds, replacedIds, restatedLeadInIds };
+  return { retainedIds, replacedIds, restatedIds };
 }
 
 function deriveStandaloneTrailingWorkEntryIds(input: {
@@ -1543,7 +1547,7 @@ function deriveTurnFolds(input: {
       // would inside the settled fold.
       for (const { id } of group.entries) {
         if (
-          input.foldReplies.restatedLeadInIds.has(id) &&
+          input.foldReplies.restatedIds.has(id) &&
           !input.retainedAssistantReplyEntryIds.has(id)
         ) {
           openReplacedReplyEntryIds.add(id);
@@ -1572,6 +1576,11 @@ function deriveTurnFolds(input: {
     const visibleCompactionId = group.entries.findLast(timelineEntryIsCompaction)?.id;
     for (const [index, entry] of group.entries.entries()) {
       if (entry === terminalEntry) {
+        continue;
+      }
+      if (entry.kind === "sent-message") {
+        // A sent message folds only when the agent sent it again.
+        if (input.foldReplies.restatedIds.has(entry.id)) hiddenEntryIds.add(entry.id);
         continue;
       }
       const isCompaction = timelineEntryIsCompaction(entry);
@@ -2872,7 +2881,16 @@ export function deriveMessagesTimelineRows(
     }
 
     if (timelineEntry.kind === "sent-message") {
+      const groupId = `replaced-reply:${timelineEntry.id}`;
       nextRows.push({
+        ...(replacedReplyEntryIds.has(timelineEntry.id)
+          ? {
+              replacedReply: {
+                groupId,
+                expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
+              },
+            }
+          : {}),
         kind: "sent-message",
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
@@ -3563,7 +3581,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "sent-message": {
       const bs = b as typeof a;
-      return a.createdAt === bs.createdAt && a.text === bs.text;
+      return (
+        a.createdAt === bs.createdAt &&
+        a.text === bs.text &&
+        a.replacedReply?.expanded === bs.replacedReply?.expanded &&
+        a.replacedReply?.groupId === bs.replacedReply?.groupId
+      );
     }
 
     case "home-widget": {

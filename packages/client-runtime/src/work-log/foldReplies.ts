@@ -15,8 +15,11 @@ export interface TurnFoldReplies {
   readonly retainedIds: ReadonlySet<string>;
   /** Replies the agent wrote again later in the turn. */
   readonly replacedIds: ReadonlySet<string>;
-  /** Text before a refused question that a later reply in view repeats. */
-  readonly restatedLeadInIds: ReadonlySet<string>;
+  /**
+   * Text before a refused question, and reports sent with send_to_user, that a later reply
+   * in view repeats.
+   */
+  readonly restatedIds: ReadonlySet<string>;
 }
 
 /** How each reply of one turn folds. `replies` and `steps` describe the same entries. */
@@ -36,26 +39,25 @@ export function selectTurnFoldReplies(
     ),
   );
   const retryIdsByLeadIn = refusedLeadInRetryIds(steps);
-  const restatedLeadInIds = new Set<string>();
+  const restatedIds = new Set<string>();
   // From the last reply back, so each is compared only with replies known to stay in view.
   const inView: Array<{ readonly id: string; readonly text: string }> = [];
   for (let index = steps.length - 1; index >= 0; index -= 1) {
     const step = steps[index]!;
     if (step.kind !== "reply") continue;
     const retryIds = retryIdsByLeadIn.get(step.id);
-    const showsUnlessRestated = retryIds !== undefined || finalAnswerIds.has(step.id);
+    const foldsWhenRestated = retryIds !== undefined || step.sent === true;
+    const showsUnlessRestated = foldsWhenRestated || finalAnswerIds.has(step.id);
     const restated =
       showsUnlessRestated &&
       inView.some((later) =>
         replyTextRestates(later.text, step.text, retryIds?.has(later.id) ?? false),
       );
     if (retryIds !== undefined && !restated) retainedIds.add(step.id);
-    if (retryIds !== undefined && restated && !retainedIds.has(step.id)) {
-      restatedLeadInIds.add(step.id);
-    }
+    if (foldsWhenRestated && restated && !retainedIds.has(step.id)) restatedIds.add(step.id);
     if (retainedIds.has(step.id) || step.id === terminalId || (showsUnlessRestated && !restated)) {
       inView.push(step);
     }
   }
-  return { retainedIds, replacedIds, restatedLeadInIds };
+  return { retainedIds, replacedIds: new Set([...replacedIds, ...restatedIds]), restatedIds };
 }

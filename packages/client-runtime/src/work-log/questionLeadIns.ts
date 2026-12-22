@@ -9,7 +9,13 @@ import { replyTextRestates } from "./replacedReplies.ts";
 
 /** One entry of a turn, reduced to what ties the agent's text to the questions it asks. */
 export type ReplyTimelineStep =
-  | { readonly kind: "reply"; readonly id: string; readonly text: string }
+  | {
+      readonly kind: "reply";
+      readonly id: string;
+      readonly text: string;
+      /** Sent with send_to_user, so it stays outside the fold unless it was sent again. */
+      readonly sent?: true;
+    }
   | { readonly kind: "reasoning" }
   | { readonly kind: "question-call" }
   | { readonly kind: "refused-question" }

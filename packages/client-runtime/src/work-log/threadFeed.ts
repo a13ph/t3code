@@ -1597,6 +1597,9 @@ function feedEntryReplySteps(entry: ThreadFeedEntry): ReadonlyArray<ReplyTimelin
   if (entry.type === "message" && entry.message.role === "assistant") {
     return [{ kind: "reply", id: entry.id, text: entry.message.text }];
   }
+  if (entry.type === "sent-message") {
+    return [{ kind: "reply", id: entry.id, text: entry.text, sent: true }];
+  }
   if (entry.type === "activity-group") {
     return entry.activities.map((activity) =>
       workEntryReplyStep(activity.workEntry, activity.projectedItem.item, activity.id),
@@ -1730,11 +1733,10 @@ function feedRunGroupIsStreaming(group: FeedRunGroup): boolean {
  * How the shared fold rules treat the replies of settled runs. Pass the feed
  * before tool visibility filtering: hidden tools still count as work.
  */
-function deriveFeedFoldReplies(
-  groupsByRunId: ReadonlyMap<RunId, FeedRunGroup>,
-): Pick<TurnFoldReplies, "retainedIds" | "replacedIds"> {
+function deriveFeedFoldReplies(groupsByRunId: ReadonlyMap<RunId, FeedRunGroup>): TurnFoldReplies {
   const retainedIds = new Set<string>();
   const replacedIds = new Set<string>();
+  const restatedIds = new Set<string>();
   for (const group of groupsByRunId.values()) {
     if (feedRunGroupIsStreaming(group)) continue;
     const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
@@ -1749,8 +1751,9 @@ function deriveFeedFoldReplies(
     const fold = selectTurnFoldReplies(replies, group.entries.flatMap(feedEntryReplySteps));
     for (const id of fold.retainedIds) retainedIds.add(id);
     for (const id of fold.replacedIds) replacedIds.add(id);
+    for (const id of fold.restatedIds) restatedIds.add(id);
   }
-  return { retainedIds, replacedIds };
+  return { retainedIds, replacedIds, restatedIds };
 }
 
 /** A note the agent sent alongside its turn, which is never the turn's answer. */
@@ -1771,7 +1774,7 @@ function deriveThreadFeedRunFolds(
   runlessWorkActive: boolean,
   resolve: M,
   retainedAnswerIds: ReadonlySet<string>,
-  replacedIds: ReadonlySet<string>,
+  foldReplies: TurnFoldReplies,
   foldAgents: boolean,
 ): ReadonlyMap<string, ThreadFeedRunFold> {
   const { groupsByRunId, runlessKey, wakeEntryIds } = groupFeedEntriesByRun(
@@ -1810,6 +1813,8 @@ function deriveThreadFeedRunFolds(
       group.entries
         .filter((entry, index) => {
           if (entry === terminalEntry) return false;
+          // A sent message folds only when the agent sent it again.
+          if (entry.type === "sent-message") return foldReplies.restatedIds.has(entry.id);
           if (foldAgents && isAgentGroup(entry)) return true;
           const isCompaction =
             entry.type === "activity-group" && isContextCompactionActivityGroup(entry);
@@ -1929,7 +1934,7 @@ function deriveThreadFeedRunFolds(
         segment.entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])),
       );
       const replacedReplyEntryIds = new Set(
-        [...segmentHiddenIds].filter((id) => replacedIds.has(id)),
+        [...segmentHiddenIds].filter((id) => foldReplies.replacedIds.has(id)),
       );
       foldsByAnchorId.set(firstHiddenEntry.id, {
         ...(deferredWorkItemIds.length > 0 ? { deferredWorkItemIds } : {}),
@@ -2473,15 +2478,14 @@ export function deriveThreadFeedPresentation(
     start === 0 ? feed : feed.slice(start),
     separateSubagentWakeRunIds(latestRun),
   );
-  const { retainedIds: foldRetainedAssistantIds, replacedIds } =
-    deriveFeedFoldReplies(groupsByRunId);
+  const foldReplies = deriveFeedFoldReplies(groupsByRunId);
   const zenAnswerIds = zen
     ? zenAnswerMessageIds(
         feed,
         start,
         answering,
         answering ? activeRunId : null,
-        foldRetainedAssistantIds,
+        foldReplies.retainedIds,
       )
     : null;
   const trailingActivityGroupIds = new Set<string>();
@@ -2584,8 +2588,8 @@ export function deriveThreadFeedPresentation(
         latestRun,
         isWorking && runlessWorkActive,
         resolve,
-        new Set([...finalAnswerIds(sourceFeed), ...foldRetainedAssistantIds]),
-        replacedIds,
+        new Set([...finalAnswerIds(sourceFeed), ...foldReplies.retainedIds]),
+        foldReplies,
         display.hasSubagents === true,
       );
   const collapsedEntryIds = new Set<string>();

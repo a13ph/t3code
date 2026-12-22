@@ -2541,7 +2541,17 @@ function renderFeedEntry(
   if (entry.type === "home-widget") return <ThreadHomeWidgetUnsupported />;
 
   if (entry.type === "sent-message") {
-    return (
+    const replacedReply = entry.replacedReply;
+    const replacedReplyHeader = replacedReply ? (
+      <ReplacedReplyHeader
+        text={entry.text}
+        expanded={replacedReply.expanded}
+        iconSubtleColor={iconSubtleColor}
+        onToggle={() => props.onToggleWorkGroup(replacedReply.groupId, entry.id)}
+      />
+    ) : null;
+    if (replacedReply && !replacedReply.expanded) return replacedReplyHeader;
+    const sentMessage = (
       <View className="mb-1 px-1">
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
@@ -2569,6 +2579,14 @@ function renderFeedEntry(
           </View>
         ) : null}
       </View>
+    );
+    return replacedReplyHeader ? (
+      <View>
+        {replacedReplyHeader}
+        {sentMessage}
+      </View>
+    ) : (
+      sentMessage
     );
   }
 

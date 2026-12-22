@@ -29,7 +29,7 @@ describe("selectTurnFoldReplies", () => {
       id: "request",
     });
     expect([...asked.retainedIds]).toEqual(["b", "request"]);
-    expect([...asked.restatedLeadInIds]).toEqual(["a"]);
+    expect([...asked.restatedIds]).toEqual(["a"]);
   });
 
   it("keeps a refused question's lead-in when its copy is itself replaced", () => {
@@ -51,6 +51,25 @@ describe("selectTurnFoldReplies", () => {
 
     const restated = select(reply("a", report), refused, other, reply("b", report));
     expect([...restated.retainedIds]).toEqual([]);
-    expect([...restated.restatedLeadInIds]).toEqual(["a"]);
+    expect([...restated.restatedIds]).toEqual(["a"]);
+  });
+
+  it("folds a sent report that the turn's last reply repeats, not one it only starts like", () => {
+    const sent: ReplyTimelineStep = { kind: "reply", id: "sent", text: report, sent: true };
+    expect([...select(sent, other, reply("last", report)).restatedIds]).toEqual(["sent"]);
+    const start = "The parser broke on line four, so I moved on.";
+    expect([...select(sent, other, reply("last", start)).restatedIds]).toEqual([]);
+  });
+
+  it("keeps a sent report whose only copy folds as a replaced reply", () => {
+    const folded = select(
+      { kind: "reply", id: "sent", text: report, sent: true },
+      other,
+      reply("copy", `Summary: two faults\n${report}`),
+      other,
+      reply("last", "Summary: two faults\nBoth are fixed."),
+    );
+    expect([...folded.replacedIds]).toEqual(["copy"]);
+    expect([...folded.restatedIds]).toEqual([]);
   });
 });

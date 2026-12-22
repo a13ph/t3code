@@ -446,6 +446,8 @@ function questionLeadInReplyIds<Row extends HistoryRow>(
         continue;
       }
       if (before.item.type === "reasoning" || before.item.type === "checkpoint") continue;
+      // A message sent with send_to_user leads into the question like the text before it.
+      if (before.item.persistentOutput === true) continue;
       if (before.item.type !== "dynamic_tool") break;
       if (before.item.workDetailsUnread === true) {
         onUnreadRow?.(before);
