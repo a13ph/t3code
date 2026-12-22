@@ -8,7 +8,7 @@ name: Fork Android APK
 
 on:
   push:
-    branches: ['fork-release*']
+    branches: ['**fixed-phone-app']
   workflow_dispatch:
 
 concurrency:
