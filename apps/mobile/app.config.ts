@@ -60,6 +60,15 @@ const PREVIEW_ASSETS = {
   androidNotificationColor: "#7565C7",
 } as const;
 
+// The second app sits beside the production one, on a grey screen too, so its
+// icon is the lighter blue one.
+const SECOND_APP_ASSETS = {
+  ...PREVIEW_ASSETS,
+  appIcon: DEVELOPMENT_ASSETS.appIcon,
+  androidAdaptiveBackgroundColor: DEVELOPMENT_ASSETS.androidAdaptiveBackgroundColor,
+  androidAdaptiveBackgroundImage: DEVELOPMENT_ASSETS.androidAdaptiveBackgroundImage,
+} as const;
+
 const RELEASE_ASSETS = {
   appIcon: fromRepoRoot(BRAND_ASSET_PATHS.productionIosIconPng),
   iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.productionIconComposerProject),
@@ -81,12 +90,12 @@ const VARIANT_CONFIG = {
     assets: DEVELOPMENT_ASSETS,
   },
   preview: {
-    appName: "T3 Code Preview",
+    appName: "T3 Code 2",
     scheme: "t3code-preview",
     iosBundleIdentifier: "com.t3tools.t3code.preview",
     androidPackage: "com.t3tools.t3code.preview",
     relyingParty: "clerk.t3.codes",
-    assets: PREVIEW_ASSETS,
+    assets: SECOND_APP_ASSETS,
   },
   production: {
     appName: "T3 Code",
