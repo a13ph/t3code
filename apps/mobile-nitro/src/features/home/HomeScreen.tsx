@@ -418,7 +418,15 @@ function ChatsContent() {
       ),
     ];
     return { chipGroups, chipsKey: JSON.stringify(chipGroups.map((group) => group.items)) };
-  }, [environmentFilter, filterEnvironments, m, projectFilter, projectOptions, saveFilters]);
+  }, [
+    environmentFilter,
+    filterEnvironments,
+    m,
+    projectFilter,
+    projectOptions,
+    saveFilters,
+    waitingFirst,
+  ]);
 
   const searchEnvironmentIds =
     environmentFilter === "all"
@@ -644,7 +652,7 @@ function ChatsContent() {
           ? false
           : pinned
             ? pinReorderEnvironmentIds.has(environmentId)
-          : !workingShelfEnabled && activeReorderEnvironmentIds.has(environmentId),
+            : !workingShelfEnabled && activeReorderEnvironmentIds.has(environmentId),
         // Only rows listed for their messages show one.
         searchMatch: layout.contentOnlyThreadKeys.has(matchKey)
           ? searchMatches.get(matchKey)

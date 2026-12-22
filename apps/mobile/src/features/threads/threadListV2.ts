@@ -773,9 +773,10 @@ export function buildThreadListV2Items(input: {
   const orderedPinned = waitingFirst
     ? partition.pinnedThreads
     : applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending);
-  const orderedActive = workingShelfEnabled || waitingFirst
-    ? partition.activeThreads
-    : applyPendingThreadOrder(partition.activeThreads, "active", pending);
+  const orderedActive =
+    workingShelfEnabled || waitingFirst
+      ? partition.activeThreads
+      : applyPendingThreadOrder(partition.activeThreads, "active", pending);
   const selectedThreadKey = input.selectedThreadKey ?? null;
   const shelves = deriveThreadListShelves({
     workingThreads: partition.workingThreads,

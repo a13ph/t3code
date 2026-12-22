@@ -14599,5 +14599,9 @@
   "bd11fcdc29149813": ["on ", ["server"]],
   "11973130e4229a8a": "Gaming PC",
   "febf738a3e059f81": "Work PC",
-  "6fa8196e82ab0663": "Home server"
+  "6fa8196e82ab0663": "Home server",
+  "82ccb4a56c63481d": "Kolejność",
+  "23ba1f5955bd4462": "Zwykła kolejność",
+  "312e25bdabd67a7d": "Najpierw czekające na ciebie",
+  "c908e502608753e3": "Czekające krócej niż godzinę na początku"
 }
