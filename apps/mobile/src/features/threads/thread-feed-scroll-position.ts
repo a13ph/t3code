@@ -34,22 +34,16 @@ export function resolveThreadFeedSubmissionAnchor<AnchorId>(input: {
   return input.queuedMessageCount > 0 ? null : input.submittedMessageId;
 }
 
-/** A feed that stays put after a send or an answer, until the reader goes to its end. */
-export interface ThreadFeedHold {
-  readonly threadKey: string;
-  /** The reader chose the place the feed is at, so what they send does not move it. */
-  readonly readerAway: boolean;
-}
-
 /** Whether a message or an answer sent now scrolls into view. */
 export function threadFeedShowsSubmission(input: {
-  readonly hold: ThreadFeedHold | null;
-  readonly threadKey: string;
   readonly isAtEnd: boolean;
+  /** The feed stays put since an earlier send or answer. */
+  readonly held: boolean;
+  /** The reader chose the place the feed is at, so what they send does not move it. */
+  readonly readerAway: boolean;
 }): boolean {
-  if (input.isAtEnd) return true;
   // The reply to a shown message can push the end out of view without the reader leaving it.
-  return input.hold?.threadKey === input.threadKey && !input.hold.readerAway;
+  return input.isAtEnd || (input.held && !input.readerAway);
 }
 
 export interface ThreadFeedReflowAnchor {
