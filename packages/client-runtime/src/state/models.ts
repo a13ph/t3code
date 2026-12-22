@@ -224,6 +224,8 @@ export interface EnvironmentThreadShell {
   readonly hasPendingUserInput: boolean;
   readonly pendingUserInputAt?: string | null;
   readonly pendingSubagentRequest?: PendingSubagentRequest | null;
+  /** When the earliest request behind pendingSubagentRequest was made. */
+  readonly pendingSubagentRequestAt?: string | null;
   /** Guest messages waiting for the owner to send or dismiss. */
   readonly pendingGuestMessageCount?: number;
   readonly hasActionableProposedPlan: boolean;
@@ -336,6 +338,7 @@ export function presentThreadShell(
   environmentId: EnvironmentId,
   thread: OrchestrationV2ThreadShell,
   pendingSubagentRequest: PendingSubagentRequest | null = null,
+  pendingSubagentRequestAtMs: number | null = null,
 ): EnvironmentThreadShell {
   const updatedAt = iso(thread.updatedAt);
   const latestRun =
@@ -415,6 +418,10 @@ export function presentThreadShell(
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input" || waitsOnUserAction,
     pendingUserInputAt,
     pendingSubagentRequest,
+    pendingSubagentRequestAt:
+      pendingSubagentRequest === null || pendingSubagentRequestAtMs === null
+        ? null
+        : iso(DateTime.makeUnsafe(pendingSubagentRequestAtMs)),
     pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     ...(thread.latestReplyAsks === true ? { latestReplyAsks: true } : {}),

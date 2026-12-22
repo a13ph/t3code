@@ -69,6 +69,20 @@ export function waitsOnlyOnUserAction(
   );
 }
 
+export type ThreadWaitingOnUserInput = Pick<
+  EnvironmentThreadShell,
+  "hasPendingApprovals" | "hasPendingUserInput" | "pendingSubagentRequest"
+>;
+
+/** Whether the agent holds an open request for the user. A guest's request does not count. */
+export function isThreadWaitingOnUser(thread: ThreadWaitingOnUserInput): boolean {
+  return (
+    thread.hasPendingApprovals ||
+    thread.hasPendingUserInput ||
+    (thread.pendingSubagentRequest ?? null) !== null
+  );
+}
+
 export function resolveThreadRequest(thread: ThreadListStatusInput) {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return "approval";

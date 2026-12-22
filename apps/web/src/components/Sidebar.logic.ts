@@ -520,7 +520,8 @@ type SidebarThreadDropPlan =
     }
   | {
       readonly kind: "move-active";
-      readonly order: readonly string[];
+      /** Null when Active places the thread itself. */
+      readonly order: readonly string[] | null;
       readonly assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>;
       readonly unpin: boolean;
       readonly unsettle: boolean;
@@ -635,6 +636,22 @@ export function planSidebarGroupMove(input: {
   return keys && keys.map((orderKey, index) => ({ id: members[index]!, orderKey }));
 }
 
+/**
+ * The thread order the jump-to-last shortcuts walk: the list's usual order, so they
+ * land where they would with the waiting-first order off.
+ */
+export function resolveSidebarQueueThreadKeys(input: {
+  readonly waitingFirst: boolean;
+  readonly pinnedKeys: readonly string[];
+  readonly activeKeys: readonly string[];
+  readonly usualPinnedKeys: readonly string[];
+  readonly usualActiveKeys: readonly string[];
+}): string[] {
+  return input.waitingFirst
+    ? [...input.usualPinnedKeys, ...input.usualActiveKeys]
+    : [...input.pinnedKeys, ...input.activeKeys];
+}
+
 export function planSidebarThreadDrop(input: {
   readonly activeKey: string;
   readonly activeSection: SidebarSection;
@@ -650,6 +667,11 @@ export function planSidebarThreadDrop(input: {
   readonly reorderableKeys: ReadonlySet<string>;
   readonly activeOrder: readonly string[];
   readonly activeKeysById: ReadonlyMap<string, string | null | undefined>;
+  /**
+   * The waiting-first order is not the stored one, so a drop writes no order keys: rows move
+   * into Active or Settled, but do not reorder or pin.
+   */
+  readonly waitingFirst?: boolean;
 }): SidebarThreadDropPlan {
   const {
     activeKey,
@@ -668,6 +690,17 @@ export function planSidebarThreadDrop(input: {
   if (activeSection === "working" || target.stays) return { kind: "none" };
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
     return { kind: "none" };
+  }
+  if (input.waitingFirst && target.section !== "settled") {
+    if (target.section === "pinned" || activeSection === "active") return { kind: "none" };
+    return {
+      kind: "move-active",
+      order: null,
+      assignments: [],
+      unpin: activePinned,
+      unsettle: activeSettled,
+      unsnooze: activeSection === "snoozed",
+    };
   }
   // With an heir, a drop that keeps the thread order still writes keys: see `arrange`.
   const arrange = (

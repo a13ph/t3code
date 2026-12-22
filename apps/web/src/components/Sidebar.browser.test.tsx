@@ -764,6 +764,47 @@ describe("sidebar render isolation", () => {
   });
 });
 
+describe("sidebar waiting-first order", () => {
+  it("lists a waiting thread first while the toggle is on", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    stack.defer(() => localStorage.removeItem("t3code:sidebar:waiting-first"));
+    localStorage.removeItem("t3code:sidebar:waiting-first");
+    const web = project("web");
+    vi.mocked(useProjects).mockReturnValue([web]);
+    const idle = { ...threadShell(web.id, 0), createdAt: "2026-01-01T00:00:01Z" };
+    const waiting = {
+      ...threadShell(web.id, 1),
+      createdAt: "2026-01-01T00:00:00Z",
+      hasPendingApprovals: true,
+    };
+    vi.mocked(useQuietThreadShells).mockReturnValue([idle, waiting]);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const isAbove = (upper: string, lower: string) => {
+      const [first, second] = [upper, lower].map(
+        (title) => screen.getByText(title).first().element().getBoundingClientRect().top,
+      );
+      return first! < second!;
+    };
+    const toggle = screen.getByRole("button", { name: "List threads waiting on you first" });
+    await expect.element(screen.getByText("Thread 1").first()).toBeVisible();
+    expect(isAbove("Thread 0", "Thread 1")).toBe(true);
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+    await vi.waitFor(() => expect(isAbove("Thread 1", "Thread 0")).toBe(true));
+
+    await userEvent.click(toggle);
+    await vi.waitFor(() => expect(isAbove("Thread 0", "Thread 1")).toBe(true));
+  });
+});
+
 describe("sidebar settle sweep", () => {
   // regression: #53960 dragging off the Settle button into the chat pane settled every row the cursor's y crossed
   it("settles nothing when the press is released outside the sidebar", async () => {
