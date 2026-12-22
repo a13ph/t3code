@@ -59,6 +59,10 @@ import {
   type ReplyTimelineStep,
 } from "@t3tools/client-runtime/work-log/question-lead-ins";
 import {
+  restatedFinalAnswerIds,
+  type FinalAnswerCandidate,
+} from "@t3tools/client-runtime/work-log/replaced-replies";
+import {
   deriveRevertTurnCountByUserMessageId,
   isStreamingMessageTextUpdate,
   isStreamingTurnItemTextUpdate,
@@ -883,17 +887,37 @@ interface SupersededAttemptFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
 }
 
+function timelineEntryFinalAnswerCandidate(entry: TimelineEntry): FinalAnswerCandidate[] {
+  if (entry.kind === "sent-message") {
+    return [{ id: entry.id, runId: entry.runId, text: entry.text, finalAnswer: false }];
+  }
+  if (entry.kind !== "message" || entry.message.role !== "assistant") return [];
+  const item = entry.projectedItem?.item;
+  return [
+    {
+      id: entry.id,
+      runId: entry.message.runId ?? null,
+      text: entry.message.text,
+      finalAnswer: item?.type === "assistant_message" && item.phase === "final_answer",
+    },
+  ];
+}
+
 // Only an explicit final phase proves a reply cut short by steering was an answer.
 function retainedAssistantReplyEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlySet<string> {
   const replyEntryIds = new Set<string>();
   const lastOutputByAttemptId = new Map<RunAttemptId, TimelineEntry>();
+  const restatedFinalIds = restatedFinalAnswerIds(
+    timelineEntries.flatMap(timelineEntryFinalAnswerCandidate),
+  );
   for (const entry of timelineEntries) {
     if (
       entry.kind === "message" &&
       entry.projectedItem?.item.type === "assistant_message" &&
-      entry.projectedItem.item.phase === "final_answer"
+      entry.projectedItem.item.phase === "final_answer" &&
+      !restatedFinalIds.has(entry.id)
     )
       replyEntryIds.add(entry.id);
 
@@ -1435,6 +1459,8 @@ function deriveFoldReplies(
     for (const id of fold.retainedIds) retainedIds.add(id);
     for (const id of fold.replacedIds) replacedIds.add(id);
     for (const id of fold.restatedIds) restatedIds.add(id);
+    const finals = group.entries.flatMap(timelineEntryFinalAnswerCandidate);
+    for (const id of restatedFinalAnswerIds(finals)) replacedIds.add(id);
   }
   return { retainedIds, replacedIds, restatedIds };
 }

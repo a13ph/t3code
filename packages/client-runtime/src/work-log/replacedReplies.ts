@@ -43,6 +43,43 @@ export function replyTextRestates(later: string, earlier: string, sameAsk: boole
   return sameAsk && shared * 10 >= earlierPairs.size && later.length * 2 >= earlier.length;
 }
 
+export interface FinalAnswerCandidate {
+  readonly id: string;
+  readonly runId: string | null;
+  readonly text: string;
+  readonly finalAnswer: boolean;
+}
+
+/**
+ * Final answers that a later reply of the same run restates. Claude's reply is marked final when
+ * a Stop hook stops it; a hook that has it send the reply again with fixes leaves the later copy
+ * as the answer.
+ */
+export function restatedFinalAnswerIds(
+  replies: ReadonlyArray<FinalAnswerCandidate>,
+): ReadonlySet<string> {
+  const repliesByRunId = new Map<string, FinalAnswerCandidate[]>();
+  for (const reply of replies) {
+    if (reply.runId === null) continue;
+    const runReplies = repliesByRunId.get(reply.runId);
+    if (runReplies === undefined) repliesByRunId.set(reply.runId, [reply]);
+    else runReplies.push(reply);
+  }
+  const restated = new Set<string>();
+  for (const runReplies of repliesByRunId.values()) {
+    for (const [index, reply] of runReplies.entries()) {
+      if (!reply.finalAnswer) continue;
+      for (const later of runReplies.slice(index + 1)) {
+        if (replyTextRestates(later.text, reply.text, false)) {
+          restated.add(reply.id);
+          break;
+        }
+      }
+    }
+  }
+  return restated;
+}
+
 /**
  * Replies of one settled turn that the agent wrote again: the lead-in of a
  * refused question, or a reply a Stop hook made it resend with the same first

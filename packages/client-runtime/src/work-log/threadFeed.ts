@@ -21,6 +21,7 @@ import { workEntryReplyStep, type ReplyTimelineStep } from "./questionLeadIns.ts
 import { extractToolActivityPresentation } from "./toolPresentation.ts";
 import { getQuestionAnswerHistory, getQuestionTextPreview } from "./userInput.ts";
 import { selectTurnFoldReplies, type TurnFoldReplies } from "./foldReplies.ts";
+import { restatedFinalAnswerIds, type FinalAnswerCandidate } from "./replacedReplies.ts";
 import {
   turnItemDetailRevision,
   turnItemHasDetail,
@@ -1552,14 +1553,32 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
     : null;
 }
 
+function feedEntryFinalAnswerCandidate(entry: ThreadFeedEntry): FinalAnswerCandidate[] {
+  if (entry.type === "sent-message") {
+    return [{ id: entry.id, runId: entry.runId, text: entry.text, finalAnswer: false }];
+  }
+  if (entry.type !== "message" || entry.message.role !== "assistant") return [];
+  const item = entry.message.projectedItem?.item;
+  return [
+    {
+      id: entry.id,
+      runId: entry.message.runId,
+      text: entry.message.text,
+      finalAnswer: item?.type === "assistant_message" && item.phase === "final_answer",
+    },
+  ];
+}
+
 function finalAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<MessageId> {
   const ids = new Set<MessageId>();
+  const restated = restatedFinalAnswerIds(feed.flatMap(feedEntryFinalAnswerCandidate));
   for (const entry of feed) {
     if (
       entry.type === "message" &&
       entry.message.role === "assistant" &&
       entry.message.projectedItem?.item.type === "assistant_message" &&
-      entry.message.projectedItem.item.phase === "final_answer"
+      entry.message.projectedItem.item.phase === "final_answer" &&
+      !restated.has(entry.id)
     ) {
       ids.add(entry.message.id);
     }
@@ -1752,6 +1771,8 @@ function deriveFeedFoldReplies(groupsByRunId: ReadonlyMap<RunId, FeedRunGroup>):
     for (const id of fold.retainedIds) retainedIds.add(id);
     for (const id of fold.replacedIds) replacedIds.add(id);
     for (const id of fold.restatedIds) restatedIds.add(id);
+    const finals = group.entries.flatMap(feedEntryFinalAnswerCandidate);
+    for (const id of restatedFinalAnswerIds(finals)) replacedIds.add(id);
   }
   return { retainedIds, replacedIds, restatedIds };
 }
