@@ -256,7 +256,9 @@
     "./composer-editor/inline-context-references": "./src/composerEditor/inlineContextReferences.ts",
     "./composer-editor/selection": "./src/composerEditor/selection.ts",
     "./composer-editor/attachment-insertion": "./src/composerEditor/attachmentInsertion.ts",
-    "./composer-editor/markdown-math": "./src/composerEditor/markdownMath.ts"
+    "./composer-editor/markdown-math": "./src/composerEditor/markdownMath.ts",
+    "./resolved-links": "./src/resolvedLinks.ts",
+    "./state/link-resolver": "./src/state/linkResolver.ts"
   },
   "scripts": {
     "test": "vp test run"

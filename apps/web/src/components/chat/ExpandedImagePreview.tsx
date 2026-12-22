@@ -51,6 +51,8 @@ export async function resolveMarkdownMediaPreview(input: {
   resolvedFilePath?: string | undefined;
   cwd?: string | undefined;
   threadRef?: ScopedThreadRef | undefined;
+  /** The server holding the file; the thread's when absent. */
+  environmentId?: EnvironmentId | undefined;
   httpBaseUrl?: string | undefined;
   onOpenFile?: ((relativePath: string) => void) | undefined;
   createAssetUrl: (input: {
@@ -76,7 +78,10 @@ export async function resolveMarkdownMediaPreview(input: {
     if (media.access === "unavailable" || !input.threadRef || !input.httpBaseUrl) {
       throw new Error(m(msg("Reconnect to this environment and open the media again.")));
     }
-    asset = { environmentId: input.threadRef.environmentId, resource: media.resource };
+    asset = {
+      environmentId: input.environmentId ?? input.threadRef.environmentId,
+      resource: media.resource,
+    };
     const result = await input.createAssetUrl({
       environmentId: asset.environmentId,
       input: { resource: asset.resource },

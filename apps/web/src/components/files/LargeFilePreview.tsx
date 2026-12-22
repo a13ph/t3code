@@ -12,6 +12,8 @@ import SourceFilePreview, { type ReadOnlySourceQuoteSelection } from "./ReadOnly
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
 
+type ChunkedMarkdownProps = Parameters<typeof ChunkedMarkdown>[0];
+
 /**
  * A file past the 1 MB read, shown like any other file once its full text arrives. Tables, and
  * files too large to hold or lay out, use the worker-backed plain viewer.
@@ -27,6 +29,10 @@ export default function LargeFilePreview(props: {
   /** Renders the file as Markdown resolving links against this workspace; null shows source. */
   readonly markdownCwd: string | null;
   readonly threadRef: ScopedThreadRef;
+  /** The Markdown file's server, its absolute path there, and how a followed link opens. */
+  readonly environmentId?: ChunkedMarkdownProps["environmentId"];
+  readonly notePath?: ChunkedMarkdownProps["notePath"];
+  readonly onFollowLink?: ChunkedMarkdownProps["onFollowLink"];
   readonly workspaceMutationId: string | null;
   readonly copyContents: RefObject<(() => Promise<string>) | null>;
   readonly onRetry: () => void;
@@ -88,6 +94,9 @@ function MarkdownText(
       cwd={props.markdownCwd}
       relativePath={props.name}
       threadRef={props.threadRef}
+      environmentId={props.environmentId}
+      notePath={props.notePath}
+      onFollowLink={props.onFollowLink}
       workspaceMutationId={props.workspaceMutationId}
     />
   );

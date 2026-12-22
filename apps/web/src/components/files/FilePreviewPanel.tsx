@@ -26,7 +26,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
-import { AuthFilesystemWriteScope } from "@t3tools/contracts";
+import { AuthFilesystemWriteScope, AuthTerminalOperateScope } from "@t3tools/contracts";
 import {
   isWorkspaceAudioPreviewPath,
   isWorkspaceImagePreviewPath,
@@ -60,7 +60,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
-import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
+import { ArrowLeft, ArrowRight, FolderTree, Globe2, WrapTextIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import {
   lazy,
@@ -68,6 +68,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  type MouseEvent,
   useRef,
   useState,
   type ComponentProps,
@@ -160,6 +161,7 @@ import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { useLongLineNotes } from "../diffs/StyledDiffCodeView";
 import { projectFileCacheKey } from "./fileContentRevision";
 import {
+  fileHistoryStepOfKey,
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
@@ -211,6 +213,23 @@ interface FilePreviewPanelProps {
   onPendingChange: (relativePath: string, pending: boolean) => void;
   selectedFilePending: boolean;
   workspaceMutationId: string | null;
+  /** Back and forward through the files this tab showed; absent for a tab without history. */
+  history?: FileTabHistory | undefined;
+}
+
+export interface FileTabHistory {
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  readonly step: (step: -1 | 1) => void;
+  /** Follows a link from the file shown, in place. */
+  readonly follow: (path: string, line: number | undefined, environmentId: EnvironmentId) => void;
+}
+
+// The back and forward buttons of a five-button mouse.
+function fileHistoryStepOfMouse(event: MouseEvent<HTMLElement>): -1 | 1 | null {
+  if (event.button === 3) return -1;
+  if (event.button === 4) return 1;
+  return null;
 }
 
 const MermaidFilePreview = lazy(() =>
@@ -1456,6 +1475,8 @@ function RenderedMarkdownSurface({
   workspaceMutationId,
   readOnly,
   onPendingChange,
+  notePath,
+  onFollowLink,
 }: Omit<
   EditableFileSurfaceProps,
   | "resolvedTheme"
@@ -1469,6 +1490,8 @@ function RenderedMarkdownSurface({
   threadRef: ScopedThreadRef;
   readOnly: boolean;
   workspaceMutationId: string | null;
+  notePath: string | null;
+  onFollowLink: FileTabHistory["follow"] | undefined;
 }) {
   const saveTarget = { environmentId, cwd, relativePath };
   useFileSaveSession(saveTarget, onPendingChange);
@@ -1487,6 +1510,9 @@ function RenderedMarkdownSurface({
   return (
     <ChunkedMarkdown
       {...splitMarkdown(contents, undefined, { math, mathHtmlBlocks: true })}
+      environmentId={environmentId}
+      notePath={notePath}
+      onFollowLink={onFollowLink}
       cwd={cwd}
       relativePath={relativePath}
       threadRef={threadRef}
@@ -1553,12 +1579,13 @@ function FilePreviewPanelContent({
   onOpenFile,
   onNavigateFolder,
   folderTrail,
+  history,
   onPendingChange,
   selectedFilePending,
   workspaceMutationId,
 }: FilePreviewPanelProps) {
   const handlePendingChange = useStableCallback((path: string, pending: boolean) => {
-    if (pending) useRightPanelStore.getState().keepFile(threadRef, path);
+    if (pending) useRightPanelStore.getState().keepFile(threadRef, path, environmentId);
     onPendingChange(path, pending);
   });
   const relativePath =
@@ -1621,6 +1648,9 @@ function FilePreviewPanelContent({
   const fileAccess = useFilesystemReadAccess(environmentId, m);
   const { canReadFiles } = fileAccess;
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
+  const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
+  const canEditFile =
+    attachment === undefined && canWriteFiles && (!isHostFile || canOperateTerminal);
   const file = useProjectFileQuery(
     environmentId,
     cwd,
@@ -1724,8 +1754,7 @@ function FilePreviewPanelContent({
     !isDocument;
   const mayOpenEditor =
     previewPath !== null &&
-    !isHostFile &&
-    canWriteFiles &&
+    canEditFile &&
     file.error === null &&
     !file.data?.truncated &&
     !file.data?.readOnly &&
@@ -1822,6 +1851,8 @@ function FilePreviewPanelContent({
         ? setRenderTablePreferred
         : setRenderBrowserFilePreferred;
   const canOpenInBrowser =
+    // The browser is the thread's, so it opens files of the thread's server only.
+    environmentId === threadRef.environmentId &&
     canOperatePreview &&
     previewPath !== null &&
     attachment === undefined &&
@@ -1950,13 +1981,44 @@ function FilePreviewPanelContent({
     );
   }
 
+  const stepHistory = (step: -1 | 1 | null, event: { preventDefault: () => void }) => {
+    if (history === undefined || step === null) return;
+    if (step < 0 ? !history.canGoBack : !history.canGoForward) return;
+    event.preventDefault();
+    history.step(step);
+  };
+
   const showsHeader = breadcrumbPath !== null && breadcrumbTrail !== null;
   const keptDocuments = attachment === undefined ? (keptDocumentPaths ?? []) : [];
   const showsKeptDocument = previewPath !== null && keptDocuments.includes(previewPath);
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background outline-none"
+      // Focusable, so a click in the file gives its keys to the tab's history.
+      tabIndex={history === undefined ? undefined : -1}
+      onKeyDown={(event) => stepHistory(fileHistoryStepOfKey(event), event)}
+      onMouseUp={(event) => stepHistory(fileHistoryStepOfMouse(event), event)}
+    >
       {showsHeader ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
+          {history !== undefined && (history.canGoBack || history.canGoForward) ? (
+            <>
+              <FileSurfaceAction
+                label={gt`Back (Alt+Left)`}
+                disabled={!history.canGoBack}
+                onPress={() => history.step(-1)}
+              >
+                <ArrowLeft className="size-3.5" />
+              </FileSurfaceAction>
+              <FileSurfaceAction
+                label={gt`Forward (Alt+Right)`}
+                disabled={!history.canGoForward}
+                onPress={() => history.step(1)}
+              >
+                <ArrowRight className="size-3.5" />
+              </FileSurfaceAction>
+            </>
+          ) : null}
           <ScrollArea
             radius="none"
             ref={breadcrumbRef}
@@ -1992,6 +2054,7 @@ function FilePreviewPanelContent({
               enableShortcut={openInShortcutEnabled}
               openInCwd={absolutePath}
               openInCwdIsFile={file.isFile}
+              threadId={threadRef.threadId}
               compact
               fileManagerAction={fileManagerAction}
             />
@@ -2021,7 +2084,7 @@ function FilePreviewPanelContent({
                 if (pressed && requestedPath !== null && attachment === undefined) {
                   useRightPanelStore
                     .getState()
-                    .settleFileReveal(threadRef, requestedPath, revealRequestId);
+                    .settleFileReveal(threadRef, requestedPath, revealRequestId, environmentId);
                 }
               }}
             >
@@ -2083,6 +2146,14 @@ function FilePreviewPanelContent({
           <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
         </div>
       ) : null}
+      {previewPath && !attachment && isHostFile && !canEditFile && !fileAccess.isPending ? (
+        <div className="shrink-0 border-b px-3 py-1.5 text-2xs text-muted-foreground">
+          <T>
+            Read-only: editing a file outside the project needs file write and terminal access on
+            this server.
+          </T>
+        </div>
+      ) : null}
       {relativePath && file.changedOnDisk ? (
         <div
           role="status"
@@ -2094,7 +2165,7 @@ function FilePreviewPanelContent({
           <Button
             size="xs"
             variant="outline"
-            disabled={!canWriteFiles || file.isOverwriting}
+            disabled={!canEditFile || file.isOverwriting}
             onClick={() =>
               saveOverChangedFile({ environmentId, cwd, relativePath }, handlePendingChange)
             }
@@ -2259,6 +2330,7 @@ function FilePreviewPanelContent({
               name={relativePath}
               delimiter={renderTable ? tableDelimiter : null}
               markdownCwd={renderMarkdown ? cwd : null}
+              onFollowLink={history?.follow}
               copyContents={copyLargeText}
               preview={file.data?.contents ?? ""}
               sizeBytes={file.data?.byteLength ?? 0}
@@ -2339,10 +2411,10 @@ function FilePreviewPanelContent({
                 contents={file.data.contents}
                 // A refresh re-mints embedded images too; their cached URLs keep the old bytes.
                 workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
-                readOnly={
-                  file.data.truncated || file.data.readOnly === true || isHostFile || !canWriteFiles
-                }
+                readOnly={file.data.truncated || file.data.readOnly === true || !canEditFile}
                 onPendingChange={handlePendingChange}
+                notePath={absolutePath}
+                onFollowLink={history?.follow}
               />
             ) : tableDelimiter && renderTable ? (
               <DelimitedTablePreview
@@ -2352,10 +2424,7 @@ function FilePreviewPanelContent({
                 truncated={file.data.truncated}
                 delimiter={tableDelimiter}
               />
-            ) : file.data.truncated ||
-              file.data.readOnly === true ||
-              isHostFile ||
-              !canWriteFiles ? (
+            ) : file.data.truncated || file.data.readOnly === true || !canEditFile ? (
               <WorkspaceSourcePreview
                 key={`${threadRef.threadId}:${relativePath}`}
                 cwd={cwd}
@@ -2539,6 +2608,8 @@ export function WorkspaceLargeTextPreview(props: {
   delimiter: "," | "\t" | null;
   /** Renders the file as Markdown resolving links against this workspace; null shows source. */
   markdownCwd: string | null;
+  /** Follows a link of the rendered Markdown in this tab. */
+  onFollowLink?: FileTabHistory["follow"] | undefined;
   copyContents: RefObject<(() => Promise<string>) | null>;
   /** The first megabyte already read, shown until the whole file arrives. */
   preview: string;
@@ -2604,6 +2675,9 @@ export function WorkspaceLargeTextPreview(props: {
       sizeBytes={props.sizeBytes}
       delimiter={props.delimiter}
       markdownCwd={props.markdownCwd}
+      environmentId={props.environmentId}
+      notePath={props.absolutePath}
+      onFollowLink={props.onFollowLink}
       threadRef={props.threadRef}
       isLocalFile={isLocalFile}
       workspaceMutationId={assetRevision}
