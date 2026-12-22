@@ -21,15 +21,15 @@ import {
 import { parseUrl } from "@t3tools/shared/url";
 import { isWindowsDrivePath } from "@t3tools/shared/path";
 import { absoluteFilePathMatches, literalFileLinkLabel } from "@t3tools/shared/markdownLinks";
-import { findWikilinks, wikilinkHref, wikilinkLabel } from "@t3tools/shared/wikilinks";
 import {
   rehypeNormalizeLocalFileLinks,
   rehypePreserveImageSourceMeta,
   sanitizeChatHast,
-  wrapResolvedLinks,
 } from "@t3tools/shared/markdownHast";
 
+import { wrapResolvedLinks } from "@t3tools/shared/markdownHast";
 import { carryRemoteFileLinks } from "../remoteFileLinks";
+import { joinTextRuns, linkWikilinks } from "./wikilinkHast";
 import { rehypeChipPunctuation } from "../components/chat/markdownChipPunctuation";
 import { rehypeHeadingIds } from "../components/chat/markdownFragments";
 import { rehypeTextDirection } from "../components/chat/markdownTextDirection";
@@ -935,51 +935,24 @@ const link = (href: string, label: string, properties: Element["properties"] = {
   children: [{ type: "text", value: label }],
 });
 
-/** A note's wikilinks as links that carry the target as written, for a resolver lookup. */
-function wikilinkParts(value: string): Array<string | Element> {
-  const parts: Array<string | Element> = [];
-  let offset = 0;
-  for (const { start, end, link: wikilink } of findWikilinks(value)) {
-    if (start > offset) parts.push(value.slice(offset, start));
-    parts.push(
-      link(wikilinkHref(wikilink), wikilinkLabel(wikilink), {
-        dataWikilink: wikilink.target,
-        ...(wikilink.alias === null ? {} : { dataWikilinkAlias: "" }),
-      }),
-    );
-    offset = end;
-  }
-  if (offset < value.length) parts.push(value.slice(offset));
-  return parts;
-}
-
-/**
- * Links in text: a note's wikilinks, absolute file paths (remarkLinkAbsoluteFilePaths), then a
- * change request's references.
- */
+/** Links in text: absolute file paths (remarkLinkAbsoluteFilePaths), then a change request's references. */
 function linkText(value: string, walk: Walk): ElementContent[] | null {
   let parts: ElementContent[] = [];
-  for (const piece of walk.options.extensions.wikilinks ? wikilinkParts(value) : [value]) {
-    if (typeof piece !== "string") {
-      parts.push(piece);
-      continue;
-    }
-    let offset = 0;
-    for (const { index, path } of absoluteFilePathMatches(piece)) {
-      if (index > offset) parts.push({ type: "text", value: piece.slice(offset, index) });
-      // A path in prose holds no escapes: `%20` in it is part of the file's name.
-      const href = path.replaceAll("%", "%25");
-      // A drive path links as a Markdown link to it does; ChatMarkdown keeps it text on a host
-      // that cannot open drive paths.
-      parts.push(
-        isWindowsDrivePath(path)
-          ? link(driveFileUrl(href), path, { dataBareDrivePath: "" })
-          : link(href, path),
-      );
-      offset = index + path.length;
-    }
-    if (offset < piece.length) parts.push({ type: "text", value: piece.slice(offset) });
+  let offset = 0;
+  for (const { index, path } of absoluteFilePathMatches(value)) {
+    if (index > offset) parts.push({ type: "text", value: value.slice(offset, index) });
+    // A path in prose holds no escapes: `%20` in it is part of the file's name.
+    const href = path.replaceAll("%", "%25");
+    // A drive path links as a Markdown link to it does; ChatMarkdown keeps it text on a host
+    // that cannot open drive paths.
+    parts.push(
+      isWindowsDrivePath(path)
+        ? link(driveFileUrl(href), path, { dataBareDrivePath: "" })
+        : link(href, path),
+    );
+    offset = index + path.length;
   }
+  if (offset < value.length) parts.push({ type: "text", value: value.slice(offset) });
   const autolinks = walk.options.extensions.changeRequest?.autolinks;
   if (autolinks) {
     parts = parts.flatMap((part) => {
@@ -1002,22 +975,6 @@ function linkText(value: string, walk: Walk): ElementContent[] | null {
     });
   }
   return parts.length === 1 && parts[0]!.type === "text" ? null : parts;
-}
-
-// A wikilink is read whole, so neighbouring text nodes become one.
-function joinTextRuns(children: ElementContent[]) {
-  for (let index = children.length - 1; index > 0; index--) {
-    const before = children[index - 1]!;
-    const after = children[index]!;
-    if (before.type !== "text" || after.type !== "text") continue;
-    const start = before.position?.start;
-    const end = after.position?.end;
-    children.splice(index - 1, 2, {
-      type: "text",
-      value: before.value + after.value,
-      ...(start && end ? { position: { start, end } } : {}),
-    });
-  }
 }
 
 // Copy untouched runs only when the next expansion arrives, so intervening edits stay visible.
@@ -1054,7 +1011,9 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
         child.value = expandGithubEmojiAliases(child.value);
       }
       if (inLink) continue;
-      const parts = linkText(child.value, walk);
+      const parts = walk.options.extensions.wikilinks
+        ? linkWikilinks(child.value, (text) => linkText(text, walk))
+        : linkText(child.value, walk);
       if (!parts) continue;
       if (parts.length === 1) children[index] = parts[0]!;
       else (expanded ??= expandChildren(children)).replace(index, parts);
