@@ -2,8 +2,10 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
+  type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { inboxActiveOrder } from "@t3tools/client-runtime/state/thread-inbox";
 import { type ThreadListSection } from "@t3tools/client-runtime/state/thread-list";
 import {
   hasUnseenCompletion,
@@ -79,6 +81,32 @@ export function shouldNavigateAfterThreadPark(input: {
       ? input.thread.settledOverride === "settled"
       : effectiveSnoozed(input.thread, { now: input.now }))
   );
+}
+
+/**
+ * The inbox thread that has waited longest for the user, for the "Oldest waiting" choice after a
+ * settle or snooze. Inbox keys sort newest return first, so it has the highest one. Read per
+ * thread, because the sorted list places a whole group at its first thread.
+ */
+export function resolveOldestWaitingThread<
+  T extends Pick<
+    EnvironmentThreadShell,
+    "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun"
+  >,
+>(input: {
+  readonly inboxThreads: readonly T[];
+  readonly skip: (thread: T) => boolean;
+  readonly isWorking: (thread: T) => boolean;
+  readonly returnedAt?: (thread: T) => number | undefined;
+}): T | null {
+  const order = inboxActiveOrder(input.returnedAt);
+  let oldest: { readonly thread: T; readonly key: string } | null = null;
+  for (const thread of input.inboxThreads) {
+    if (input.skip(thread) || input.isWorking(thread)) continue;
+    const key = order.key(thread);
+    if (oldest === null || key > oldest.key) oldest = { thread, key };
+  }
+  return oldest?.thread ?? null;
 }
 
 export const THREAD_JUMP_HINT_SHOW_DELAY_MS = 200;
