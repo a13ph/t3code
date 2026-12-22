@@ -871,7 +871,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const question = turnItems.find((item) => item.type === "user_input_request");
       assert.deepEqual(question?.answeredBy, sender);
       const reply = messages.find((message) => message.role === "user");
-      assert.equal(reply?.text, "Which colour?\nGreen");
+      assert.equal(reply?.text, "> Which colour?\n\nGreen");
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");
     }),

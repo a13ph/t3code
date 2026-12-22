@@ -140,6 +140,7 @@ import {
   contextCompactionTokenCounts,
   resolveViewedImageAsset,
 } from "@t3tools/client-runtime/work-log/presentation";
+import { firstLine } from "@t3tools/client-runtime/work-log/replaced-replies";
 import {
   renderCodexInlineDirectivesAsMarkdown,
   splitCodexArtifactTemplateMarkdown,
@@ -303,7 +304,9 @@ import {
   type WorkRowCopyRequest,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
+  threadFeedQuestionAnswers,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { questionAnswerMarkdown } from "@t3tools/client-runtime/work-log/user-input";
 import {
   historyGapSeamsByRow,
   INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
@@ -1863,6 +1866,46 @@ function AgentMessageFoldHeader(props: {
   );
 }
 
+function ReplacedReplyHeader(props: {
+  readonly text: string;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly iconSubtleColor: ColorValue;
+}) {
+  const gt = useGT();
+  const summary = firstLine(props.text) ?? "";
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`Replaced reply: ${{ summary }}`}
+      accessibilityHint={
+        props.expanded ? gt`Double tap to hide the reply.` : gt`Double tap to show the reply.`
+      }
+      accessibilityState={{ expanded: props.expanded }}
+      hitSlop={4}
+      className="mb-1 min-h-9 flex-row items-center gap-1.5 px-1 py-1.5"
+      onPress={() => {
+        void Haptics.selectionAsync();
+        props.onToggle();
+      }}
+    >
+      <SymbolView
+        name="exclamationmark.bubble"
+        size={14}
+        weight="medium"
+        tintColor={props.iconSubtleColor}
+        type="monochrome"
+      />
+      <Text numberOfLines={1} className="shrink-0 font-t3-medium text-sm text-foreground-muted">
+        {gt`Replaced reply`}
+      </Text>
+      <Text numberOfLines={1} className="min-w-0 shrink text-sm text-foreground-muted">
+        {summary}
+      </Text>
+    </Pressable>
+  );
+}
+
 function OpenSenderThreadButton(props: {
   readonly environmentId: EnvironmentId;
   readonly senderThreadId: ThreadId;
@@ -2504,7 +2547,17 @@ function renderFeedEntry(
   if (entry.type === "home-widget") return <ThreadHomeWidgetUnsupported />;
 
   if (entry.type === "sent-message") {
-    return (
+    const replacedReply = entry.replacedReply;
+    const replacedReplyHeader = replacedReply ? (
+      <ReplacedReplyHeader
+        text={entry.text}
+        expanded={replacedReply.expanded}
+        iconSubtleColor={iconSubtleColor}
+        onToggle={() => props.onToggleWorkGroup(replacedReply.groupId, entry.id)}
+      />
+    ) : null;
+    if (replacedReply && !replacedReply.expanded) return replacedReplyHeader;
+    const sentMessage = (
       <View className="mb-1 px-1">
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
@@ -2532,6 +2585,14 @@ function renderFeedEntry(
           </View>
         ) : null}
       </View>
+    );
+    return replacedReplyHeader ? (
+      <View>
+        {replacedReplyHeader}
+        {sentMessage}
+      </View>
+    ) : (
+      sentMessage
     );
   }
 
@@ -2676,6 +2737,66 @@ function renderFeedEntry(
         active={active}
         failed={item.status === "failed"}
       />
+    );
+  }
+
+  const questionAnswers =
+    entry.type === "activity-group" ? threadFeedQuestionAnswers(entry, m) : null;
+  if (questionAnswers !== null) {
+    // Drawn as the user's own message so the turn reads as split there. Each question shows as
+    // a quote above its answer.
+    return (
+      <View className="mb-2 items-end">
+        <View
+          className="min-w-0 gap-2 rounded-[20px] px-3.5 py-2.5"
+          style={{
+            backgroundColor: userBubbleColor,
+            maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth,
+          }}
+        >
+          {questionAnswers.map((item) => (
+            <View key={item.id} className="gap-1">
+              {questionAnswerMarkdown(item) ? (
+                <MarkdownImageAvailableWidthContext
+                  value={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
+                >
+                  <UserMessageContent
+                    text={questionAnswerMarkdown(item)}
+                    environmentId={props.environmentId}
+                    markdownStyles={markdownStyles.user}
+                    reviewCommentColors={props.reviewCommentColors}
+                    skills={props.skills}
+                    linkHandlers={props.markdownLinkHandlers}
+                    renderImage={props.renderMarkdownImage}
+                    onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
+                  />
+                </MarkdownImageAvailableWidthContext>
+              ) : null}
+              {item.attachments.map((attachment) =>
+                isImageAttachment(attachment) ? (
+                  <MessageAttachmentImage
+                    key={attachment.id}
+                    environmentId={props.environmentId}
+                    attachmentId={attachment.id}
+                    name={attachment.name}
+                    mimeType={attachment.mimeType}
+                    className="h-24 w-24 rounded-[14px] bg-user-bubble-foreground/15"
+                    onPressPreview={props.onPressPreview}
+                  />
+                ) : (
+                  <MessageAttachmentFile
+                    key={attachment.id}
+                    environmentId={props.environmentId}
+                    attachment={attachment}
+                    onPressPreview={props.onPressPreview}
+                    onPlaybackStart={props.onPlaybackStart}
+                  />
+                ),
+              )}
+            </View>
+          ))}
+        </View>
+      </View>
     );
   }
 
@@ -3149,7 +3270,18 @@ function renderFeedEntry(
       );
     }
 
-    return (
+    const replacedReply = entry.replacedReply;
+    const replacedReplyHeader = replacedReply ? (
+      <ReplacedReplyHeader
+        text={message.text}
+        expanded={replacedReply.expanded}
+        iconSubtleColor={iconSubtleColor}
+        onToggle={() => props.onToggleWorkGroup(replacedReply.groupId, entry.id)}
+      />
+    ) : null;
+    if (replacedReply && !replacedReply.expanded) return replacedReplyHeader;
+
+    const assistantRow = (
       <AssistantMessageRow
         message={message}
         detailRef={props.detailRef}
@@ -3174,6 +3306,14 @@ function renderFeedEntry(
         iconSubtleColor={iconSubtleColor}
         replyActionSize={props.replyActionSize}
       />
+    );
+    return replacedReplyHeader ? (
+      <View>
+        {replacedReplyHeader}
+        {assistantRow}
+      </View>
+    ) : (
+      assistantRow
     );
   }
 
@@ -5342,6 +5482,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         if (isContextCompactionActivityGroup(entry) || isContextHandoffActivityGroup(entry)) {
           return undefined;
         }
+        if (threadFeedQuestionAnswers(entry) !== null) return undefined;
         if (
           entry.activities[0]?.groupedToolDetail &&
           entry.activities.every((activity) => activity.workEntry.itemType === "reasoning")
@@ -5588,6 +5729,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             getItemType={(entry) => {
               // Same container as the live fold that replaces it.
               if (entry.type === "pending-fold") return "run-fold";
+              if (entry.type === "activity-group" && threadFeedQuestionAnswers(entry) !== null) {
+                return "question-answer";
+              }
               if (entry.type !== "message") return entry.type;
               if (isCompactionCommandFeedEntry(entry)) return "message:compaction";
               if (entry.message.role === "assistant" && !entry.terminalAssistant) {

@@ -64,6 +64,7 @@ import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/t
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { commandNotificationLabel } from "@t3tools/shared/toolActivity";
 import { toolActivityFaviconUrl } from "@t3tools/shared/favicon";
@@ -1665,6 +1666,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                       line
                     ) /* oxlint-enable react/no-array-index-key */,
                 )
+            ) : shownItem.type === "system_notice" ? (
+              props.renderReasoning(assistantCitationsToPlainText(shownItem.message))
             ) : fullDetail ? (
               <Text selectable className="font-mono text-2xs leading-normal text-foreground-muted">
                 {isJsonToolText(fullDetail) ? (
