@@ -171,7 +171,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+p", command: "thread.pin", when: "!terminalFocus" },
   { key: "mod+z", command: "thread.undo", when: "!terminalFocus && !editableFocus" },
   { key: "alt+0", command: "thread.jumpLast", when: "!terminalFocus" },
-  { key: "alt+shift+0", command: "thread.jumpFirstUnpinned", when: "!terminalFocus" },
+  { key: "alt+space", command: "thread.jumpFirstUnpinned", when: "!terminalFocus" },
   { key: "alt+z", command: "thread.snooze", when: "!terminalFocus" },
   {
     key: "alt+shift+enter",
