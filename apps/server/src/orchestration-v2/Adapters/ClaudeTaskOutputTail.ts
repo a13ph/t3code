@@ -92,7 +92,7 @@ const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
 });
 
 /** Complete stop on tool result or turn end, then await the effect. A file it found gets a final
- * read; a search still running ends at once. */
+ * read; a search still running gets one more poll interval. */
 export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(function* (input: {
   readonly root: string;
   /** The cwd Claude was launched in; it names Claude's folder under the root. */
@@ -113,8 +113,12 @@ export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(funct
       orElse: () => Effect.succeed(false),
     }),
   );
-  // A slow disk must not hold the caller's stop, which every later message waits on.
-  const stopped = Deferred.await(input.stop).pipe(Effect.as(Option.none<string>()));
+  // A fast command stops the tail before its first search is through. The wait is short, since
+  // a slow disk must not hold the caller's stop, which every later message waits on.
+  const stopped = Deferred.await(input.stop).pipe(
+    Effect.andThen(Effect.sleep(CLAUDE_TASK_OUTPUT_POLL_MS)),
+    Effect.as(Option.none<string>()),
+  );
   let file = Option.none<string>();
   for (let attempt = 0; Option.isNone(file); attempt += 1) {
     file = yield* Effect.raceFirst(locate(input), stopped);

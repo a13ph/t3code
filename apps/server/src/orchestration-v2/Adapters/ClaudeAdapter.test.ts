@@ -5204,7 +5204,7 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.skipIf(process.getuid === undefined)(
+  it.live.skipIf(process.getuid === undefined)(
     "emits what follows a Bash result while that call's output file search hangs",
     () =>
       Effect.gen(function* () {
