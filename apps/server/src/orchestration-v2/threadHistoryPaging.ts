@@ -9,7 +9,6 @@ import {
 } from "@t3tools/contracts";
 import {
   findTerminalTurnFoldAssistantIndex,
-  isQuestionToolName,
   selectRetainedTurnFoldAssistantIds,
   selectTurnFoldSteerAnswerIds,
   turnItemFoldReplyEntry,
@@ -19,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import { estimateJsonBytes, estimateSerializedBytes, jsonStringBytes } from "./LiveStreamBudget.ts";
+import { questionLeadInReplyIds } from "./questionLeadInReplyIds.ts";
 
 /**
  * Every window stops at the byte budget. A window that holds a user turn also
@@ -420,44 +420,6 @@ type CompletedRunTurnFoldInfo<Row extends HistoryRow> = {
   readonly terminalAssistantIndex: number;
   readonly retainedAssistantIds: ReadonlySet<string>;
 };
-
-/**
- * Replies written right before a question, which clients keep visible beside it. A refused
- * question's are sent too: clients compare the full texts to decide whether those fold.
- */
-function questionLeadInReplyIds<Row extends HistoryRow>(
-  rows: ReadonlyArray<Row>,
-  onUnreadRow: ((row: Row) => void) | undefined,
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  for (const [index, row] of rows.entries()) {
-    if (row.item.type === "dynamic_tool" && row.item.status === "failed") {
-      if (row.item.workDetailsUnread === true) onUnreadRow?.(row);
-      if (!isQuestionToolName(row.item.toolName)) continue;
-    } else if (row.item.type !== "user_input_request") {
-      continue;
-    }
-    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-      const before = rows[cursor]!;
-      // Clients pair the text with the question across a notice or a steer.
-      if (before.item.type === "system_notice" || before.item.type === "user_message") continue;
-      if (before.item.type === "assistant_message") {
-        ids.add(String(before.sourceItemId));
-        continue;
-      }
-      if (before.item.type === "reasoning" || before.item.type === "checkpoint") continue;
-      // A message sent with send_to_user leads into the question like the text before it.
-      if (before.item.persistentOutput === true) continue;
-      if (before.item.type !== "dynamic_tool") break;
-      if (before.item.workDetailsUnread === true) {
-        onUnreadRow?.(before);
-        break;
-      }
-      if (!isQuestionToolName(before.item.toolName)) break;
-    }
-  }
-  return ids;
-}
 
 function computeCompletedRunTurnFoldInfo<Row extends HistoryRow>(
   items: ReadonlyArray<Row>,
