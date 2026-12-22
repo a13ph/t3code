@@ -1474,10 +1474,10 @@ export const make = Effect.gen(function* () {
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
     }
-    yield* Effect.promise(() =>
-      Promise.all(
-        abandonedKeeperHandles.map((handle) => closeKeeperThread(handle, { env: hostEnvironment })),
-      ),
+    yield* Effect.forEach(
+      abandonedKeeperHandles,
+      (handle) => Effect.promise(() => closeKeeperThread(handle, { env: hostEnvironment })),
+      { concurrency: "unbounded", discard: true },
     );
     const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
       Effect.mapError(

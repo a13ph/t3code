@@ -5586,7 +5586,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         .map((row) => row.detail)
         .filter((detail) => /^(SCAN|SEARCH) request\b/.test(detail));
       assert.isNotEmpty(requestLookups);
-      for (const lookup of requestLookups) assert.include(lookup, "thread_id=?");
+      for (const lookup of requestLookups) {
+        assert.include(lookup, "turn_items_stop_request_idx (thread_id=? AND run_id=?)");
+      }
       assert.lengthOf(older.projection.turnItems, 76);
       assert.lengthOf(older.projection.runs, 76);
       assert.strictEqual(older.projection.turnItems[0]?.ordinal, 850);

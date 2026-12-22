@@ -242,12 +242,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         yield* after.close;
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(
-            realQueryRunner,
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
+          Layer.mergeAll(realQueryRunner, IdAllocator.layer, McpProviderSessions.layer).pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
         ),
       ),
@@ -343,12 +339,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         yield* next.close;
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(
-            realQueryRunner,
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
+          Layer.mergeAll(realQueryRunner, IdAllocator.layer, McpProviderSessions.layer).pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
         ),
       ),
@@ -394,12 +386,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         assert.deepEqual(kept, { whileRunning: true, afterClose: false });
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(
-            realQueryRunner,
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
+          Layer.mergeAll(realQueryRunner, IdAllocator.layer, McpProviderSessions.layer).pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
         ),
       ),
