@@ -11,6 +11,7 @@ import {
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
+import { keeperSocketPath, keeperSpawnProcess } from "./ClaudeKeeperSpawn.ts";
 import {
   commandDescription,
   dynamicToolTitle,
@@ -1868,6 +1869,11 @@ export const makeClaudeQueryRunner = (
           ),
         },
       };
+      // t3-keeper owns the CLI, so it can outlive this server. A helper ends with its thread's agent.
+      const keeperSocket =
+        input.options.spawnClaudeCodeProcess || platform === "win32" || input.untracked
+          ? undefined
+          : keeperSocketPath(hostEnvironment);
       // The SDK can prepend a scope wrapper to native binaries; script entries run through node.
       const binaryPath = queryOptions.pathToClaudeCodeExecutable;
       const launch =
@@ -1879,6 +1885,8 @@ export const makeClaudeQueryRunner = (
               name: "claude",
               threadId: input.untracked ? undefined : input.threadId,
               env: queryOptions.env,
+              // The next server stops what is left in its own agents slice.
+              survivesRestart: keeperSocket !== undefined,
             });
       const options =
         launch === undefined || launch.args.length === 0
@@ -1918,18 +1926,35 @@ export const makeClaudeQueryRunner = (
             // Node can report "exit" before it has read the stderr the CLI wrote.
             let stderrDone = () => {};
             stderrClosed = new Promise((resolve) => (stderrDone = resolve));
-            const child = spawnClaudeProcessGroup(
+            const spawnLocal = (localOptions: ClaudeSpawnOptions) =>
+              spawnClaudeProcessGroup(
+                localOptions,
+                stopScope,
+                appendStderr,
+                stderrDone,
+                providerProcesses.register,
+                launchChild,
+              );
+            const spawnCli =
+              keeperSocket === undefined
+                ? spawnLocal
+                : keeperSpawnProcess({
+                    socketPath: keeperSocket,
+                    threadId: input.threadId,
+                    onStderr: appendStderr,
+                    onExit: (sigkill) => {
+                      stderrDone();
+                      stopScope?.(sigkill);
+                    },
+                    spawnLocal,
+                  });
+            const child = spawnCli(
               unit === undefined
                 ? {
                     ...spawnOptions,
                     env: { ...spawnOptions.env, [CLAUDE_CLI_MARKER_ENV]: cliId },
                   }
                 : spawnOptions,
-              stopScope,
-              appendStderr,
-              stderrDone,
-              providerProcesses.register,
-              launchChild,
             );
             if (unit !== undefined) {
               const hold = (pid: number) => runFork(agentScope.hold(unit, pid));
