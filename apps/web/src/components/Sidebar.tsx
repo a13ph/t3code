@@ -224,6 +224,8 @@ import {
   buildThreadJumpNumbers,
   resolveLastQueueThreadKey,
   resolveOldestWaitingThread,
+  parkThenMoveOn,
+  type ParkNavigation,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
@@ -1914,7 +1916,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadKey: string,
     coParkingKeys?: ReadonlySet<string>,
     wrap = true,
-  ): (() => void) | null => {
+  ): ParkNavigation | null => {
     if (readRouteThreadKey(router) !== threadKey) return null;
     const shell = threadByKeyRef.current.get(threadKey);
     const orderedKeys = orderedThreadKeysRef.current;
@@ -1939,7 +1941,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           });
     // Send-and-next, which does not wrap, always takes the next row.
     const opensOldestWaiting = wrap && afterSettleOrSnooze === "oldest_waiting";
-    return () => {
+    const go = () => {
       // Another client can delete, settle or snooze a candidate while the park is pending.
       const now = new Date().toISOString();
       const stillWaiting = (ref: ScopedThreadRef) => {
@@ -1969,13 +1971,42 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const nextRef = opensOldestWaiting
         ? oldestWaiting && scopeThreadRef(oldestWaiting.environmentId, oldestWaiting.id)
         : nextCardRefs.find(stillWaiting);
-      if (nextRef) navigateToThread(nextRef);
-      else if (shell) {
-        void handleNewThread(
+      if (nextRef) return navigateToThread(nextRef);
+      if (shell) {
+        return handleNewThread(
           readNewThreadProjectRef(scopeProjectRef(shell.environmentId, shell.projectId)),
         );
-      } else void router.navigate({ to: "/" });
+      }
+      return router.navigate({ to: "/" });
     };
+    return { go };
+  };
+
+  const parkAndMoveOn = async <R extends { readonly _tag: string }>(input: {
+    readonly threadRef: ScopedThreadRef;
+    readonly action: "settle" | "snooze";
+    readonly moveOn: ParkNavigation | null;
+    readonly park: () => Promise<R>;
+  }): Promise<R> => {
+    const threadKey = scopedThreadKey(input.threadRef);
+    const showsParked = () =>
+      shouldNavigateAfterThreadPark({
+        threadKey,
+        currentThreadKey: readRouteThreadKey(router),
+        action: input.action,
+        now: new Date().toISOString(),
+        thread: readThreadShell(input.threadRef),
+      });
+    if (input.moveOn) departRouteThread(threadKey);
+    const result = await parkThenMoveOn({
+      park: input.park,
+      moveOn: input.moveOn,
+      location: () => router.state.location.href,
+      showsParked,
+      returnToThread: () => navigateToThread(input.threadRef),
+    });
+    if (result._tag !== "Success" || !showsParked()) stayOnRouteThread(threadKey);
+    return result;
   };
 
   const attemptSettle = (
@@ -1986,36 +2017,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const threadKey = scopedThreadKey(threadRef);
       if (settlingThreadKeysRef.current.has(threadKey)) return;
       settlingThreadKeysRef.current.add(threadKey);
-      const navigateAfterSettle = planForwardNavigation(threadKey, opts.coSettlingKeys);
-      if (navigateAfterSettle) departRouteThread(threadKey);
-      const result = await settleThread(threadRef);
+      const result = await parkAndMoveOn({
+        threadRef,
+        action: "settle",
+        moveOn: planForwardNavigation(threadKey, opts.coSettlingKeys),
+        park: () => settleThread(threadRef),
+      });
       settlingThreadKeysRef.current.delete(threadKey);
-      if (result._tag === "Failure") {
-        stayOnRouteThread(threadKey);
-        if (!isAtomCommandInterrupted(result)) {
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: gt`Failed to settle thread`,
-              description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
-            }),
-          );
-        }
-        return;
-      }
-      if (
-        shouldNavigateAfterThreadPark({
-          threadKey,
-          currentThreadKey: readRouteThreadKey(router),
-          action: "settle",
-          now: new Date().toISOString(),
-          thread: readThreadShell(threadRef),
-        })
-      ) {
-        navigateAfterSettle?.();
-      } else {
-        stayOnRouteThread(threadKey);
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Failed to settle thread`,
+            description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+          }),
+        );
       }
     })();
   };
@@ -2023,10 +2040,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's settle handler in the module-level settleAndAdvance registry
   useEffect(() => registerSettleAndAdvance(attemptSettleStable), [attemptSettleStable]);
   // Send-and-next stops at the end of the list (new thread) instead of wrapping to the top.
-  const planNextThreadStable = useStableCallback(
-    (threadRef: ScopedThreadRef) =>
-      planForwardNavigation(scopedThreadKey(threadRef), undefined, false) ?? (() => {}),
-  );
+  const planNextThreadStable = useStableCallback((threadRef: ScopedThreadRef) => {
+    const next = planForwardNavigation(scopedThreadKey(threadRef), undefined, false);
+    return () => void next?.go();
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's list order in the module-level advanceToNextThread registry
   useEffect(() => registerAdvanceToNextThread(planNextThreadStable), [planNextThreadStable]);
   const settleThreads = (threadKeys: readonly string[]) => {
@@ -2872,23 +2889,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       switch (plan.kind) {
         case "settle": {
           settlingThreadKeysRef.current.add(activeKey);
-          const navigateAfterSettle = planForwardNavigation(activeKey);
-          if (navigateAfterSettle) departRouteThread(activeKey);
-          const settled = await run(settleThread(threadRef), gt`Failed to settle thread`).finally(
-            () => settlingThreadKeysRef.current.delete(activeKey),
-          );
-          if (
-            settled &&
-            shouldNavigateAfterThreadPark({
-              threadKey: activeKey,
-              currentThreadKey: readRouteThreadKey(router),
+          await run(
+            parkAndMoveOn({
+              threadRef,
               action: "settle",
-              now: new Date().toISOString(),
-              thread: readThreadShell(threadRef),
-            })
-          )
-            navigateAfterSettle?.();
-          else stayOnRouteThread(activeKey);
+              moveOn: planForwardNavigation(activeKey),
+              park: () => settleThread(threadRef),
+            }),
+            gt`Failed to settle thread`,
+          ).finally(() => settlingThreadKeysRef.current.delete(activeKey));
           return;
         }
         case "move-active":
@@ -2961,28 +2970,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return { status: "skipped" } as const;
     }
     snoozingThreadKeysRef.current.add(threadKey);
-    const navigateAfterSnooze = planForwardNavigation(threadKey, opts.coSnoozingKeys);
-    if (navigateAfterSnooze) departRouteThread(threadKey);
-    const result = await snoozeThread(threadRef, preset.snoozedUntil);
+    const result = await parkAndMoveOn({
+      threadRef,
+      action: "snooze",
+      moveOn: planForwardNavigation(threadKey, opts.coSnoozingKeys),
+      park: () => snoozeThread(threadRef, preset.snoozedUntil),
+    });
     snoozingThreadKeysRef.current.delete(threadKey);
     if (result._tag === "Failure") {
-      stayOnRouteThread(threadKey);
       return isAtomCommandInterrupted(result)
         ? ({ status: "interrupted" } as const)
         : ({ status: "failure", error: squashAtomCommandFailure(result) } as const);
-    }
-    if (
-      shouldNavigateAfterThreadPark({
-        threadKey,
-        currentThreadKey: readRouteThreadKey(router),
-        action: "snooze",
-        now: new Date().toISOString(),
-        thread: readThreadShell(threadRef),
-      })
-    ) {
-      navigateAfterSnooze?.();
-    } else {
-      stayOnRouteThread(threadKey);
     }
     return { status: "success" } as const;
   };
@@ -3269,12 +3267,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return;
       }
       if (clicked.value === "settle") {
+        // Cleared first: settling the open thread moves on at once and anchors the new row.
+        clearSelection();
         settleThreads(
           actionTargets.map((thread) =>
             scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
           ),
         );
-        clearSelection();
         return;
       }
       if (clicked.value === "mark-unread") {
