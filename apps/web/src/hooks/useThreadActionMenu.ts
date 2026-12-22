@@ -7,6 +7,11 @@ import {
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
+import { openThreadKeyDialog } from "../components/threadKeyDialogStore";
+import { shortcutLabelForCommand } from "../keybindings";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { primaryServerKeybindingsAtom } from "../state/server";
+import { commandForThread } from "../threadOpenKeys";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
   type AtomCommandResult,
@@ -161,6 +166,10 @@ export function useThreadActionMenu(input: {
         ...(groups ? { grouped: !!thread.group, groups } : {}),
         branch: thread.branch ?? null,
         isPinned: thread.pinnedAt != null,
+        openKeyLabel: shortcutLabelForCommand(
+          appAtomRegistry.get(primaryServerKeybindingsAtom),
+          commandForThread(threadRef),
+        ),
         isSettled: supports.settlement && thread.settledOverride === "settled",
         autoSettleEnabled: thread.autoSettleDisabledAt == null,
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
@@ -315,6 +324,9 @@ export function useThreadActionMenu(input: {
           return;
         case "rename":
           onStartRename?.();
+          return;
+        case "set-key":
+          openThreadKeyDialog(threadRef);
           return;
         case "regenerate-title": {
           if (isRegeneratingTitle) return;

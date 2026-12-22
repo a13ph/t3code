@@ -18,6 +18,7 @@ import {
   registerCommands,
   runMainWindowCommand,
 } from "../shortcuts/dispatcher";
+import { registerThreadOpenShortcuts } from "../shortcuts/threadOpenShortcuts";
 import { useQuietThreadShell } from "../state/entities";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
@@ -80,7 +81,7 @@ const MAIN_WINDOW_COMMANDS = [
  * A pop-out window's own keys and focus: moving between its areas, and the app-wide commands,
  * which run in the main window. The chat registers its thread's commands itself.
  */
-function startPopoutWindow(view: Window): () => void {
+function startPopoutWindow(view: Window, router: AppRouter): () => void {
   const commands: CommandHandlers = {};
   for (const command of MAIN_WINDOW_COMMANDS) {
     commands[command] = (event) => {
@@ -110,6 +111,7 @@ function startPopoutWindow(view: Window): () => void {
       { view, capture: true },
     ),
     registerOpenFavoriteEditorCommand(view),
+    registerThreadOpenShortcuts(router, { view }),
   ];
   return () => {
     for (const stop of stops) stop();
@@ -145,7 +147,7 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
     if (gone) closeThreadPopout(threadRef);
   }, [gone, threadRef]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the pop-out window's key scopes and area focus, and stops them when it closes
-  useEffect(() => startPopoutWindow(popout.window), [popout.window]);
+  useEffect(() => startPopoutWindow(popout.window, popoutRouter), [popout.window, popoutRouter]);
   const panelAnimations = usePanelAnimationSettings();
   const broadcasting = useBroadcastMode(popout.window);
   const composerRef = useRef<ChatComposerHandle | null>(null);

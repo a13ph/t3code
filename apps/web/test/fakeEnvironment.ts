@@ -527,7 +527,9 @@ const handlers: Record<string, (input: never) => unknown> = {
     return Effect.succeed({
       snapshotSequence: sequence,
       threads: requested
-        ? threads.filter((thread) => rootOf(thread) === rootOf(requested)).map(shellOf)
+        ? threads
+            .filter((thread) => !thread.deleted && rootOf(thread) === rootOf(requested))
+            .map(shellOf)
         : [],
     });
   },

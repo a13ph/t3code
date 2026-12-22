@@ -31,6 +31,8 @@ vi.mock(import("~/state/server"), async (original) => {
     { key: "mod+1", command: "thread.jump.1", when: "!previewFocus" },
     { key: "ctrl+e", command: "thread.next", when: "!terminalFocus" },
     { key: "ctrl+q", command: "thread.previous", when: "!terminalFocus" },
+    { key: "ctrl+alt+o", command: "thread.open.environment-render:thread-older" as never },
+    { key: "ctrl+alt+d", command: "thread.open.environment-render:thread-deleted" as never },
   ]);
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
@@ -72,4 +74,24 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
   input.focus();
   await userEvent.keyboard("{Meta>}1{/Meta}");
   expect(app.router.history.location.pathname).toBe(path(second.id));
+});
+
+it("opens a thread by its own key, also one the list leaves out, and reports a deleted one", async () => {
+  const open = threadWithHistory("thread-a", 1);
+  const older = { ...threadWithHistory("thread-older", 1), olderSettled: true as const };
+  const deleted = { ...threadWithHistory("thread-deleted", 1), deleted: true as const };
+  using _environment = installFakeEnvironment([open, older, deleted]);
+  await page.viewport(1400, 900);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${open.id}`);
+  const composer = page.getByTestId("composer-editor");
+  await userEvent.click(composer);
+  await userEvent.keyboard("{Control>}{Alt>}o{/Alt}{/Control}");
+  await expect.element(page.getByText("thread-older: question 0")).toBeVisible();
+  expect(app.router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${older.id}`);
+
+  await userEvent.click(composer);
+  await userEvent.keyboard("{Control>}{Alt>}d{/Alt}{/Control}");
+  await page.getByRole("button", { name: "Edit key…" }).click();
+  await expect.element(page.getByRole("dialog", { name: "Key for this thread" })).toBeVisible();
+  expect(app.router.history.location.pathname).not.toBe(`/${ENVIRONMENT_ID}/${deleted.id}`);
 });

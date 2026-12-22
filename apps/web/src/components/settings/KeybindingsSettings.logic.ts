@@ -1,3 +1,4 @@
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   STATIC_KEYBINDING_COMMANDS,
   type ClientSettings,
@@ -29,6 +30,7 @@ import {
 } from "../../keybindings";
 import { getKeyboardLayoutMap } from "@t3tools/shared/keyboardLayout";
 import { isMacPlatform } from "../../lib/utils";
+import { readThreadShell } from "../../state/entities";
 import { METRIC_OPTIONS, WINDOW_OPTIONS } from "../usage/usageShortcuts";
 
 // Rank every usage command; mixing rank and alphabetical comparisons makes order input-dependent.
@@ -677,6 +679,11 @@ export function commandLabel(
   const raw = String(command);
   if (raw.startsWith("thread.jump.")) {
     return resolve(msg`Thread: Jump: ${{ n: raw.slice("thread.jump.".length) }}`);
+  }
+  if (raw.startsWith("thread.open.")) {
+    const threadRef = parseScopedThreadKey(raw.slice("thread.open.".length));
+    const title = threadRef && readThreadShell(threadRef)?.title;
+    return resolve(msg`Thread: Open: ${{ title: title ?? threadRef?.threadId ?? raw }}`);
   }
   if (raw.startsWith("projectScope.jump.")) {
     return resolve(

@@ -9,6 +9,7 @@ import {
   FolderPlusIcon,
   GitBranchIcon,
   HashIcon,
+  KeyboardIcon,
   type LucideIcon,
   ListTreeIcon,
   UngroupIcon,
@@ -45,6 +46,7 @@ const ICONS: Record<string, LucideIcon> = {
   "folder-plus": FolderPlusIcon,
   "git-branch": GitBranchIcon,
   hash: HashIcon,
+  keyboard: KeyboardIcon,
   "mail-open": MailOpenIcon,
   "message-square": MessageSquareIcon,
   "message-square-plus": MessageSquarePlusIcon,
@@ -67,6 +69,7 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
+  "set-key": ["hotkey", "shortcut", "keybinding", "bind key"],
 };
 
 /** The open thread's menu actions (settle, pin, snooze, archive...) as palette rows. */
