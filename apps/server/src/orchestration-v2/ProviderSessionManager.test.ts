@@ -3333,7 +3333,8 @@ const wakeThreadId = ThreadId.make("thread-provider-session-manager-wakes");
 const wakeJob = {
   kind: "cron",
   jobId: "1a2b3c4d",
-  cron: "59 23 31 12 *",
+  // Daily: a recurring job due more than seven days after its creation counts as expired.
+  cron: "59 23 * * *",
   prompt: "say PING",
   recurring: true,
   createdAtMs: 0,
