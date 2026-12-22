@@ -675,6 +675,22 @@ export interface ProviderAdapterTurnInput {
     readonly threadId: ThreadId;
     readonly providerThreadId: ProviderThreadId;
   }) => Effect.Effect<number>;
+  /**
+   * Continue this run's provider turn in the process that outlived a server restart. Nothing is
+   * offered to the provider; its output after line `after` is replayed into the turn.
+   */
+  readonly reattach?: ProviderAdapterReattach;
+}
+
+export interface ProviderAdapterReattach {
+  /** The t3-keeper handle of the provider process. */
+  readonly handle: string;
+  /** The last output line the previous server acknowledged. */
+  readonly after: number;
+  /** The run's turn items so far, so new items take free ordinals and open tools keep theirs. */
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  /** What the adapter recorded about the turn when the server shut down. */
+  readonly adapterState: unknown;
 }
 
 export type ProviderAdapterResumeTurnInput = Omit<
@@ -861,7 +877,74 @@ export type ProviderAdapterSubagentOutcome = {
   readonly result: OrchestrationV2Subagent["result"];
 };
 
+/**
+ * A wakeup the agent scheduled inside its own process and that ends with it. The session manager
+ * hands it to the server before a release, and the server sends its prompt when it is due.
+ */
+export type ProviderAdapterPendingWake =
+  | {
+      readonly kind: "wakeup";
+      /** The tool call that scheduled it. */
+      readonly toolUseId: string;
+      readonly dueAtMs: number;
+      readonly prompt: string;
+      /** Its turn runs now; it is gone once that turn ends. */
+      readonly firing?: true;
+    }
+  | {
+      readonly kind: "cron";
+      /** The job id the agent's scheduler gave it. */
+      readonly jobId: string;
+      /** Five-field cron expression in the server's local time. */
+      readonly cron: string;
+      readonly prompt: string;
+      readonly recurring: boolean;
+      readonly createdAtMs: number;
+      /** The one fire time of a one-shot job; null for a recurring one. */
+      readonly dueAtMs: number | null;
+      /** A one-shot whose turn runs now; it is gone once that turn ends. */
+      readonly firing?: true;
+    };
+
+/** Where a provider process runs: the thread it serves and its native session. */
+export interface ProviderAdapterWakeRoute {
+  readonly threadId: ThreadId;
+  readonly providerThreadId: ProviderThreadId;
+  /** The provider's own session id, which a resumed process keeps. */
+  readonly nativeSessionId: string;
+}
+
+/** One provider thread of a live session, with the wakeups its process holds. */
+export interface ProviderAdapterWakeThread extends ProviderAdapterWakeRoute {
+  readonly wakes: ReadonlyArray<ProviderAdapterPendingWake>;
+  /** When this process last scheduled or stopped a wakeup; null if it never did. */
+  readonly lastWakeupCallAtMs: number | null;
+}
+
+/** What the session manager does when a process starts or ends outside a release. */
+export interface ProviderAdapterWakeEvents {
+  /** A process ended while its session stays open, so no process holds these wakeups any more. */
+  readonly orphaned: (thread: ProviderAdapterWakeThread) => Effect.Effect<void>;
+  /** A process started and resumes the native session, restoring its scheduled jobs. */
+  readonly processStarted: (route: ProviderAdapterWakeRoute) => Effect.Effect<void>;
+}
+
 export interface ProviderAdapterSessionRuntime {
+  /**
+   * Threads this session ran a process for, with the wakeups each process holds. Absent for
+   * providers whose wakeups do not end with their process.
+   */
+  readonly wakeThreads?: Effect.Effect<ReadonlyArray<ProviderAdapterWakeThread>>;
+  /**
+   * Scheduled jobs a resumed process restores by itself, handed back so that the next release
+   * accounts for them again.
+   */
+  readonly adoptWakes?: (
+    nativeSessionId: string,
+    wakes: ReadonlyArray<ProviderAdapterPendingWake>,
+  ) => Effect.Effect<void>;
+  /** Hands the runtime the handlers for its processes' wakeup events. */
+  readonly setWakeEvents?: (events: ProviderAdapterWakeEvents) => Effect.Effect<void>;
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly providerSessionId: ProviderSessionId;
