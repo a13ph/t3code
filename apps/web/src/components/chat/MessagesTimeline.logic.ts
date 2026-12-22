@@ -782,6 +782,7 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       text: string;
+      replacedReply?: { groupId: string; expanded: boolean };
     }
   | {
       kind: "home-widget";
