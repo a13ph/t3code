@@ -1191,6 +1191,45 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     );
   });
 
+  // A CLI in t3-keeper keeps the callback names of the server that started it, so a setting changed
+  // before a restart must not move them, and a name used for the other event must still work.
+  it("answers each hook event by its name, whatever the settings", async () => {
+    const stop = {
+      hook_event_name: "Stop" as const,
+      session_id: "native-thread-claude-hooks",
+      transcript_path: "/transcript.jsonl",
+      cwd: "/workspace",
+      stop_hook_active: false,
+    };
+    for (const deviceToolsAvailable of [false, true]) {
+      const { hooks } = ClaudeAdapter.makeClaudeQueryOptions({
+        modelSelection: {
+          instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+          model: "claude-opus-5-5",
+        },
+        nativeThreadId: "native-thread-claude-hooks",
+        resume: false,
+        cwd: "/workspace",
+        mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } },
+        deviceToolsAvailable,
+        onStop: () => Promise.resolve({ continue: false }),
+        environment: {},
+      });
+      const callbacks = Object.entries(hooks ?? {}).flatMap(([event, matchers]) =>
+        (matchers ?? []).flatMap((matcher) => matcher.hooks.map((hook) => ({ event, hook }))),
+      );
+      assert.deepEqual(
+        callbacks.map(({ event }) => event),
+        ["SubagentStart", "Stop"],
+      );
+      for (const { hook } of callbacks) {
+        assert.deepEqual(await hook(stop, undefined, { signal: new AbortController().signal }), {
+          continue: false,
+        });
+      }
+    }
+  });
+
   it.effect(
     "sends append launch arguments after T3 instructions and merges --settings with user tools",
     () =>
@@ -5165,6 +5204,61 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.skipIf(process.getuid === undefined)(
+    "emits what follows a Bash result while that call's output file search hangs",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const taskRoot = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-claude-stuck-tasks-",
+        });
+        const searching = yield* Deferred.make<void>();
+        const hangUnderTaskRoot = <A, E>(target: string, effect: Effect.Effect<A, E>) =>
+          target.startsWith(taskRoot)
+            ? Deferred.succeed(searching, undefined).pipe(Effect.andThen(Effect.never))
+            : effect;
+        const h = yield* makeClaudeHarness({
+          environment: { CLAUDE_CODE_TMPDIR: taskRoot },
+          fileSystem: {
+            ...fileSystem,
+            exists: (target) => hangUnderTaskRoot(target, fileSystem.exists(target)),
+            readDirectoryEntries: (target) =>
+              hangUnderTaskRoot(target, fileSystem.readDirectoryEntries(target)),
+          },
+        });
+        yield* h.startTurn("Run the tests.");
+        const id = "toolu-stuck-task-output";
+        yield* h.claude.emitAndWait(
+          F.assistantToolUse({ id, name: "Bash", input: { command: "vp test" } }),
+        );
+        yield* h.claude.emitAndWait(
+          F.taskStarted({
+            taskId: "task-stuck-task-output",
+            toolUseId: id,
+            description: "Run the tests",
+            isBackgrounded: false,
+            taskType: "local_bash",
+          }),
+        );
+        yield* Deferred.await(searching);
+
+        yield* h.claude.emitAndWait(
+          F.toolResult(
+            { toolUseId: id, content: "ok" },
+            { toolUseResult: { stdout: "ok", stderr: "", interrupted: false } },
+          ),
+        );
+        yield* h.claude.emitAndWait(F.assistantText("The tests pass."));
+        yield* h.finishTurn("The tests pass.");
+
+        assert.isTrue(
+          h.harness
+            .turnItems()
+            .some((i) => i.type === "assistant_message" && i.text === "The tests pass."),
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #61662 a failed Claude command records its exit code
   it.effect("records the exit code of a failed Claude Bash command", () =>
     Effect.gen(function* () {
@@ -7993,6 +8087,122 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
     ]);
     yield* h.awaitTerminal(1);
   });
+
+  // A turn whose ScheduleWakeup is pending; `fired` starts the turn that wakeup asked for.
+  const startPendingWakeupTurn = Effect.fnUntraced(function* (h: ClaudeHarness, fired: boolean) {
+    const orphaned = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterWakeThread>();
+    const resumed: Array<ProviderAdapter.ProviderAdapterWakeRoute> = [];
+    yield* h.runtime.setWakeEvents!({
+      orphaned: (thread) => Queue.offer(orphaned, thread).pipe(Effect.asVoid),
+      processStarted: (route) =>
+        Effect.sync(() => {
+          resumed.push(route);
+        }),
+    });
+    const now = yield* DateTime.now;
+    yield* h.startTurn("/loop check the deploy");
+    yield* h.claude.emitAndWait(F.init());
+    for (const frame of scheduleWakeupFrames({
+      toolUseId: "toolu_schedule_wakeup_1",
+      toolInput: { delaySeconds: 60, prompt: "check the deploy", reason: "poll" },
+      scheduledFor: DateTime.toEpochMillis(now) + 60_000,
+    })) {
+      yield* h.claude.emitAndWait(frame);
+    }
+    if (fired) {
+      yield* h.claude.emitAndWait(
+        F.raw({
+          type: "command_lifecycle",
+          command_uuid: "00000000-0000-4000-8000-000000026001",
+          state: "started",
+          wakeup_source: "schedule_wakeup",
+          uuid: "00000000-0000-4000-8000-000000026002",
+          session_id: NATIVE_SESSION,
+        }),
+      );
+    }
+    return { orphaned, resumed };
+  });
+
+  const heldWakes = (h: ClaudeHarness) =>
+    h.runtime.wakeThreads!.pipe(Effect.map((threads) => threads.flatMap((t) => t.wakes)));
+
+  it.effect.each([
+    { fired: false, handedOver: 1 },
+    { fired: true, handedOver: 0 },
+  ] as const)(
+    "a Stopped turn hands over its pending ScheduleWakeup, but not the one it ran for (fired=$fired)",
+    ({ fired, handedOver }) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const { orphaned } = yield* startPendingWakeupTurn(h, fired);
+        const running = yield* h.harness.awaitEventOf(
+          "provider_turn.updated",
+          (e) => e.providerTurn.status === "running",
+        );
+        yield* h.runtime.interruptTurn({
+          providerThread: h.lastProviderThread(),
+          providerTurnId: running.providerTurn.id,
+          requestRuntimeRestart: true,
+        });
+        yield* h.awaitTerminal(1);
+        assert.equal(yield* Queue.size(orphaned), handedOver);
+        assert.deepEqual(yield* heldWakes(h), []);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("a Stop of idle background work ends its ScheduleWakeup for good", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const { orphaned } = yield* startPendingWakeupTurn(h, false);
+      const settled = yield* h.finishTurn("Looping.");
+      assert.lengthOf(yield* heldWakes(h), 1);
+      yield* h.runtime.interruptTurn({
+        providerThread: h.lastProviderThread(),
+        providerTurnId: settled.providerTurnId,
+        requestRuntimeRestart: true,
+      });
+      assert.equal(yield* Queue.size(orphaned), 0);
+      assert.deepEqual(yield* heldWakes(h), []);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("a crash hands over the wakeup it cut short, and the next CLI resumes its jobs", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const { orphaned, resumed } = yield* startPendingWakeupTurn(h, true);
+      assert.deepEqual(resumed, []);
+      yield* h.claude.endStream;
+      const handedOver = yield* Queue.take(orphaned);
+      assert.deepEqual(
+        handedOver.wakes.map((wake) => [wake.kind, wake.prompt, wake.firing]),
+        [["wakeup", "check the deploy", true]],
+      );
+      yield* h.awaitTerminal(1);
+      yield* h.startTurn("Go on.", { nativeThreadHasTurns: true });
+      assert.deepEqual(resumed, [
+        {
+          threadId: h.threadId,
+          providerThreadId: h.providerThread.id,
+          nativeSessionId: NATIVE_SESSION,
+        },
+      ]);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("a closing session hands nothing over, since its release parks what it holds", () =>
+    Effect.gen(function* () {
+      const orphaned = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const h = yield* makeClaudeHarness();
+          const recorded = yield* startPendingWakeupTurn(h, false);
+          assert.lengthOf(yield* heldWakes(h), 1);
+          return recorded.orphaned;
+        }),
+      );
+      assert.equal(yield* Queue.size(orphaned), 0);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 
   const rosterEvents = (h: ClaudeHarness) =>
     h.harness

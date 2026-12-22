@@ -23,6 +23,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { ATTRIBUTION_TURN_ITEM_TYPES, turnAttribution } from "./turnAttribution.ts";
 
 // Git processes are already capped server-wide; this keeps one thread from taking every slot.
 const REPOSITORY_CAPTURE_CONCURRENCY = 6;
@@ -135,6 +136,16 @@ export const layer: Layer.Layer<
         repositoryScopes.length === 0
           ? undefined
           : yield* checkpoints.nestedScopePaths([scope, ...repositoryScopes]);
+      // Another chat, a sync or a checkout can rewrite the folder mid-turn; only this run's
+      // tool calls say which changes are its own.
+      const attribution = sideChat
+        ? null
+        : turnAttribution(
+            (yield* projections.getThreadRecords(input.threadId, ["turnItems"], {
+              turnItemRunIds: [run.id],
+              turnItemTypes: ATTRIBUTION_TURN_ITEM_TYPES,
+            })).turnItems,
+          );
       const excluded = (target: OrchestrationV2CheckpointScope) => {
         const excludePaths = nested?.get(target.id);
         return excludePaths === undefined ? {} : { excludePaths };
@@ -157,6 +168,7 @@ export const layer: Layer.Layer<
           capturedAt,
           forceMissing: sideChat,
           capturesBeforeLock,
+          attribution,
           ...excluded(scope),
         });
         return { threadStartCheckpoint, baselineCheckpoint, checkpoint };
@@ -192,6 +204,7 @@ export const layer: Layer.Layer<
           capturedAt,
           baselineCapturedAt: run.requestedAt,
           baselineRecorded: context.repositoryScopesWithBaseline.includes(target.id),
+          attribution,
           ...excluded(target),
         });
         // Only a repository with something to show is recorded, so the rest cost no events,

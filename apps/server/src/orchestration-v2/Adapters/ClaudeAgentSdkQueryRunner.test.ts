@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the fake CLI and its leftover child are real processes.
+// oxlint-disable effecttsgo/process-env-in-effect -- the keeper tests set T3_KEEPER_SOCKET for the runner they open.
 import type * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
@@ -16,8 +17,10 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -41,6 +44,15 @@ import {
   selectMarkedMacOsDescendants,
   spawnClaudeProcessGroup,
 } from "./ClaudeAdapter.ts";
+import {
+  detachKeeperChildren,
+  keeperSocketPath,
+  keeperSpawnProcess,
+} from "./ClaudeKeeperSpawn.ts";
+// @ts-ignore - plain ESM without types
+import { startKeeper } from "../../t3Keeper/keeper.mjs";
+// @ts-ignore - plain ESM without types
+import { KeeperProcess, request as keeperRequest } from "../../t3Keeper/shim.mjs";
 
 const FORK_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -543,7 +555,7 @@ function fakeClaudeCli(script: string): string {
   return cli;
 }
 
-const openFakeCli = (cli: string) =>
+const openFakeCli = (cli: string, extra: Pick<ClaudeSdk.Options, "canUseTool"> = {}) =>
   Effect.gen(function* () {
     const runner = yield* ClaudeAgentSdkQueryRunner;
     return yield* runner.open({
@@ -555,9 +567,35 @@ const openFakeCli = (cli: string) =>
         tools: [],
         permissionMode: "default",
         pathToClaudeCodeExecutable: cli,
+        ...extra,
       },
     });
   });
+
+/** A status line the SDK yields as a message, quoted for a shell `printf`. */
+const statusLine = (uuid: string) =>
+  `'{"type":"system","subtype":"status","status":null,"session_id":"s","uuid":"${uuid}"}'`;
+
+/** A session state the SDK keeps to itself, quoted for a shell `printf`. */
+const HOST_ONLY_STATE_LINE = `'{"type":"system","subtype":"session_state_changed","state":"running","sdk_host_only":true,"session_id":"s","uuid":"s1"}'`;
+
+/** A can_use_tool control request, quoted for a shell `printf`. */
+const permissionLine = (requestId: string) =>
+  `'{"type":"control_request","request_id":"${requestId}","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"true"},"tool_use_id":"toolu_${requestId}"}}'`;
+
+/** Resolves with the first line number acknowledged to the keeper. */
+const spyFirstKeeperAck = Effect.gen(function* () {
+  const first = yield* Deferred.make<number>();
+  const ack = vi.spyOn(KeeperProcess.prototype, "ack").mockImplementation(function (
+    this: { _request: (msg: unknown) => Promise<unknown> },
+    after: number,
+  ) {
+    Deferred.doneUnsafe(first, Exit.succeed(after));
+    return this._request({ op: "ack", after });
+  });
+  yield* Effect.addFinalizer(() => Effect.sync(() => ack.mockRestore()));
+  return Deferred.await(first);
+});
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI process", () => {
   const scopes = HostProcess.Platform.defaultValue() === "linux" ? [false, true] : [false];
@@ -695,6 +733,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
   // The leftover child holds a FIFO open; its death produces EOF without polling.
   it.effect("stops what the CLI left running when the session closes", () =>
     Effect.gen(function* () {
+      yield* keeperSocketEnv(undefined);
       const cli = fakeClaudeCli(
         [
           'dir=$(dirname "$0")',
@@ -1166,5 +1205,281 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       yield* Effect.promise(() => agentReleased);
       assert.equal(runningAgents, 0);
     }).pipe(Effect.provide(runner));
+  });
+});
+
+/** Sets T3_KEEPER_SOCKET, or unsets it, while the test runs. */
+function keeperSocketEnv(value: string | undefined) {
+  return Effect.acquireRelease(
+    Effect.sync(() => {
+      const previous = process.env.T3_KEEPER_SOCKET;
+      if (value === undefined) delete process.env.T3_KEEPER_SOCKET;
+      else process.env.T3_KEEPER_SOCKET = value;
+      return previous;
+    }),
+    (previous) =>
+      Effect.sync(() => {
+        if (previous === undefined) delete process.env.T3_KEEPER_SOCKET;
+        else process.env.T3_KEEPER_SOCKET = previous;
+      }),
+  );
+}
+
+/** A keeper serving a fresh socket, named in T3_KEEPER_SOCKET while the test runs. */
+const keeperSocket = Effect.gen(function* () {
+  const { keeper } = yield* Effect.acquireRelease(
+    Effect.promise(async () => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-keeper-"));
+      const keeper = await startKeeper({
+        socketPath: NodePath.join(dir, "keeper.sock"),
+        log: () => {},
+      });
+      return { keeper, dir };
+    }),
+    ({ keeper, dir }) =>
+      Effect.promise(async () => {
+        await keeper.close();
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }),
+  );
+  yield* keeperSocketEnv(keeper.socketPath);
+  return { keeper };
+});
+
+/** Resolves once the fake CLI opened the FIFO `name` in its directory for writing. */
+function fifoOpened(cli: string, name: string) {
+  const fifo = NodePath.join(NodePath.dirname(cli), name);
+  NodeChildProcess.execFileSync("mkfifo", [fifo]);
+  const stream = NodeFS.createReadStream(fifo);
+  stream.resume();
+  return {
+    opened: new Promise<void>((resolve) => stream.once("open", () => resolve())),
+    closed: new Promise<void>((resolve) => stream.once("close", () => resolve())),
+  };
+}
+
+/** One process in the keeper's reply to `list`. */
+interface KeeperListEntry {
+  readonly handle: string;
+  readonly name: string;
+  readonly alive: boolean;
+  readonly attached: boolean;
+  readonly acked: number;
+}
+
+/** The processes the keeper at `socketPath` holds. */
+const listKeeper = (socketPath: string) =>
+  Effect.promise((): Promise<{ readonly handles: ReadonlyArray<KeeperListEntry> }> =>
+    keeperRequest(socketPath, { op: "list" }),
+  );
+
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI in t3-keeper", () => {
+  // The CLI does not get T3_KEEPER_SOCKET: a nested T3 server or test run
+  // would otherwise spawn its own CLIs into the outer keeper.
+  it.effect("runs the CLI as a child of the keeper, named after the thread", () =>
+    Effect.gen(function* () {
+      const { keeper } = yield* keeperSocket;
+      const cli = fakeClaudeCli(
+        [
+          'echo "${T3_KEEPER_SOCKET-unset}" > "$(dirname "$0")/socket-env"',
+          'exec 3> "$(dirname "$0")/started"',
+          "cat > /dev/null",
+        ].join("\n"),
+      );
+      const started = fifoOpened(cli, "started");
+      const session = yield* openFakeCli(cli);
+      yield* Effect.promise(() => started.opened);
+      const list = yield* listKeeper(keeper.socketPath);
+      assert.deepEqual(
+        list.handles.map((h) => [h.name, h.alive]),
+        [["thread-fake-cli", true]],
+      );
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(NodePath.dirname(cli), "socket-env"), "utf8").trim(),
+        "unset",
+      );
+      yield* session.close;
+      yield* Effect.promise(() => started.closed);
+    }).pipe(Effect.provide(realQueryRunner)),
+  );
+
+  it.effect("leaves the CLI running in the keeper when shutdown detached it", () =>
+    Effect.gen(function* () {
+      const { keeper } = yield* keeperSocket;
+      const cli = fakeClaudeCli('exec 3> "$(dirname "$0")/started"; cat > /dev/null');
+      const started = fifoOpened(cli, "started");
+      const session = yield* openFakeCli(cli);
+      yield* Effect.promise(() => started.opened);
+      assert.equal(detachKeeperChildren(), 1);
+      yield* session.close;
+      const list = yield* listKeeper(keeper.socketPath);
+      assert.deepEqual(
+        list.handles.map((h) => [h.name, h.alive, h.attached]),
+        [["thread-fake-cli", true, false]],
+      );
+      yield* Effect.promise(() =>
+        keeperRequest(keeper.socketPath, { op: "close", handle: list.handles[0]!.handle }),
+      );
+      yield* Effect.promise(() => started.closed);
+    }).pipe(Effect.provide(realQueryRunner)),
+  );
+
+  // The keeper may drop a line only once T3 holds what it carried. Lines the SDK consumes itself
+  // (a host-only state and keep_alive here) yield no message, so the n-th message is not the n-th
+  // line, and handling one message acks through its own line, not through the last one delivered.
+  it.effect("acks the line of the handled message, not the lines after it", () =>
+    Effect.gen(function* () {
+      const { keeper } = yield* keeperSocket;
+      const cli = fakeClaudeCli(
+        `printf '%s\\n' ${statusLine("u1")} ${HOST_ONLY_STATE_LINE} '{"type":"keep_alive"}' ${statusLine("u2")} ${statusLine("u3")}; cat > /dev/null`,
+      );
+      const acks: number[] = [];
+      const firstAck = Promise.withResolvers<void>();
+      const ack = vi.spyOn(KeeperProcess.prototype, "ack").mockImplementation(function (
+        this: { _request: (msg: unknown) => Promise<unknown> },
+        after: number,
+      ) {
+        acks.push(after);
+        firstAck.resolve();
+        return this._request({ op: "ack", after });
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => ack.mockRestore()));
+      const session = yield* openFakeCli(cli);
+      // Ending the stream would close the CLI, so it is read into a queue.
+      const received = yield* Queue.unbounded<ClaudeSdk.SDKMessage>();
+      yield* session.messages.pipe(
+        Stream.runForEach((message) => Queue.offer(received, message)),
+        Effect.forkScoped,
+      );
+      const messages = [
+        yield* Queue.take(received),
+        yield* Queue.take(received),
+        yield* Queue.take(received),
+      ];
+      assert.deepEqual(
+        messages.map((message): string | undefined => message.uuid),
+        ["u1", "u2", "u3"],
+      );
+      session.keeper?.handled(messages[1]!);
+      assert.deepEqual(acks, []);
+      yield* Effect.promise(() => firstAck.promise);
+      assert.deepEqual(acks, [4]);
+      const list = yield* listKeeper(keeper.socketPath);
+      assert.equal(list.handles[0]?.acked, 4);
+      yield* session.close;
+    }).pipe(Effect.provide(realQueryRunner)),
+  );
+
+  // A permission prompt is a control request the SDK answers itself. Once
+  // answered, its line must be acked even when no message follows it (a long
+  // Bash call), or a restart replays it and asks for the tool a second time.
+  it.effect("acks a permission prompt once the SDK answered it", () =>
+    Effect.gen(function* () {
+      yield* keeperSocket;
+      const cli = fakeClaudeCli(
+        [
+          `printf '%s\\n' ${statusLine("u1")} ${permissionLine("perm-1")}`,
+          'while read -r line; do case "$line" in *control_response*perm-1*) break;; esac; done',
+          `printf '%s\\n' ${statusLine("u2")}`,
+          "cat > /dev/null",
+        ].join("\n"),
+      );
+      const firstAck = yield* spyFirstKeeperAck;
+      const session = yield* openFakeCli(cli, {
+        canUseTool: async () => ({ behavior: "allow", updatedInput: {} }),
+      });
+      const received = yield* Queue.unbounded<ClaudeSdk.SDKMessage>();
+      yield* session.messages.pipe(
+        Stream.runForEach((message) => Queue.offer(received, message)),
+        Effect.forkScoped,
+      );
+      const u1 = yield* Queue.take(received);
+      // The CLI prints u2 only after it read the answer.
+      assert.equal((yield* Queue.take(received)).uuid, "u2");
+      session.keeper?.handled(u1);
+      assert.equal(yield* firstAck, 2);
+      yield* session.close;
+    }).pipe(Effect.provide(realQueryRunner)),
+  );
+
+  it.effect("holds the ack below a permission prompt nobody answered", () =>
+    Effect.gen(function* () {
+      yield* keeperSocket;
+      const cli = fakeClaudeCli(
+        `printf '%s\\n' ${statusLine("u1")} ${permissionLine("perm-2")} ${statusLine("u2")}; cat > /dev/null`,
+      );
+      const firstAck = yield* spyFirstKeeperAck;
+      const session = yield* openFakeCli(cli, {
+        canUseTool: () => new Promise<never>(() => {}),
+      });
+      const received = yield* Queue.unbounded<ClaudeSdk.SDKMessage>();
+      yield* session.messages.pipe(
+        Stream.runForEach((message) => Queue.offer(received, message)),
+        Effect.forkScoped,
+      );
+      yield* Queue.take(received);
+      // Handling u2 settles u1 before it, but not the open prompt between.
+      session.keeper?.handled(yield* Queue.take(received));
+      assert.equal(yield* firstAck, 1);
+      yield* session.close;
+    }).pipe(Effect.provide(realQueryRunner)),
+  );
+
+  it.effect("stops what the CLI left running when the session closes", () =>
+    Effect.gen(function* () {
+      yield* keeperSocket;
+      const cli = fakeClaudeCli(
+        [
+          'dir=$(dirname "$0")',
+          'sleep 600 > "$dir/alive" &',
+          'echo $! > "$dir/leftover.pid"',
+          "cat > /dev/null",
+        ].join("\n"),
+      );
+      const dir = NodePath.dirname(cli);
+      const leftover = fifoOpened(cli, "alive");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(Number(NodeFS.readFileSync(NodePath.join(dir, "leftover.pid"), "utf8")));
+          } catch {}
+          NodeFS.rmSync(dir, { recursive: true, force: true });
+        }),
+      );
+      const session = yield* openFakeCli(cli);
+      yield* Effect.promise(() => leftover.opened);
+      yield* session.close;
+      yield* Effect.promise(() => leftover.closed);
+    }).pipe(Effect.provide(realQueryRunner)),
+  );
+
+  it.effect("spawns the CLI itself when the keeper socket is gone", () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-keeper-gone-"));
+      const keeper = keeperSpawnProcess({
+        socketPath: NodePath.join(dir, "keeper.sock"),
+        threadId: ThreadId.make("thread-no-keeper"),
+        connectRetryMs: 0,
+        spawnLocal: (options) => spawnClaudeProcessGroup(options),
+      });
+      const cli = fakeClaudeCli('exec 3> "$(dirname "$0")/started"; cat > /dev/null');
+      const started = fifoOpened(cli, "started");
+      const child = keeper.spawn({
+        command: cli,
+        args: [],
+        cwd: dir,
+        env: { ...process.env },
+        // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- The CLI exits when its stdin ends; aborting on test teardown would race that exit.
+        signal: new AbortController().signal,
+      });
+      yield* Effect.promise(() => started.opened);
+      child.stdin.end();
+      yield* Effect.promise(() => started.closed);
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }),
+  );
+
+  it("leaves the SDK's own spawn in place without T3_KEEPER_SOCKET", () => {
+    assert.isUndefined(keeperSocketPath({ XDG_RUNTIME_DIR: "/tmp/a" }));
   });
 });

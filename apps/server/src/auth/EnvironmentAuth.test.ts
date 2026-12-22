@@ -366,6 +366,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           _tag: "ServerAuthInvalidCredentialError",
           credentialFailureReason: "session_expired",
         });
+        // Nothing renews a bearer session, so it stays valid for ten years instead.
+        const stillPaired = yield* serverAuth.authenticateHttpRequest(
+          makeBearerRequest(bearer.access_token),
+        );
+        expect(stillPaired.scopes).toEqual(["orchestration:read"]);
+        yield* TestClock.adjust("3650 days");
         expect(
           yield* serverAuth
             .authenticateHttpRequest(makeBearerRequest(bearer.access_token))
