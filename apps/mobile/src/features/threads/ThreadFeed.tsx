@@ -2371,7 +2371,7 @@ function renderFeedEntry(
     readonly workflowOpening: WorkflowOpening | null;
     readonly m: ReturnType<typeof useMessages>;
   },
-) {
+): ReactNode {
   const entry = info.item;
   const { markdownStyles, iconSubtleColor, userBubbleColor, m } = props;
 
