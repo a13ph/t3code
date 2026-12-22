@@ -46,6 +46,7 @@ import { isProcessAlive } from "../../serverRuntimeState.ts";
 import type * as PortScanner from "../../preview/PortScanner.ts";
 import { claudeLaunchArgParseOptions } from "../../provider/Drivers/ClaudeSkills.ts";
 import type * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
+import { detachKeeperChildren } from "./ClaudeKeeperSpawn.ts";
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
 /** The query exited before the turn attached, so the prompt was never offered. */
@@ -192,10 +193,31 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
+  /** Attach to the thread's CLI in t3-keeper instead of starting one. */
+  readonly reattach?: {
+    readonly handle: string;
+    readonly after: number;
+  } & Partial<ClaudeKeptCli>;
+}
+
+/** What outlives a CLI in t3-keeper and the server that started it has to clean up. */
+interface ClaudeKeptCli {
+  /** Marks the CLI's descendants in their environment. */
+  readonly cliId: string;
+  /** The systemd scope it runs in. */
+  readonly unit?: string | undefined;
 }
 
 export interface ClaudeAgentSdkQuerySession {
   readonly messages: Stream.Stream<SDKMessage, ClaudeAgentSdkQueryRunnerError>;
+  /** Present only for a CLI in t3-keeper. */
+  readonly keeper?: {
+    /** Called once a message from `messages` is handled; the keeper may then drop its line. */
+    readonly handled: (message: SDKMessage) => void;
+    /** Called before a prompt is offered: the result says whether the CLI has it by now. */
+    readonly trackPrompt: (uuid: string) => () => boolean;
+    readonly cli: ClaudeKeptCli;
+  };
   readonly offer: (
     message: SDKUserMessage,
     onQueued?: () => void,
@@ -395,6 +417,19 @@ export const layerQueryRunner: Layer.Layer<
       );
     }
     let loaded: ClaudeAgentSdkQueryRunnerShape | undefined;
+    // Ahead of the listener that starts the shutdown, so the sessions it closes find their CLIs
+    // detached and leave them running in t3-keeper.
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        process.prependListener("SIGINT", detachKeeperChildren);
+        process.prependListener("SIGTERM", detachKeeperChildren);
+      }),
+      () =>
+        Effect.sync(() => {
+          process.off("SIGINT", detachKeeperChildren);
+          process.off("SIGTERM", detachKeeperChildren);
+        }),
+    );
 
     const cache = yield* Cache.makeWith(
       (_key: "runner") =>

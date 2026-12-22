@@ -19013,6 +19013,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               "thread-title.generate",
               "provider-turn.start",
               "provider-turn.restart",
+              "provider-turn.reattach",
               "provider-thread.rollback",
             ],
             reason: "Thread deleted.",

@@ -1191,6 +1191,45 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     );
   });
 
+  // A CLI in t3-keeper keeps the callback names of the server that started it, so a setting changed
+  // before a restart must not move them, and a name used for the other event must still work.
+  it("answers each hook event by its name, whatever the settings", async () => {
+    const stop = {
+      hook_event_name: "Stop" as const,
+      session_id: "native-thread-claude-hooks",
+      transcript_path: "/transcript.jsonl",
+      cwd: "/workspace",
+      stop_hook_active: false,
+    };
+    for (const deviceToolsAvailable of [false, true]) {
+      const { hooks } = ClaudeAdapter.makeClaudeQueryOptions({
+        modelSelection: {
+          instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+          model: "claude-opus-5-5",
+        },
+        nativeThreadId: "native-thread-claude-hooks",
+        resume: false,
+        cwd: "/workspace",
+        mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } },
+        deviceToolsAvailable,
+        onStop: () => Promise.resolve({ continue: false }),
+        environment: {},
+      });
+      const callbacks = Object.entries(hooks ?? {}).flatMap(([event, matchers]) =>
+        (matchers ?? []).flatMap((matcher) => matcher.hooks.map((hook) => ({ event, hook }))),
+      );
+      assert.deepEqual(
+        callbacks.map(({ event }) => event),
+        ["SubagentStart", "Stop"],
+      );
+      for (const { hook } of callbacks) {
+        assert.deepEqual(await hook(stop, undefined, { signal: new AbortController().signal }), {
+          continue: false,
+        });
+      }
+    }
+  });
+
   it.effect(
     "sends append launch arguments after T3 instructions and merges --settings with user tools",
     () =>

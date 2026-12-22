@@ -755,6 +755,13 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
+  /** The run is already running in a provider process that outlived a restart. */
+  readonly reattach?: ProviderAdapter.ProviderAdapterReattach;
+  /**
+   * A reattached run's native subagent rows from before the restart. The open ones are tracked as
+   * if this server had ingested their events, so the run waits on them and ends them with it.
+   */
+  readonly reattachedSubagents?: ReadonlyArray<OrchestrationV2Subagent>;
 }
 
 type RunBaselineInput = Pick<
@@ -1373,7 +1380,7 @@ export const layer: Layer.Layer<
             ? {}
             : { restartContinuation: true }),
         } satisfies ProviderUsageAnalytics.ProviderTurnAnalyticsContext;
-        if (input.attempt.reason === "initial") {
+        if (input.attempt.reason === "initial" && input.reattach === undefined) {
           yield* turnAnalytics.runStarted({
             runId: input.run.id,
             driver: input.providerThread.driver,
@@ -1433,13 +1440,45 @@ export const layer: Layer.Layer<
         const providerThreadOwnerLost = yield* Ref.make(false);
         const pendingBackgroundProviderTurns = new Set<ProviderTurnId>();
         const activeChildProviderTurns = yield* Ref.make<ReadonlySet<ProviderTurnId>>(new Set());
-        const activeChildSubagents = yield* Ref.make<ReadonlyMap<NodeId, ThreadId>>(new Map());
+        const reattachedOpenSubagents = (input.reattachedSubagents ?? []).filter(
+          (subagent) => !isSettledSubagentStatus(subagent.status),
+        );
+        const activeChildSubagents = yield* Ref.make<ReadonlyMap<NodeId, ThreadId>>(
+          new Map(reattachedOpenSubagents.map((subagent) => [subagent.id, subagent.threadId])),
+        );
         const activeBackgroundTurnItems = yield* Ref.make<
           ReadonlySet<OrchestrationV2TurnItem["id"]>
         >(new Set(inheritedBackgroundTurnItemsById.keys()));
-        const openRunOwnedSubagents = yield* Ref.make(emptyOpenRunOwnedSubagentProjection());
+        const openRunOwnedSubagents = yield* Ref.make<OpenRunOwnedSubagentProjection>({
+          ...emptyOpenRunOwnedSubagentProjection(),
+          subagents: new Map(reattachedOpenSubagents.map((subagent) => [subagent.id, subagent])),
+          turnItems: new Map(
+            (input.reattach?.turnItems ?? []).flatMap((item) =>
+              item.type === "subagent" &&
+              item.origin === "provider_native" &&
+              item.runId === input.run.id &&
+              !isSettledTurnItemStatus(item.status)
+                ? [[item.subagentId, item] as const]
+                : [],
+            ),
+          ),
+          linkedChildThreadIds: new Set(
+            (input.reattachedSubagents ?? []).flatMap((subagent) =>
+              subagent.childThreadId === null ? [] : [subagent.childThreadId],
+            ),
+          ),
+        });
         // Open tool calls on the root thread, to end from their stored rows if the runtime is lost.
-        const openRootToolCalls = new Set<TurnItemId>();
+        const openRootToolCalls = new Set<TurnItemId>(
+          (input.reattach?.turnItems ?? []).flatMap((item) =>
+            item.runId === input.run.id &&
+            item.threadId === input.run.threadId &&
+            processBoundToolCallTypes.has(item.type) &&
+            !isSettledTurnItemStatus(item.status)
+              ? [item.id]
+              : [],
+          ),
+        );
         // The last stored root snapshot still reports background work, by flag or task roster.
         let rootSnapshotPendingWork = false;
         // Owned child threads whose last snapshot reported pending work, such as a queued native
@@ -2689,8 +2728,11 @@ export const layer: Layer.Layer<
           ...(input.readLatestProviderTurnOrdinal === undefined
             ? {}
             : { readLatestProviderTurnOrdinal: input.readLatestProviderTurnOrdinal }),
+          ...(input.reattach === undefined ? {} : { reattach: input.reattach }),
         };
+        // A reattached /compact already runs in its process.
         const compact =
+          input.reattach === undefined &&
           input.message.attachments.length === 0 &&
           input.message.text.trim().toLowerCase() === "/compact";
         const { message: _message, ...resumeInput } = turnInput;
@@ -2740,7 +2782,7 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+        const started = Effect.andThen(shouldStart, startTurn).pipe(
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
@@ -2750,6 +2792,26 @@ export const layer: Layer.Layer<
               Effect.forkDetach,
             ),
           ),
+        );
+        if (input.reattach !== undefined) {
+          // The caller writes a failed reattach off as a restart would, so the run can be continued.
+          return yield* started.pipe(
+            Effect.catchCause((cause) =>
+              Fiber.interrupt(providerEventFiber).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new RunExecutionStartError({
+                      commandId: input.commandId,
+                      runId: input.run.id,
+                      cause: { start: cause },
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+        yield* started.pipe(
           Effect.catchCause((cause) =>
             Effect.logError("orchestration V2 provider turn start failed", {
               runId: input.run.id,
