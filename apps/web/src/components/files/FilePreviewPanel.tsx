@@ -1992,6 +1992,7 @@ function FilePreviewPanelContent({
               enableShortcut={openInShortcutEnabled}
               openInCwd={absolutePath}
               openInCwdIsFile={file.isFile}
+              threadId={threadRef.threadId}
               compact
               fileManagerAction={fileManagerAction}
             />
