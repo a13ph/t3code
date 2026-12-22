@@ -14,6 +14,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
   ServerSettingsError,
   type ThreadToolOverrides,
@@ -3360,14 +3361,20 @@ const makeWakeSession = Effect.fn("makeWakeSession")(function* () {
       return ClaudeWakeParkingService.ClaudeWakeParking.of({
         ...parking,
         parkBeforeRelease: (threads) =>
-          parking.parkBeforeRelease(threads).pipe(
-            Effect.tap((rows) =>
-              Ref.update(parkedJobs, (seen) => [...seen, ...rows.map((row) => row.jobId ?? "")]),
+          parking
+            .parkBeforeRelease(threads)
+            .pipe(
+              Effect.tap((rows) =>
+                Ref.update(parkedJobs, (seen) => [...seen, ...rows.map((row) => row.jobId ?? "")]),
+              ),
             ),
-          ),
       });
     }),
-  ).pipe(Layer.provide(ClaudeWakeParkingService.layer), Layer.provide(layerTestDatabase));
+  ).pipe(
+    Layer.provide(ClaudeWakeParkingService.layer),
+    Layer.provide(layerTestDatabase),
+    Layer.orDie,
+  );
   const runtime: Partial<ProviderAdapter.ProviderAdapterSessionRuntime> = {
     wakeThreads: route.pipe(
       Effect.map((at) => [{ ...at, wakes: [wakeJob], lastWakeupCallAtMs: null }]),
