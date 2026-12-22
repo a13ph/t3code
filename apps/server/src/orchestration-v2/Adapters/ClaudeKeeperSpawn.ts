@@ -491,3 +491,9 @@ export function detachKeeperChildren(): number {
 export function keeperDetachedThreads(): ReadonlyMap<string, KeeperDetachedThread> {
   return detachedThreads;
 }
+
+/** Drops the turn state of a detached CLI that shutdown closes: no next server needs it. */
+export function dropDetachedTurnState(threadId: string): void {
+  const detached = detachedThreads.get(threadId);
+  if (detached !== undefined) detachedThreads.set(threadId, { ...detached, adapterState: null });
+}

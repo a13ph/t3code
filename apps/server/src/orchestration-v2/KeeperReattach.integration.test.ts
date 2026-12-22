@@ -49,7 +49,11 @@ import {
   SUBAGENT_RESULT,
   SUBAGENT_TASK_ID,
 } from "./Adapters/ClaudeKeeper.testkit.ts";
-import { detachKeeperChildren, listKeeperThreads } from "./Adapters/ClaudeKeeperSpawn.ts";
+import {
+  detachKeeperChildren,
+  keeperDetachedThreads,
+  listKeeperThreads,
+} from "./Adapters/ClaudeKeeperSpawn.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -444,6 +448,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
             } else {
               assert.deepEqual(yield* effectsOf(reattachCommandId(runId)), []);
               assert.isUndefined(yield* keptCli);
+              // With turn state its wakeups would be left to the CLI that was just closed.
+              assert.isNull(keeperDetachedThreads().get(threadId)?.adapterState);
             }
           }).pipe(Effect.provide(servers.layerShutdown), Effect.scoped);
 

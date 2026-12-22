@@ -24,6 +24,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import {
   closeKeeperThread,
+  dropDetachedTurnState,
   keeperDetachedThreads,
   listKeeperThreads,
 } from "./Adapters/ClaudeKeeperSpawn.ts";
@@ -1361,6 +1362,10 @@ export const make = Effect.gen(function* () {
       recorded,
       (handle) => closeKeeperThread(handle, { env }),
     );
+    // The release of their sessions then parks the wakeups these CLIs held.
+    for (const threadId of keeperDetachedThreads().keys()) {
+      if (!recorded.has(ThreadId.make(threadId))) dropDetachedTurnState(threadId);
+    }
     return recorded;
   });
 

@@ -98,6 +98,8 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import { keeperDetachedThreads } from "./Adapters/ClaudeKeeperSpawn.ts";
+import { adoptedWake, parkedWakeTaskId } from "./ClaudeWakeParking.ts";
+import * as ClaudeWakeParkingService from "./ClaudeWakeParkingService.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
@@ -106,6 +108,8 @@ const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
+/** Parking wakeups at shutdown shares the launcher's 5 s deadline with the releases. */
+const SHUTDOWN_WAKE_PARK_TIMEOUT_MS = 1_500;
 
 const busyTurnPrefix = (providerThreadId: ProviderThreadId) => `${providerThreadId}#`;
 const busyTurnKey = (providerThreadId: ProviderThreadId, runOrdinal: number) =>
@@ -574,6 +578,8 @@ export const layerWithOptions = (
         }
         return agentTools(expanded.servers, tools.disabledSkills, tools.disabledAgentMcpServers);
       });
+      // Absent in tests that do not wire it: wakeups then end with their process.
+      const wakeParking = yield* Effect.serviceOption(ClaudeWakeParkingService.ClaudeWakeParking);
       const eventSink = yield* EventSink.EventSinkV2;
       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
       const promptSuggestionStore = yield* SubscriptionRef.make<
@@ -1463,7 +1469,10 @@ export const layerWithOptions = (
         providerSessionId,
         providerThreadId,
         taskIds,
-      }: ReleasedProviderThread) {
+      }: Pick<
+        ReleasedProviderThread,
+        "threadId" | "providerSessionId" | "providerThreadId" | "taskIds"
+      >) {
         if (taskIds.size === 0) return;
         for (let attempt = 0; attempt < 3; attempt++) {
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
@@ -1921,6 +1930,96 @@ export const layerWithOptions = (
         return closeExit;
       });
 
+      /**
+       * Hands the wakeups of a closing runtime's processes to T3, and returns the background tasks
+       * they were listed as: those are not lost.
+       */
+      const parkWakes = Effect.fn("ProviderSessionManager.parkWakes")(
+        function* (entry: LiveSessionEntry, reason: ProviderSessionReleaseReason) {
+          const taskIds = new Set<string>();
+          const { wakeThreads, providerSessionId } = entry.runtime;
+          if (Option.isNone(wakeParking) || wakeThreads === undefined) return taskIds;
+          const threads = yield* wakeThreads;
+          // A CLI kept mid-turn holds its wakeups past the restart; an idle one is closed.
+          const keptMidTurn =
+            reason === "server_shutdown" &&
+            threads.some(({ threadId }) => {
+              const detached = keeperDetachedThreads().get(threadId);
+              return detached !== undefined && detached.adapterState !== null;
+            });
+          if (keptMidTurn) {
+            yield* wakeParking.value.dropSuperseded(threads);
+            return taskIds;
+          }
+          for (const row of yield* wakeParking.value.parkBeforeRelease(threads)) {
+            taskIds.add(parkedWakeTaskId(row));
+          }
+          if (reason === "server_shutdown") {
+            // The shutdown's recovery reports what the roster still lists to Claude as lost.
+            for (const { threadId, providerThreadId } of threads) {
+              yield* writeReleasedRosterEvents({
+                threadId,
+                providerSessionId,
+                providerThreadId,
+                taskIds,
+              });
+            }
+          }
+          return taskIds;
+        },
+        (effect, entry, reason) =>
+          (reason === "server_shutdown"
+            ? effect.pipe(Effect.timeout(SHUTDOWN_WAKE_PARK_TIMEOUT_MS))
+            : effect
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.driver-session.wake-park-failed", {
+                providerSessionId: entry.runtime.providerSessionId,
+                cause,
+              }).pipe(Effect.as(new Set<string>())),
+            ),
+          ),
+      );
+
+      /** Parks what an ended process held, and hands a resumed one its parked jobs. */
+      const wireWakeEvents = (
+        runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
+      ): Effect.Effect<void> => {
+        const { adoptWakes, setWakeEvents } = runtime;
+        if (Option.isNone(wakeParking) || adoptWakes === undefined || setWakeEvents === undefined) {
+          return Effect.void;
+        }
+        const parking = wakeParking.value;
+        return setWakeEvents({
+          orphaned: parking.parkOrphaned,
+          processStarted: (route) =>
+            parking.processStarted(route).pipe(
+              Effect.flatMap((rows) =>
+                adoptWakes(
+                  route.nativeSessionId,
+                  rows.flatMap((row) => adoptedWake(row) ?? []),
+                ),
+              ),
+            ),
+        });
+      };
+
+      if (Option.isSome(wakeParking)) {
+        yield* wakeParking.value.setLiveWakeProbe(
+          Effect.fnUntraced(function* (threadId: string) {
+            for (const { runtime, attachedThreadIds } of (yield* Ref.get(sessions)).values()) {
+              if (runtime.wakeThreads === undefined) continue;
+              if (!attachedThreadIds.has(ThreadId.make(threadId))) continue;
+              const live = (yield* runtime.wakeThreads).find(
+                (thread) => thread.threadId === threadId,
+              );
+              if (live !== undefined) return live;
+            }
+            return null;
+          }),
+        );
+      }
+
       const releaseEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
@@ -1944,7 +2043,7 @@ export const layerWithOptions = (
                     input.detachedThreadId === undefined
                       ? {}
                       : { detachedThreadId: input.detachedThreadId };
-                  const releasedProviderThreads = yield* readReleasedProviderThreads({
+                  const readProviderThreads = yield* readReleasedProviderThreads({
                     entry,
                     reason: input.reason,
                     ...detachedThread,
@@ -1952,6 +2051,11 @@ export const layerWithOptions = (
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
+                  const parkedTaskIds = yield* parkWakes(entry, input.reason);
+                  const releasedProviderThreads = readProviderThreads.map((thread) => ({
+                    ...thread,
+                    lostTasks: thread.lostTasks.filter((task) => !parkedTaskIds.has(task.taskId)),
+                  }));
                   const afterDrain = Effect.forEach(
                     releasedProviderThreads,
                     (thread) =>
@@ -3748,6 +3852,7 @@ export const layerWithOptions = (
       // Shutdown must fit the launcher's 5 s deadline with up to 15 sessions.
       const sessionScopes = yield* Scope.make("parallel");
       const shutdown = Effect.gen(function* () {
+        if (Option.isSome(wakeParking)) yield* wakeParking.value.stopDelivery;
         const activeSessions = [...(yield* Ref.get(sessions)).values()];
         yield* Effect.forEach(
           activeSessions,
@@ -4069,6 +4174,7 @@ export const layerWithOptions = (
                 yield* releaseWhenRetired(entry, adapter.retired, sessionClosed);
               }
               yield* scheduleIdleRelease(input.providerSessionId);
+              yield* wireWakeEvents(runtime);
               if (runtime.releaseOnNetworkChange)
                 entry.internetAddressByThread.set(input.threadId, yield* internetAddress);
               return exposedRuntime;

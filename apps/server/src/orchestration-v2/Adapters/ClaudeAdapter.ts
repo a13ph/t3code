@@ -28,6 +28,12 @@ import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
 import {
+  CLAUDE_SCHEDULED_WAKEUP_TASK_ID,
+  claudeSessionCronTaskId,
+  makeClaudeWakeTracker,
+  type ClaudeWakeTracker,
+} from "../ClaudeWakeParking.ts";
+import {
   initialWorkflowAgentTranscriptCursor,
   readWorkflowAgentTranscript,
   type WorkflowAgentTranscriptCursor,
@@ -4769,9 +4775,8 @@ function isClaudeRootTurnFrame(message: SDKMessage): boolean {
   );
 }
 
-// One stable id per native thread: a new ScheduleWakeup replaces the pending one.
 const CLAUDE_SCHEDULED_WAKEUP_TASK: OrchestrationV2PendingBackgroundTask = {
-  taskId: "claude-scheduled-wakeup",
+  taskId: CLAUDE_SCHEDULED_WAKEUP_TASK_ID,
   kind: "background_task",
   description: "Scheduled wakeup",
 };
@@ -4779,7 +4784,7 @@ const CLAUDE_SCHEDULED_WAKEUP_TASK: OrchestrationV2PendingBackgroundTask = {
 // A command, not a background_task: the job is listed and stoppable without holding the thread
 // Working between runs.
 const claudeSessionCronTask = (cron: SessionCronSummary): OrchestrationV2PendingBackgroundTask => ({
-  taskId: `claude-session-cron:${cron.id}`,
+  taskId: claudeSessionCronTaskId(cron.id),
   kind: "command",
   description: `Scheduled job (${cron.schedule})`,
 });
@@ -6302,6 +6307,8 @@ interface ClaudeLiveQueryContext {
   claudeCodeVersion: string | undefined;
   permissionMode: PermissionMode;
   stopping: boolean;
+  // A Stop ended this CLI: the wake turn it ran was meant to end, so its wakeup is not sent again.
+  stoppedByUser: boolean;
   // A turn that had not attached when the CLI exited fails its start with this cause.
   exitCause: Cause.Cause<ClaudeAgentSdkQueryRunnerError> | undefined;
   readonly subagentsFromEarlierProcesses: ReadonlySet<ActiveClaudeSubagent>;
@@ -7869,6 +7876,31 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // A Monitor event wakes Claude with a bare turn and no task_notification frame, so the
         // only evidence is a turn start while a Monitor runs that no ScheduleWakeup explains.
         const monitorEventWakeStarts = new WeakSet<SDKMessage>();
+        // What each native session's process scheduled, with its prompts, and the thread it ran
+        // for: T3 sends these once no process holds them (ClaudeWakeParking.ts).
+        const wakeTrackers = new Map<string, ClaudeWakeTracker>();
+        const wakeRoutes = new Map<string, ProviderAdapter.ProviderAdapterWakeRoute>();
+        let wakeEvents: ProviderAdapter.ProviderAdapterWakeEvents | null = null;
+        const wakeTrackerFor = (nativeThreadId: string) => {
+          const existing = wakeTrackers.get(nativeThreadId);
+          if (existing !== undefined) return existing;
+          const created = makeClaudeWakeTracker();
+          wakeTrackers.set(nativeThreadId, created);
+          return created;
+        };
+        // ScheduleWakeup calls no live CLI holds: a resumed CLI does not restore them.
+        const handOverWakeups = (
+          route: ProviderAdapter.ProviderAdapterWakeRoute,
+          tracker: ClaudeWakeTracker,
+          wakes: ReadonlyArray<ProviderAdapter.ProviderAdapterPendingWake>,
+        ) =>
+          wakes.length === 0 || wakeEvents === null
+            ? Effect.void
+            : wakeEvents.orphaned({
+                ...route,
+                wakes,
+                lastWakeupCallAtMs: tracker.lastWakeupCallAtMs(),
+              });
         const trackClaudeScheduledWakeup = Effect.fnUntraced(function* (
           nativeThreadId: string,
           message: SDKMessage,
@@ -8104,6 +8136,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           moveMapKey(scheduledWakeupsByNativeThread, fromId, toId);
           moveMapKey(modelLedgers, fromId, toId);
           moveMapKey(sessionCronsByNativeThread, fromId, toId);
+          moveMapKey(wakeTrackers, fromId, toId);
+          const wakeRoute = wakeRoutes.get(fromId);
+          if (wakeRoute !== undefined) {
+            wakeRoutes.delete(fromId);
+            wakeRoutes.set(toId, { ...wakeRoute, nativeSessionId: toId });
+          }
           if (possibleEarlyWakeNativeThreads.delete(fromId)) {
             possibleEarlyWakeNativeThreads.add(toId);
           }
@@ -16754,6 +16792,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             claudeCodeVersion: undefined,
             permissionMode: queryOptions.permissionMode,
             stopping: false,
+            stoppedByUser: false,
             exitCause: undefined,
             handedOffSubagents: new Set(),
             subagentsFromEarlierProcesses: new Set(
@@ -16785,6 +16824,28 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (shouldResume) {
             yield* markOpenedNativeThread(nativeThreadId);
           }
+          // A native session this thread left is not resumed again, so its jobs end with it.
+          for (const [staleNativeId, stale] of wakeRoutes) {
+            if (staleNativeId !== nativeThreadId && stale.threadId === turnInput.threadId) {
+              wakeRoutes.delete(staleNativeId);
+              wakeTrackers.delete(staleNativeId);
+            }
+          }
+          const wakeRoute: ProviderAdapter.ProviderAdapterWakeRoute = {
+            threadId: turnInput.threadId,
+            providerThreadId: turnInput.providerThread.id,
+            nativeSessionId: nativeThreadId,
+          };
+          wakeRoutes.set(nativeThreadId, wakeRoute);
+          // A close that timed out: the previous CLI has not handed its wakeups over yet.
+          const previousWakes = wakeTrackers.get(nativeThreadId);
+          if (previousWakes !== undefined) {
+            const wakeups = previousWakes.takeWakeups();
+            previousWakes.processEnded();
+            yield* handOverWakeups(wakeRoute, previousWakes, wakeups);
+          }
+          // A resumed CLI restores its scheduled jobs; a fresh one has none.
+          if (shouldResume && wakeEvents !== null) yield* wakeEvents.processStarted(wakeRoute);
           const newestTaskRuns = new Map<string, string>();
           // Read when a shutdown leaves this CLI in t3-keeper: what the next server needs to go on
           // with this turn, and to tell its result from another turn's.
@@ -16969,6 +17030,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       }
                     }
                   }
+                  wakeTrackerFor(context.nativeThreadId).observe(
+                    message,
+                    yield* Clock.currentTimeMillis,
+                  );
                   yield* handleSdkMessage({ query: querySession, message });
                   if (isInit) {
                     const turn = yield* Ref.get(activeTurn);
@@ -17011,10 +17076,36 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 }
               }),
             ),
-            Effect.ensuring(
-              Effect.sync(() =>
-                unregisterKeeperTurnState(turnInput.threadId, readKeeperTurnState),
-              ).pipe(Effect.andThen(Deferred.succeed(closed, undefined))),
+            Effect.onExit((exit) =>
+              Effect.gen(function* () {
+                unregisterKeeperTurnState(turnInput.threadId, readKeeperTurnState);
+                const current = yield* Ref.get(queryContext);
+                // A newer CLI of this native session took its wakeups over already.
+                if (
+                  current !== null &&
+                  current !== context &&
+                  current.nativeThreadId === context.nativeThreadId
+                ) {
+                  return;
+                }
+                const tracker = wakeTrackers.get(context.nativeThreadId);
+                if (tracker === undefined) return;
+                // Only a closing session interrupts this fiber, and its release parks what the CLI
+                // held. Any other end leaves the ScheduleWakeup calls with no process, the one of a
+                // cut wake turn too unless that turn was meant to end.
+                const released = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+                const orphans = released
+                  ? []
+                  : tracker.takeWakeups({
+                      includeFiring: !context.stoppedByUser && !context.stopping,
+                    });
+                tracker.processEnded();
+                yield* handOverWakeups(
+                  { ...wakeRoute, nativeSessionId: context.nativeThreadId },
+                  tracker,
+                  orphans,
+                );
+              }).pipe(Effect.ensuring(Deferred.succeed(closed, undefined))),
             ),
             Effect.forkIn(sessionScope),
           );
@@ -17683,6 +17774,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : resolveAdoptedNativeThreadId(requestedNativeThreadId);
             if (currentTurn === null && turnInput.requestRuntimeRestart === true) {
               if (nativeThreadId === null) return;
+              // The user ended this thread's background work, so its wakeups are not sent later.
+              wakeTrackers.get(nativeThreadId)?.stopped(yield* Clock.currentTimeMillis);
               if (existing === null || existing.nativeThreadId !== nativeThreadId) {
                 yield* clearWakeStateForNativeThread(nativeThreadId);
                 yield* resetBackgroundTaskStateForNativeThreadProcess(nativeThreadId, {
@@ -17717,6 +17810,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               next.add(turnInput.providerTurnId);
               return next;
             });
+            existing.stoppedByUser = true;
             if (!(yield* Deferred.isDone(existing.closed))) {
               yield* existing.query.interrupt.pipe(
                 Effect.timeoutOption("10 seconds"),
@@ -18572,6 +18666,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
+          // Lists a thread with nothing pending too: a parked wakeup its process replaced since is
+          // then dropped.
+          wakeThreads: Effect.sync(() =>
+            [...wakeRoutes].map(([nativeThreadId, route]) => ({
+              ...route,
+              wakes: wakeTrackers.get(nativeThreadId)?.wakes() ?? [],
+              lastWakeupCallAtMs: wakeTrackers.get(nativeThreadId)?.lastWakeupCallAtMs() ?? null,
+            })),
+          ),
+          adoptWakes: (nativeSessionId, wakes) =>
+            Effect.sync(() => wakeTrackerFor(nativeSessionId).adopt(wakes)),
+          setWakeEvents: (events) =>
+            Effect.sync(() => {
+              wakeEvents = events;
+            }),
           // Finished background work owes Claude a wake. From waking up to its first answer, only the
           // turn it asked for shows that Claude works.
           releaseOnNetworkChange: Effect.gen(function* () {
