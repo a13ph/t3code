@@ -7733,5 +7733,9 @@
   "35191466396e93e0": ["+", ["percent"], " % jetzt"],
   "eb1790e015a8b351": ["+", ["percent"], " % Wird gleich zurückgesetzt"],
   "8e371011c030c973": ["+", ["percent"], " % in ", ["duration"]],
-  "69b9a667f6add019": ["Referenz in ", ["source"]]
+  "69b9a667f6add019": ["Referenz in ", ["source"]],
+  "82ccb4a56c63481d": "Reihenfolge",
+  "23ba1f5955bd4462": "Übliche Reihenfolge",
+  "312e25bdabd67a7d": "Wartet auf dich zuerst",
+  "c908e502608753e3": "Unter einer Stunde alte zuerst"
 }

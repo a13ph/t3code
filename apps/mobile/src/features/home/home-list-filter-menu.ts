@@ -53,6 +53,8 @@ export function buildHomeListFilterMenuItems(
     readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
     readonly onProjectChange: (projectKey: string | null) => void;
     readonly onSelectThreads?: () => void;
+    readonly waitingFirst: boolean;
+    readonly onWaitingFirstChange: (waitingFirst: boolean) => void;
   },
   resolve: MessageResolver = mSource,
 ): AppBarMenuItem[] {
@@ -108,6 +110,26 @@ export function buildHomeListFilterMenuItems(
       ],
     });
   }
+
+  items.push({
+    id: "order",
+    title: resolve(msg({ context: "filter menu heading" })`Order`),
+    items: [
+      {
+        id: "order:usual",
+        title: resolve(msg("Usual order")),
+        selected: !props.waitingFirst,
+        onPress: () => props.onWaitingFirstChange(false),
+      },
+      {
+        id: "order:waiting-first",
+        title: resolve(msg("Waiting on you first")),
+        subtitle: resolve(msg("Those under an hour old lead")),
+        selected: props.waitingFirst,
+        onPress: () => props.onWaitingFirstChange(true),
+      },
+    ],
+  });
 
   return items;
 }

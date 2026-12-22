@@ -7537,5 +7537,9 @@
   "35191466396e93e0": ["+", ["percent"], "% agora"],
   "eb1790e015a8b351": ["+", ["percent"], "% Renova em instantes"],
   "8e371011c030c973": ["+", ["percent"], "% em ", ["duration"]],
-  "69b9a667f6add019": ["Referência em ", ["source"]]
+  "69b9a667f6add019": ["Referência em ", ["source"]],
+  "82ccb4a56c63481d": "Ordem",
+  "23ba1f5955bd4462": "Ordem habitual",
+  "312e25bdabd67a7d": "Aguardando você primeiro",
+  "c908e502608753e3": "As de menos de uma hora vêm antes"
 }

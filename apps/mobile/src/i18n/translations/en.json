@@ -7081,5 +7081,9 @@
   "35191466396e93e0": ["+", ["percent"], "% now"],
   "eb1790e015a8b351": ["+", ["percent"], "% Resets momentarily"],
   "8e371011c030c973": ["+", ["percent"], "% in ", ["duration"]],
-  "69b9a667f6add019": ["Reference in ", ["source"]]
+  "69b9a667f6add019": ["Reference in ", ["source"]],
+  "82ccb4a56c63481d": "Order",
+  "23ba1f5955bd4462": "Usual order",
+  "312e25bdabd67a7d": "Waiting on you first",
+  "c908e502608753e3": "Those under an hour old lead"
 }
