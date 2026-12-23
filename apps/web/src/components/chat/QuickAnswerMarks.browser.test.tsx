@@ -87,6 +87,11 @@ it("answers an item with the citation a selection of it makes", async () => {
     },
     { element: source.querySelector("li")!, text: "Pears ripen slowly.", marker: -12 },
     { element: source.querySelector("li li")!, text: "Figs do.", marker: -12 },
+    {
+      element: [...source.querySelectorAll("p")].at(-1)!,
+      text: "12 of them are plain prose.",
+      marker: 100,
+    },
   ];
 
   for (const { element, text, marker } of items) {
@@ -107,6 +112,8 @@ it("answers an item with the citation a selection of it makes", async () => {
       const text = nested.previousSibling as Text;
       range.setEnd(text, text.data.trimEnd().length);
     }
+    // The toolbar takes a selection made without the pointer only after a key press.
+    await userEvent.keyboard("{Shift}");
     getSelection()!.removeAllRanges();
     getSelection()!.addRange(range);
     await userEvent.click(page.getByLabelText("Cite selection in composer"));
@@ -114,15 +121,12 @@ it("answers an item with the citation a selection of it makes", async () => {
   }
 });
 
-it("cites from the number itself and leaves prose that opens with a number alone", async () => {
+it("cites from the number itself", async () => {
   const onCite = vi.fn((_citation: AssistantCitation) => true);
   await using _screen = await render(<Timeline onCite={onCite} onAnswer={() => true} />);
   const heading = document.querySelector("h1")!;
-  const prose = [...document.querySelectorAll("p")].at(-1)!;
-  const proseRect = prose.getBoundingClientRect();
   const headingRect = heading.getBoundingClientRect();
 
-  hover(prose, proseRect.left + 4, proseRect.top + 10);
   hover(heading, headingRect.left + 4, headingRect.top + 10);
   await userEvent.click(page.getByRole("button", { name: "Cite", exact: true }));
 

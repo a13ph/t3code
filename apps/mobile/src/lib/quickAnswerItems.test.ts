@@ -38,6 +38,7 @@ it("cites a tapped number or bullet as selecting its item does", () => {
     ["2.1 Apples. Red or green.", "2.1"],
     ["Pears ripen slowly.", "3."],
     ["Plums do not.", "4."],
+    ["12 of them are plain prose.", "\u00b6"],
   ] as const) {
     const [selected] = collectMobileAssistantTextSelectors(markdown, "0:0", text);
     expect(tapAt(shown.indexOf(text))).toEqual({ selector: selected!.selector, label });
@@ -48,7 +49,7 @@ it("cites a tapped number or bullet as selecting its item does", () => {
 
   expect(tapAt(shown.indexOf("slowly"))).toBeNull();
   expect(tapAt(shown.indexOf("Fruit"))).toBeNull();
-  expect(tapAt(shown.indexOf("12 of them"))).toBeNull();
+  expect(tapAt(shown.indexOf("of them"))).toBeNull();
 });
 
 it("finds a cited passage in text whose whitespace differs", () => {
