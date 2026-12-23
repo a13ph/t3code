@@ -231,6 +231,7 @@ import {
   withoutConversationSurfaces,
   useRightPanelStore,
 } from "../rightPanelStore";
+import { fileSurfaceId } from "../rightPanelFileHistory";
 import { isPreviewSupportedInRuntime } from "../previewStateStore";
 import { ThreadPreviewMiniPlayerHost } from "./preview/ThreadPreviewMiniPlayerHost";
 import { useThreadPreviewCanvasSource } from "./preview/threadPreviewMiniPlayerState";
@@ -1449,11 +1450,15 @@ export default function ChatView(props: ChatViewProps) {
   const pendingFileSurfaceIds = activeProjectKey
     ? (pendingFileSurfaceIdsByProject.get(activeProjectKey) ?? EMPTY_PENDING_FILE_SURFACE_IDS)
     : EMPTY_PENDING_FILE_SURFACE_IDS;
-  const handleFilePendingChange = (relativePath: string, pending: boolean) => {
+  const handleFilePendingChange = (
+    relativePath: string,
+    pending: boolean,
+    environmentId?: string,
+  ) => {
     if (!activeProjectKey) return;
     setPendingFileSurfaceIdsByProject((currentByProject) => {
       const current = currentByProject.get(activeProjectKey) ?? EMPTY_PENDING_FILE_SURFACE_IDS;
-      const surfaceId = `file:${relativePath}`;
+      const surfaceId = fileSurfaceId(relativePath, environmentId);
       if (current.has(surfaceId) === pending) return currentByProject;
       const next = new Set(current);
       if (pending) next.add(surfaceId);
@@ -2616,6 +2621,7 @@ export default function ChatView(props: ChatViewProps) {
     timelineEntries,
     timelineAnchorMessageId,
     setTimelineAnchor,
+    pendingUserInputRequestId: activePendingUserInput?.requestId ?? null,
   });
 
   useFocusComposerOnThreadOpen(
@@ -3351,6 +3357,14 @@ export default function ChatView(props: ChatViewProps) {
 
   const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
   const turnNavigationRef = useRef<TimelineTurnNavigation>(null);
+  // Handled at either end of the thread too, or macOS types Option+bracket into the composer.
+  const turnShortcut =
+    (direction: Parameters<TimelineTurnNavigation["step"]>[0]) =>
+    ({ event }: { readonly event: KeyboardEvent }) => {
+      if (event.isComposing || event.keyCode === 229) return false;
+      turnNavigationRef.current?.step(direction);
+      return true;
+    };
   const closeActiveRightPanelSurfaceStable = useStableCallback(() => {
     if (rightPanelTabsRef.current?.closeSelectedTabs()) return;
     if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);
@@ -3390,6 +3404,10 @@ export default function ChatView(props: ChatViewProps) {
         !event.isComposing &&
         event.keyCode !== 229 &&
         turnNavigationRef.current?.step("next") === true,
+      "chat.turn.first": turnShortcut("first"),
+      "chat.turn.previous": turnShortcut("previous"),
+      "chat.turn.next": turnShortcut("next"),
+      "chat.turn.last": turnShortcut("last"),
       "chat.find": () => {
         if (!isServerThread || serverConfig?.threadFind !== true || activeThreadKey === null)
           return false;

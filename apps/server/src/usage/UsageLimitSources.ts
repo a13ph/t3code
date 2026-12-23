@@ -195,13 +195,14 @@ export const make = Effect.gen(function* () {
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const url = URL.parse(config.url);
+    const proxy = config.proxyUrl ? URL.parse(config.proxyUrl) : null;
     const base = {
       id,
       kind: config.kind,
       label: sourceLabel(id, config),
       ...(config.kind === "cliproxy" && url && /^https?:$/.test(url.protocol)
         ? {
-            origin: url.origin,
+            origin: proxy && /^https?:$/.test(proxy.protocol) ? proxy.origin : url.origin,
             endpoint: `${url.origin}${url.pathname.replace(/(\/management\.html)?\/*$/i, "")}`,
           }
         : {}),

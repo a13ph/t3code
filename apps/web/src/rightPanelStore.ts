@@ -9,6 +9,16 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import { useClosedViewStore } from "./closedViewStore";
 import { resolveStorage } from "./lib/storage";
+import {
+  fileSurfaceBeside,
+  fileSurfaceId,
+  fileSurfaceOn,
+  followFileLink,
+  otherEnvironmentId,
+  showFileHistoryStep,
+  withStoredFileHistory,
+  type FileHistoryEntry,
+} from "./rightPanelFileHistory";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
@@ -76,6 +86,13 @@ export type RightPanelSurface =
       attachment?: ChatFileAttachment;
       /** Deepest workspace path retained for navigating back down after moving up. */
       folderTrail?: string;
+      /** Present when a chat link named a file on another connected server than the
+          thread's; `relativePath` is then absolute on that server. */
+      environmentId?: string;
+      /** Files this tab showed before a followed link replaced them, oldest first. */
+      back?: FileHistoryEntry[];
+      /** Files left by going back, nearest first. */
+      forward?: FileHistoryEntry[];
     }
   | {
       id: `pull-request:${string}`;
@@ -229,15 +246,35 @@ interface RightPanelStoreState {
   ) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string, fallback: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
+  /** `environmentId` names another server than the thread's for an absolute path there. */
   openFile: (
     ref: ScopedThreadRef,
     relativePath: string,
     line?: number,
     tabMode?: FileTabMode,
+    environmentId?: string,
   ) => void;
-  keepFile: (ref: ScopedThreadRef, relativePath: string) => void;
+  keepFile: (ref: ScopedThreadRef, relativePath: string, environmentId?: string) => void;
   /** Drops the file's line reveal once the user dismisses it, only while it is still `revealRequestId`. */
-  settleFileReveal: (ref: ScopedThreadRef, relativePath: string, revealRequestId: number) => void;
+  settleFileReveal: (
+    ref: ScopedThreadRef,
+    relativePath: string,
+    revealRequestId: number,
+    environmentId?: string,
+  ) => void;
+  /**
+   * Follows a link from the file tab `surfaceId` in place, like a browser tab: the file it showed
+   * goes on its back list. `environmentId` names another server than the thread's.
+   */
+  navigateFile: (
+    ref: ScopedThreadRef,
+    surfaceId: string,
+    relativePath: string,
+    line?: number,
+    environmentId?: string,
+  ) => void;
+  /** Shows the file tab's previous (`-1`) or next (`1`) file in its history. */
+  stepFileHistory: (ref: ScopedThreadRef, surfaceId: string, step: -1 | 1) => void;
   /** Moves in place; "" opens the root explorer. folderTrail keeps the return path; keepSource opens beside the source. */
   navigateFolder: (
     ref: ScopedThreadRef,
@@ -371,7 +408,7 @@ const browserSurface = (tabId: string | null): RightPanelSurface =>
     ? { id: `browser:${tabId}`, kind: "preview", resourceId: tabId }
     : { id: "browser:new", kind: "preview", resourceId: null };
 
-type FileSurface = Extract<RightPanelSurface, { kind: "file" }>;
+export type FileSurface = Extract<RightPanelSurface, { kind: "file" }>;
 
 export function isPreviewFileSurface(
   surface: RightPanelSurface,
@@ -809,6 +846,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       const { folderTrail: _invalid, ...rest } = surface;
                       surface = rest;
                     }
+                    if (surface.kind === "file") surface = withStoredFileHistory(surface);
                     if (surface.kind === "file") {
                       const revealLine =
                         typeof surface.revealLine === "number" &&
@@ -1315,28 +1353,34 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
-      openFile: (ref, requestedPath, line, tabMode = "kept") =>
+      openFile: (ref, requestedPath, line, tabMode = "kept", requestedEnvironmentId) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
-            if (requestedPath === ".") {
+            const environmentId = otherEnvironmentId(ref, requestedEnvironmentId);
+            if (requestedPath === "." && environmentId === undefined) {
               return upsertSurface(current, singletonSurface("files"));
             }
             const relativePath = normalizeWorkspaceFilePath(requestedPath);
             const withoutStandaloneExplorer = current.surfaces.filter(
               (surface) => surface.kind !== "files",
             );
-            const surfaceId = `file:${relativePath}` as const;
+            const surfaceId = fileSurfaceId(relativePath, environmentId);
             const existing = withoutStandaloneExplorer.find(
               (surface): surface is FileSurface =>
                 surface.id === surfaceId && surface.kind === "file",
             );
             const preview = tabMode === "preview" && (!existing || isPreviewFileSurface(existing));
-            const surface = fileSurface(
+            const opened = fileSurface(
               relativePath,
               normalizeRevealLine(line),
               ++lastFileRevealRequestId,
               preview ? "preview" : "kept",
             );
+            const surface: FileSurface = {
+              ...fileSurfaceOn(environmentId, opened),
+              ...(existing?.back ? { back: existing.back } : {}),
+              ...(existing?.forward ? { forward: existing.forward } : {}),
+            };
             const previewIndex = preview
               ? withoutStandaloneExplorer.findIndex(isPreviewFileSurface)
               : -1;
@@ -1356,10 +1400,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
-      keepFile: (ref, requestedPath) =>
+      keepFile: (ref, requestedPath, environmentId) =>
         set((state) => {
           const threadKey = scopedThreadKey(rightPanelHostRef(ref));
-          const surfaceId = `file:${normalizeWorkspaceFilePath(requestedPath)}` as const;
+          const surfaceId = fileSurfaceId(
+            normalizeWorkspaceFilePath(requestedPath),
+            otherEnvironmentId(ref, environmentId),
+          );
           const existing = state.byThreadKey[threadKey]?.surfaces.find(
             (surface): surface is FileSurface & { tabMode: "preview" } =>
               surface.id === surfaceId && isPreviewFileSurface(surface),
@@ -1373,10 +1420,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
-      settleFileReveal: (ref, requestedPath, revealRequestId) =>
+      settleFileReveal: (ref, requestedPath, revealRequestId, environmentId) =>
         set((state) => {
           const threadKey = scopedThreadKey(rightPanelHostRef(ref));
-          const surfaceId = `file:${normalizeWorkspaceFilePath(requestedPath)}` as const;
+          const surfaceId = fileSurfaceId(
+            normalizeWorkspaceFilePath(requestedPath),
+            otherEnvironmentId(ref, environmentId),
+          );
           const existing = state.byThreadKey[threadKey]?.surfaces.find(
             (surface): surface is FileSurface =>
               surface.id === surfaceId && surface.kind === "file",
@@ -1395,6 +1445,27 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
+      navigateFile: (ref, surfaceId, requestedPath, line, environmentId) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) =>
+            followFileLink(current, surfaceId, () =>
+              fileSurfaceOn(
+                otherEnvironmentId(ref, environmentId),
+                fileSurface(
+                  normalizeWorkspaceFilePath(requestedPath),
+                  normalizeRevealLine(line),
+                  ++lastFileRevealRequestId,
+                ),
+              ),
+            ),
+          ),
+        ),
+      stepFileHistory: (ref, surfaceId, step) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) =>
+            showFileHistoryStep(current, surfaceId, step, (path) => fileSurface(path, null, 1)),
+          ),
+        ),
       navigateFolder: (ref, surfaceId, relativePath, folderTrail, keepSource = false) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
@@ -1404,7 +1475,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const target: RightPanelSurface =
               relativePath === ""
                 ? { ...singletonSurface("files"), ...trail }
-                : { ...fileSurface(relativePath, null, 1), ...trail };
+                : {
+                    ...fileSurfaceBeside(
+                      current.surfaces[index]!,
+                      fileSurface(relativePath, null, 1),
+                    ),
+                    ...trail,
+                  };
             const source = current.surfaces[index]!;
             const existing = current.surfaces.some(
               (surface, i) => i !== index && surface.id === target.id,

@@ -85,6 +85,15 @@ function stripAttachmentPathLines(
   return value.length === 1 ? "" : value.slice(0, -1);
 }
 
+/** The question as a Markdown quote, so it reads apart from the answer under it. */
+export function quoteQuestion(question: string): string {
+  return question
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => (line.trim() === "" ? ">" : `> ${line}`))
+    .join("\n");
+}
+
 /** Each answered question as an answered question card shows it. */
 export function questionAnswerEntries(
   answer: UserInputAttachmentAnswerPayload,

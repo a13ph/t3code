@@ -196,6 +196,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`streaming haptics`,
     msg({ context: "settings search keyword" })`vibration`,
     msg({ context: "settings search keyword" })`vibrate`,
+    msg({ context: "settings search keyword" })`stay put`,
+    msg({ context: "settings search keyword" })`auto-scroll`,
   ],
   SettingsArchive: [
     msg({ context: "settings search keyword" })`archive`,

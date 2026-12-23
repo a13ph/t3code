@@ -15,6 +15,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
@@ -665,6 +666,14 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         }>
       >;
       readonly capture: (ordinal: number) => Effect.Effect<void>;
+      /** Records a tool call of run `ordinal`, as a provider adapter would. */
+      readonly toolCall: (
+        ordinal: number,
+        call:
+          | { readonly type: "file_change"; readonly fileName: string }
+          | { readonly type: "command_execution"; readonly input: string }
+          | { readonly type: "dynamic_tool"; readonly toolName: string; readonly input: unknown },
+      ) => Effect.Effect<void>;
       readonly commits: Ref.Ref<number>;
       readonly threadId: ThreadId;
       readonly ids: IdAllocator.IdAllocatorV2["Service"];
@@ -844,6 +853,37 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
               scopeId: repositoryRootScopeId,
             })
             .pipe(Effect.orDie);
+        let toolCalls = 0;
+        const toolCall = (
+          ordinal: number,
+          call:
+            | { readonly type: "file_change"; readonly fileName: string }
+            | { readonly type: "command_execution"; readonly input: string }
+            | { readonly type: "dynamic_tool"; readonly toolName: string; readonly input: unknown },
+        ) => {
+          toolCalls += 1;
+          return projectionStore
+            .apply(
+              turnItemUpdatedEvent(`event:${name}:tool:${toolCalls}`, {
+                id: TurnItemId.make(`item:${name}:tool:${toolCalls}`),
+                threadId: repositoryThreadId,
+                runId: RunId.make(`run:${name}:${ordinal}`),
+                nodeId: NodeId.make(`node:${name}:${ordinal}`),
+                providerThreadId: repositoryProviderThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: toolCalls,
+                status: "completed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                ...call,
+              }),
+            )
+            .pipe(Effect.orDie);
+        };
         const turn = (ordinal: number, edits: Effect.Effect<void>) =>
           Effect.gen(function* () {
             yield* seedRun(ordinal);
@@ -880,6 +920,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           write,
           turn,
           capture: captureRun,
+          toolCall,
           commits,
           threadId: repositoryThreadId,
           ids: yield* IdAllocator.IdAllocatorV2,
@@ -1170,6 +1211,80 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             { ordinal: 1, status: "ready", files: ["README.md"] },
           ],
         );
+      }),
+    ),
+  );
+
+  it.effect("lists only the files the turn's own tools changed while another writer works", () =>
+    withTrackedRepositories("capture-own-edits", (thread) =>
+      Effect.gen(function* () {
+        const { root } = thread;
+        const clone = `${root}/lib`;
+        yield* thread.initRepository(root);
+        yield* thread.initRepository(clone);
+        yield* Ref.set(thread.folders, [{ name: "lib", path: clone, isGitRepository: true }]);
+        const runFiles = (
+          recorded: ReadonlyArray<{
+            readonly label: string;
+            readonly run?: boolean;
+            readonly files?: ReadonlyArray<string>;
+          }>,
+        ) =>
+          // The folders are captured side by side, so they are recorded in any order.
+          recorded
+            .flatMap((entry) =>
+              entry.run === true ? [{ label: entry.label, files: entry.files }] : [],
+            )
+            .toSorted((left, right) => left.label.localeCompare(right.label));
+
+        // Another chat checks out a branch in the same folders while this turn edits two files.
+        const outsideWriter = Effect.all([
+          thread.write(`${root}/vendor/generated.ts`, "export {};\n"),
+          thread.write(`${root}/README.md`, "# rewritten by a checkout\n"),
+          thread.write(`${root}/packages/a/package.json`, "{}\n"),
+          thread.write(`${clone}/README.md`, "# rewritten by a checkout\n"),
+        ]);
+        const recorded = yield* thread.turn(
+          1,
+          Effect.all([
+            thread.write(`${root}/src/app.ts`, "export const app = 1;\n"),
+            thread.toolCall(1, { type: "file_change", fileName: `${root}/src/app.ts` }),
+            thread.write(`${root}/notes/todo.md`, "- done\n"),
+            thread.toolCall(1, {
+              type: "command_execution",
+              input: "sed -i 's,todo,done,' notes/todo.md",
+            }),
+            // A formatter names the folder, not the files it rewrites.
+            thread.write(`${root}/styles/main.css`, "a {}\n"),
+            thread.toolCall(1, { type: "command_execution", input: "prettier --write styles" }),
+            thread.write(`${root}/docs/guide.md`, "# guide\n"),
+            thread.toolCall(1, {
+              type: "dynamic_tool",
+              toolName: "mcp__fs__write_file",
+              input: { path: "docs/guide.md", content: "# guide\n" },
+            }),
+            // Reading a file the outside writer changes elsewhere does not make it the turn's.
+            thread.toolCall(1, { type: "command_execution", input: "cat package.json" }),
+            outsideWriter,
+          ]).pipe(Effect.asVoid),
+        );
+        assert.deepEqual(runFiles(recorded), [
+          // Recorded with no file to show, so that a rewind puts this folder back too.
+          { label: "lib", files: [] },
+          {
+            label: "root",
+            files: ["docs/guide.md", "notes/todo.md", "src/app.ts", "styles/main.css"],
+          },
+        ]);
+
+        // A turn whose provider reported no tool call keeps every changed file.
+        const unattributed = yield* thread.turn(
+          2,
+          thread.write(`${root}/vendor/generated.ts`, "export const later = 2;\n"),
+        );
+        assert.deepEqual(runFiles(unattributed), [
+          { label: "root", files: ["vendor/generated.ts"] },
+        ]);
       }),
     ),
   );

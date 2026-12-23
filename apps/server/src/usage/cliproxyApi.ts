@@ -1,4 +1,5 @@
 import {
+  type AnnouncedUsageReset,
   ProviderDriverKind,
   UsageLimitSourceError,
   type ProviderConsumeResetCreditResult,
@@ -72,7 +73,15 @@ const CodexUsage = Schema.Struct({
       secondary_window: Schema.optional(Schema.NullOr(CodexWindow)),
     }),
   ),
+  // Not part of OpenAI's reply: a hub may add it. Decoded apart, so a bad one costs no bars.
+  announced_reset: Schema.optional(Schema.Unknown),
 });
+const CodexAnnouncedReset = Schema.NullOr(
+  Schema.Struct({
+    text: Schema.optional(Schema.NullOr(Schema.String)),
+    url: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+);
 const OPTIONAL_HUB_CALL_TIMEOUT = "2 seconds";
 // The usage endpoint can report a window without a utilization, as the CLI's own schema allows.
 const ClaudeWindow = Schema.Struct({
@@ -128,6 +137,7 @@ const decodeApiResponse = Schema.decodeUnknownEffect(ApiResponse);
 const decodeCreditList = Schema.decodeUnknownEffect(Schema.fromJsonString(CreditList));
 const decodeClaudeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeUsage));
 const decodeCodexUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexUsage));
+const decodeCodexAnnouncedReset = Schema.decodeUnknownOption(CodexAnnouncedReset);
 const GROK_USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const GrokUsageResponse = Schema.Struct({
   config: Schema.optional(
@@ -280,6 +290,19 @@ const credits = Effect.fn("CliproxyApi.credits")(function* (call: HubCall) {
     .toSorted((a, b) => Date.parse(a.expires_at) - Date.parse(b.expires_at));
 });
 
+/** Undefined when the reply does not say, null when it says that no reset is announced. */
+function codexAnnouncedReset(value: unknown): AnnouncedUsageReset | null | undefined {
+  const announced = Option.getOrUndefined(decodeCodexAnnouncedReset(value));
+  if (!announced) return announced;
+  const text = announced.text?.trim();
+  const url = announced.url?.trim();
+  return {
+    ...(text ? { text } : {}),
+    // Clients open this link, so only a web address passes.
+    ...(url && /^https?:\/\//i.test(url) ? { url } : {}),
+  };
+}
+
 const CODEX_HUB: HubProvider = {
   driver: ProviderDriverKind.make("codex"),
   header: (account) => ({
@@ -321,6 +344,7 @@ const CODEX_HUB: HubProvider = {
           }
         : null;
     const next = available?.[0];
+    const announcedReset = codexAnnouncedReset(usage.announced_reset);
     const planType =
       usage.plan_type ?? account.id_token?.plan_type ?? account.id_token?.chatgpt_plan_type;
     return {
@@ -335,6 +359,7 @@ const CODEX_HUB: HubProvider = {
             secondary: toWindow(usage.rate_limit?.secondary_window),
           },
         }),
+        ...(announcedReset === undefined ? {} : { announcedReset }),
         ...(available
           ? {
               resetCredits: {

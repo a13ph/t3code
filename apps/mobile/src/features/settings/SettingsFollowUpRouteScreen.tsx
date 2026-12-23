@@ -54,6 +54,9 @@ export function SettingsFollowUpRouteScreen() {
   const resizeImageAttachments = AsyncResult.isSuccess(preferencesResult)
     ? resizeImageAttachmentsFromPreferences(preferencesResult.value)
     : true;
+  const staysPutOnReply = AsyncResult.isSuccess(preferencesResult)
+    ? (preferencesResult.value.holdPositionOnReply ?? true)
+    : true;
 
   const content = (
     <ScrollView
@@ -117,6 +120,18 @@ export function SettingsFollowUpRouteScreen() {
           disabled={!preferencesReady}
           onValueChange={(value) => {
             void savePreferences({ streamingHapticsEnabled: value });
+          }}
+        />
+      </SettingsSection>
+      <SettingsSection title={gt`Scrolling`}>
+        <SettingsSwitchRow
+          icon="arrow.down"
+          label={gt`Stay put while the agent replies`}
+          subtitle={gt`After you send a message or answer a question, the chat keeps its place until you scroll to the end.`}
+          value={staysPutOnReply}
+          disabled={!preferencesReady}
+          onValueChange={(value) => {
+            void savePreferences({ holdPositionOnReply: value });
           }}
         />
       </SettingsSection>

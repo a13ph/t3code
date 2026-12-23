@@ -575,6 +575,8 @@ export function useProjectContentSearch(
     hasQuery,
     truncated: shownData?.truncated ?? false,
     invalidRegex: target.useRegex && shownData?.regexFallbackError !== undefined,
+    /** Runs the search again, as after a replace changed the files it listed. */
+    refresh,
   };
 }
 

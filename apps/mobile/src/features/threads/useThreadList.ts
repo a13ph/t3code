@@ -181,6 +181,8 @@ export function useThreadList(input: {
   readonly toggledGroupKeys?: ReadonlySet<string>;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
+  /** Lists threads waiting on the user first in Pinned and Active. */
+  readonly waitingFirst?: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
@@ -190,6 +192,16 @@ export function useThreadList(input: {
   const messages = useMessages();
   const { threads, workingShelfEnabled, projectFolders = null } = input;
   const activeReorderDisabled = workingShelfEnabled || projectFolders !== null;
+  const waitingFirst = input.waitingFirst === true;
+  // Not the layout time: that only moves at snooze wakes, and a wait ages by the minute.
+  const waitingFirstAtMs = waitingFirst ? Date.parse(threadListMinute(input.now)) : undefined;
+  // Waiting-first is not the stored order, so there is nothing to move within.
+  const pinReorderEnvironmentIds = waitingFirst
+    ? EMPTY_ENVIRONMENT_IDS
+    : input.pinReorderEnvironmentIds;
+  const activeReorderEnvironmentIds = waitingFirst
+    ? EMPTY_ENVIRONMENT_IDS
+    : input.activeReorderEnvironmentIds;
   const layoutTime = useMemo(
     () => threadListLayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
     [threads, input.now, input.searchQuery],
@@ -229,11 +241,11 @@ export function useThreadList(input: {
   const pinnedReorderMask =
     input.pendingOrder != null
       ? ""
-      : reorderableSectionMask(orderedReorderSections.pinned, input.pinReorderEnvironmentIds);
+      : reorderableSectionMask(orderedReorderSections.pinned, pinReorderEnvironmentIds);
   const activeReorderMask =
     input.pendingOrder != null || activeReorderDisabled
       ? ""
-      : reorderableSectionMask(orderedReorderSections.active, input.activeReorderEnvironmentIds);
+      : reorderableSectionMask(orderedReorderSections.active, activeReorderEnvironmentIds);
   // Compute move availability per section; per-row planning is quadratic.
   const moveAvailability = useMemo(() => {
     const sectionAvailability = (
@@ -303,6 +315,7 @@ export function useThreadList(input: {
         now: layoutTime,
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
+        waitingFirstAtMs,
         projectFolders,
         inboxReturnAt: inbox.returnedAt,
         isWorking: inbox.isWorking,
@@ -337,6 +350,7 @@ export function useThreadList(input: {
       layoutTime,
       workingShelfEnabled,
       input.workingShelfExpanded,
+      waitingFirstAtMs,
       projectFolders,
       inbox.returnedAt,
       inbox.isWorking,
@@ -374,8 +388,8 @@ export function useThreadList(input: {
   }, [input.projectRefs, input.searchQuery, input.pendingTasks, input.environmentId]);
   const visibleReorderMask = visibleReorderSupportMask(
     layout.items,
-    input.pinReorderEnvironmentIds,
-    input.activeReorderEnvironmentIds,
+    pinReorderEnvironmentIds,
+    activeReorderEnvironmentIds,
     activeReorderDisabled,
   );
   const items = useMemo(() => {

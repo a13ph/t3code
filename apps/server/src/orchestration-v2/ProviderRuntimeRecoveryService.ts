@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import * as KeeperReattachRecovery from "./KeeperReattachRecovery.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -177,6 +178,8 @@ const cancelledItem = (
         updatedAt: now,
       };
 
+export { cancelledItem, isAppOwnedDelegation, isAppOwnedDelegationItem };
+
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const launches = yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches);
@@ -184,6 +187,11 @@ export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const keeperReattach = yield* KeeperReattachRecovery.make({
+    nonterminalRuns,
+    isAppOwnedDelegation,
+    RecoveryError: ProviderRuntimeRecoveryError,
+  });
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -1140,7 +1148,7 @@ export const make = Effect.gen(function* () {
         const retiredEffectIds = yield* outbox
           .cancelUnsettled({
             threadId: projection.thread.id,
-            effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
+            effectTypes: KeeperReattachRecovery.RECONCILE_CANCELLED_EFFECT_TYPES,
             reason: detail,
           })
           .pipe(
@@ -1167,7 +1175,7 @@ export const make = Effect.gen(function* () {
             ),
             effects,
             cancelUnsettledEffects: {
-              effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
+              effectTypes: KeeperReattachRecovery.RECONCILE_CANCELLED_EFFECT_TYPES,
               reason: detail,
             },
           })
@@ -1228,6 +1236,7 @@ export const make = Effect.gen(function* () {
           (cause) => new ProviderRuntimeRecoveryError({ operation: "read-projections", cause }),
         ),
       );
+    const keeper = yield* keeperReattach.beginReconcile(trigger);
     let terminalizedRuns = 0;
     let stoppedSessions = 0;
     let closedRequests = 0;
@@ -1251,6 +1260,7 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
+          if (yield* keeper.leavesToReattach(projection, threadId)) continue;
           const enabled =
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
@@ -1279,6 +1289,7 @@ export const make = Effect.gen(function* () {
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
     }
+    yield* keeper.closeAbandoned;
     const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
       Effect.mapError(
         (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
@@ -1294,6 +1305,7 @@ export const make = Effect.gen(function* () {
           ),
         );
     }
+    if (trigger === "shutdown") yield* keeperReattach.closed;
     return {
       terminalizedRuns,
       stoppedSessions,
@@ -1304,6 +1316,7 @@ export const make = Effect.gen(function* () {
   });
 
   const prepareForShutdown = Effect.gen(function* () {
+    const reattaching = yield* keeperReattach.record;
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (!enabled) return;
     const enabledProjects = Object.entries(enabled.projectSettingsOverrides)
@@ -1323,6 +1336,8 @@ export const make = Effect.gen(function* () {
       threadIds,
       (threadId) =>
         Effect.gen(function* () {
+          // Its turn goes on in t3-keeper: nothing to continue.
+          if (reattaching.has(threadId)) return;
           const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
           if (
             !resolveProjectSettings(enabled, projection.thread.projectId).settings

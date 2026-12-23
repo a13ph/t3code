@@ -2,7 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ComposerContextId, GuestMessageId } from "@t3tools/contracts";
 
-import { resolveUserMessageFileCards, resolveUserMessagePresentation } from "./userMessage.ts";
+import {
+  escapeLoneListMarker,
+  resolveUserMessageFileCards,
+  resolveUserMessagePresentation,
+} from "./userMessage.ts";
 
 describe("resolveUserMessageFileCards", () => {
   const file = {
@@ -70,6 +74,22 @@ describe("resolveUserMessageFileCards", () => {
         context,
       }),
     ).toBeNull();
+  });
+});
+
+describe("escapeLoneListMarker", () => {
+  it("keeps a message that is only a list marker as text, and real lists as lists", () => {
+    expect(["+", "-", "*", " + \n", "1.", "2)"].map(escapeLoneListMarker)).toEqual([
+      "\\+",
+      "\\-",
+      "\\*",
+      "\\+",
+      "1\\.",
+      "2\\)",
+    ]);
+    for (const text of ["+ one", "+\n+", "---", "+1", ""]) {
+      expect(escapeLoneListMarker(text)).toBe(text);
+    }
   });
 });
 

@@ -17,6 +17,13 @@ import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextM
 import { readLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
 import { shouldOpenMarkdownFileLinkInEditor } from "../../markdown-links";
+import { chipOpenTargetLabel } from "../../openInApps";
+import {
+  leadingMarkElement,
+  sameMarkdownFileLinkExtras,
+  tooltipLineElements,
+  type MarkdownFileLinkExtras,
+} from "./markdownFileLinkExtras";
 import type { markdownFileCopyPaths } from "../../markdownFileHostPath";
 import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
@@ -34,7 +41,7 @@ import { WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
 import { focusedClipboard } from "../../threadPopoutStore";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 
-interface MarkdownFileLinkProps {
+export interface MarkdownFileLinkProps extends MarkdownFileLinkExtras {
   environmentId: EnvironmentId | null;
   href: string;
   targetPath: string;
@@ -92,12 +99,18 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   onDownload,
   resolveCopyPaths,
   resolveDragPath,
+  openTargets,
+  onOpenTarget,
+  tooltipLines,
+  leadingMark,
+  labelClassName,
   children,
 }: MarkdownFileLinkProps) {
   const m = useMessages();
   const gt = useGT();
   const nativeDrag = useNativeFileDrag(environmentId, resolveDragPath);
   const isDirectory = useFileMetadata(environmentId, iconPath)?.kind === "directory";
+  const leading = leadingMarkElement(leadingMark);
   const handleOpenInEditor = () => {
     if (!onOpen) {
       return;
@@ -272,6 +285,12 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           ...(onOpenMedia ? ([{ id: "preview-media", label: gt`Preview media` }] as const) : []),
           ...(openInDiff ? ([{ id: "open-in-diff", label: gt`Open diff` }] as const) : []),
           ...(onOpen ? ([{ id: "open", label: openInEditorMenuLabel }] as const) : []),
+          ...(onOpenTarget
+            ? (openTargets ?? []).map((target) => ({
+                id: `open-target:${target}` as const,
+                label: gt`Open in ${{ editor: chipOpenTargetLabel(target) }}`,
+              }))
+            : []),
           ...(onOpenInBrowser
             ? ([{ id: "open-in-browser", label: gt`Open in integrated browser` }] as const)
             : []),
@@ -297,6 +316,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       }
       if (clicked === "open") {
         handleOpenInEditor();
+        return;
+      }
+      if (clicked?.startsWith("open-target:")) {
+        const target = openTargets?.find((candidate) => clicked === `open-target:${candidate}`);
+        if (target !== undefined) onOpenTarget?.(target, iconPath, targetPath, line);
         return;
       }
       if (clicked === "open-in-browser") {
@@ -374,12 +398,14 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     if (event.button === 1) event.preventDefault();
   };
 
-  const tooltipContent = (
+  const tooltipContent = tooltipLines ? (
+    tooltipLineElements(tooltipLines)
+  ) : (
     <WorkspaceEntryTooltip path={iconPath} label={targetPath} environmentId={environmentId} />
   );
   const sharedTooltip = useSharedTooltip({
     render: () => tooltipContent,
-    contentKey: `${iconPath}\u0000${targetPath}`,
+    contentKey: `${iconPath}\u0000${targetPath}\u0000${(tooltipLines ?? []).join("\n")}`,
     variant: "path",
   });
   const chip = hasPrimaryAction ? (
@@ -404,6 +430,8 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         environmentId={environmentId}
         label={label}
         theme={theme}
+        leading={leading}
+        labelClassName={labelClassName}
       />
     </ContextChip>
   ) : (
@@ -429,6 +457,8 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         environmentId={environmentId}
         label={label}
         theme={theme}
+        leading={leading}
+        labelClassName={labelClassName}
       />
     </ContextChip>
   );
@@ -448,6 +478,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         onContextMenu={handleContextMenu}
         onKeyDown={openContextMenuFromKeyboard}
       >
+        {leading}
         <MarkdownLinkContext value>{children}</MarkdownLinkContext>
       </a>
     );
@@ -491,6 +522,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.resolveDragPath === next.resolveDragPath &&
     previous.revealLabel === next.revealLabel &&
     previous.onDownload === next.onDownload &&
+    sameMarkdownFileLinkExtras(previous, next) &&
     previous.children === next.children
   );
 }

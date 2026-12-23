@@ -16,6 +16,7 @@ import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { isNetworkPath } from "@t3tools/shared/path";
+import { isHostPath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -164,7 +165,7 @@ export class WorkspaceFileSystem extends Context.Service<
       ProjectReadFileResult,
       WorkspaceFileSystemError | WorkspacePaths.WorkspacePathOutsideRootError
     >;
-    /** Writes inside a known workspace only. */
+    /** Writes inside a known workspace, or to an existing host file by absolute or `~/` path. */
     readonly writeFile: (
       input: ProjectWriteFileInput,
     ) => Effect.Effect<
@@ -178,6 +179,19 @@ export class WorkspaceFileSystem extends Context.Service<
 >()("t3/workspace/WorkspaceFileSystem") {}
 
 const UTF8_BOM = "\uFEFF";
+
+/** Writes a file that exists and never makes one. It is emptied once open, since Windows refuses
+ * O_TRUNC without O_CREAT. A FIFO swapped in fails with ENXIO instead of blocking a pool thread. */
+async function overwriteExistingFile(filePath: string, contents: string) {
+  const { O_NOFOLLOW, O_NONBLOCK, O_WRONLY } = NodeFS.constants;
+  const file = await NodeFSP.open(filePath, O_WRONLY | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0));
+  try {
+    await file.truncate(0);
+    await file.writeFile(contents);
+  } finally {
+    await file.close();
+  }
+}
 
 async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
   const handle = await NodeFSP.open(
@@ -672,9 +686,81 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath, realTargetPath };
   });
 
+  /**
+   * A host path edits a file that already exists, such as one a chat links to, and
+   * creates nothing. Git's folders stay refused, as inside a workspace.
+   */
+  const resolveHostWriteTarget = Effect.fn("WorkspaceFileSystem.resolveHostWriteTarget")(function* (
+    input: ProjectWriteFileInput,
+  ) {
+    const hostPath = input.relativePath.startsWith("~/")
+      ? expandHomePath(input.relativePath, yield* HostProcess.HomeDirectory)
+      : input.relativePath;
+    if (!path.isAbsolute(hostPath) || isNetworkPath(hostPath)) {
+      return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+      });
+    }
+    const operationError = (operation: "realpath-target" | "stat", cause: unknown) =>
+      new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: hostPath,
+        operationPath: hostPath,
+        operation,
+        cause,
+      });
+    const realTargetPath = yield* Effect.tryPromise({
+      try: () => realpathWithFallback(hostPath),
+      catch: (cause) => operationError("realpath-target", cause),
+    });
+    // A Windows junction can resolve to a share, which signs in with the user's NTLM credentials.
+    if (isNetworkPath(realTargetPath)) {
+      return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+      });
+    }
+    if (yield* isServerInternalPath(realTargetPath)) {
+      return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+      });
+    }
+    // Opening a FIFO to write blocks until a reader comes.
+    const stat = yield* Effect.tryPromise({
+      try: () => NodeFSP.stat(realTargetPath),
+      catch: (cause) => operationError("stat", cause),
+    });
+    if (!stat.isFile()) {
+      return yield* new WorkspacePathNotFileError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+      });
+    }
+    for (const checkedPath of [realTargetPath, path.resolve(hostPath)]) {
+      const inGitFolder = yield* Effect.tryPromise({
+        try: () => isInGitFolder(checkedPath),
+        catch: (cause) => operationError("stat", cause),
+      });
+      if (inGitFolder) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedWorkspaceRoot: path.dirname(realTargetPath),
+          resolvedPath: realTargetPath,
+        });
+      }
+    }
+    return { relativePath: input.relativePath, realTargetPath };
+  });
+
   const writeTarget = Effect.fn("WorkspaceFileSystem.writeTarget")(function* (
     input: ProjectWriteFileInput,
     target: { readonly relativePath: string; readonly realTargetPath: string },
+    hostFile: boolean,
   ) {
     const realTargetPath = target.realTargetPath;
     const replacesFile = yield* fileSystem
@@ -724,17 +810,21 @@ export const make = Effect.gen(function* () {
             cause,
           }),
       ),
+      // A host file exists, so its folder does.
+      Effect.when(Effect.succeed(!hostFile)),
     );
     yield* Effect.tryPromise({
       // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
       try: () =>
-        NodeFSP.writeFile(realTargetPath, contents, {
-          flag:
-            NodeFS.constants.O_WRONLY |
-            NodeFS.constants.O_CREAT |
-            NodeFS.constants.O_TRUNC |
-            (NodeFS.constants.O_NOFOLLOW ?? 0),
-        }),
+        hostFile
+          ? overwriteExistingFile(realTargetPath, contents)
+          : NodeFSP.writeFile(realTargetPath, contents, {
+              flag:
+                NodeFS.constants.O_WRONLY |
+                NodeFS.constants.O_CREAT |
+                NodeFS.constants.O_TRUNC |
+                (NodeFS.constants.O_NOFOLLOW ?? 0),
+            }),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,
@@ -749,7 +839,7 @@ export const make = Effect.gen(function* () {
     // Editor autosave overwrites existing files, which leaves the indexed paths unchanged, and
     // fff's watcher applies the new contents on its own. A forced rescan re-walks the whole
     // workspace, and the save would wait for it.
-    if (!replacesFile) {
+    if (!replacesFile && !hostFile) {
       yield* workspaceEntries.refresh(input.cwd);
     }
     return { relativePath: target.relativePath };
@@ -760,9 +850,12 @@ export const make = Effect.gen(function* () {
   const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
     "WorkspaceFileSystem.writeFile",
   )(function* (input) {
-    yield* knownWorkspaces.assertContains(input.cwd);
-    const target = yield* resolveWriteTarget(input);
-    const save = writeLocks.withLock(target.realTargetPath, writeTarget(input, target));
+    const hostFile = isHostPath(input.relativePath);
+    if (!hostFile) yield* knownWorkspaces.assertContains(input.cwd);
+    const target = hostFile
+      ? yield* resolveHostWriteTarget(input)
+      : yield* resolveWriteTarget(input);
+    const save = writeLocks.withLock(target.realTargetPath, writeTarget(input, target, hostFile));
     // Runs detached, so a client that disconnects does not wait for a disk that hangs. Until the
     // write starts, its interrupt still stops the save.
     return yield* Effect.uninterruptibleMask((restore) =>

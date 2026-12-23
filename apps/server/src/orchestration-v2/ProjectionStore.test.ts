@@ -5569,33 +5569,29 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         WHERE thread_id = ${threadId} AND ordinal = 1
       `;
 
-      const retainedRequestPlan = yield* sql<{ readonly detail: string }>`
-        EXPLAIN QUERY PLAN
-        WITH selected AS (
-          SELECT run_id, type
-          FROM orchestration_v2_projection_turn_items
-          WHERE thread_id = ${threadId}
-          ORDER BY ordinal DESC, turn_item_id DESC
-          LIMIT 77
-        )
-        SELECT request.payload_json
-        FROM orchestration_v2_projection_turn_items AS request
-        WHERE request.run_id IN (
-            SELECT run_id FROM selected
-            WHERE type = 'run_interrupt_result' AND run_id IS NOT NULL
-          )
-          AND request.type = 'run_interrupt_request'
-      `;
+      const { statements: olderStatements, tracer: olderTracer } = traceSqlStatements();
+      const older = yield* projectionStore
+        .getThreadSnapshotWindow(threadId, {
+          rowLimit: 76,
+          anchorItemId: TurnItemId.make("turn-item:bounded-sql-history:925"),
+        })
+        .pipe(Effect.withTracer(olderTracer));
+      const windowQuery = olderStatements.find((statement) =>
+        statement.includes("retained AS MATERIALIZED"),
+      );
+      assert.isDefined(windowQuery);
+      const requestLookups = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${windowQuery}`,
+      ))
+        .map((row) => row.detail)
+        .filter((detail) => /^(SCAN|SEARCH) request\b/.test(detail));
+      assert.isNotEmpty(requestLookups);
+      for (const lookup of requestLookups) assert.include(lookup, "thread_id=?");
       assert.isTrue(
-        retainedRequestPlan.some((row) =>
-          row.detail.includes("orchestration_v2_projection_turn_items_run_ordinal_idx"),
+        requestLookups.some((lookup) =>
+          lookup.includes("turn_items_stop_request_idx (thread_id=? AND run_id=?)"),
         ),
       );
-
-      const older = yield* projectionStore.getThreadSnapshotWindow(threadId, {
-        rowLimit: 76,
-        anchorItemId: TurnItemId.make("turn-item:bounded-sql-history:925"),
-      });
       assert.lengthOf(older.projection.turnItems, 76);
       assert.lengthOf(older.projection.runs, 76);
       assert.strictEqual(older.projection.turnItems[0]?.ordinal, 850);
@@ -9592,6 +9588,97 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           terminal ? [undefined, undefined] : [true, true],
         );
       }
+    }),
+  );
+
+  it.effect("flags a latest reply that asks until the user writes or answers a question", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const suffix = "shell-reply-asks";
+      const threadId = yield* addRolledBackRecoveryCandidate(suffix);
+      const runId = RunId.make(`run:${suffix}:rolled-back`);
+      const nodeId = NodeId.make(`node:${suffix}:rolled-back`);
+      const now = yield* DateTime.now;
+      const at = (seconds: number) => DateTime.add(now, { seconds });
+      const flags = Effect.gen(function* () {
+        const sqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        );
+        const memoryShell = ProjectionStore.threadShellFromProjection(
+          yield* projectionStore.getThreadProjection(threadId),
+        );
+        return [sqlShell?.latestReplyAsks === true, memoryShell.latestReplyAsks === true];
+      });
+      const addMessage = (
+        name: string,
+        seconds: number,
+        message: { readonly role: "assistant" | "user"; readonly text: string },
+      ) =>
+        projectionStore.apply({
+          id: EventId.make(`event:${suffix}:${name}`),
+          type: "message.updated",
+          threadId,
+          runId,
+          nodeId,
+          driver,
+          occurredAt: at(seconds),
+          payload: {
+            createdBy: message.role === "user" ? "user" : "agent",
+            creationSource: message.role === "user" ? "web" : "provider",
+            id: MessageId.make(`message:${suffix}:${name}`),
+            threadId,
+            runId: message.role === "user" ? null : runId,
+            nodeId: message.role === "user" ? null : nodeId,
+            role: message.role,
+            text: message.text,
+            attachments: [],
+            streaming: false,
+            createdAt: at(seconds),
+            updatedAt: at(seconds),
+          },
+        });
+
+      assert.deepEqual(yield* flags, [false, false]);
+      yield* addMessage("fenced", 1, {
+        role: "assistant",
+        text: "Run this:\n```md\n❓ Not an ask\n```",
+      });
+      assert.deepEqual(yield* flags, [false, false]);
+
+      yield* addMessage("ask", 2, { role: "assistant", text: "Done.\n\n# 1. ❓ **Ship it?**" });
+      assert.deepEqual(yield* flags, [true, true]);
+
+      const requestId = RuntimeRequestId.make(`request:${suffix}:modal`);
+      const modalRequest = (status: "pending" | "resolved") =>
+        projectionStore.apply({
+          id: EventId.make(`event:${suffix}:modal-${status}`),
+          type: "runtime-request.updated",
+          threadId,
+          runId,
+          nodeId,
+          driver,
+          occurredAt: at(3),
+          payload: {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status,
+            responseCapability: { type: "message" },
+            createdAt: at(1),
+            resolvedAt: status === "resolved" ? at(3) : null,
+          },
+        });
+      yield* modalRequest("pending");
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* modalRequest("resolved");
+      assert.deepEqual(yield* flags, [false, false]);
+
+      yield* addMessage("ask-again", 4, { role: "assistant", text: "- ❓ Ship it now?" });
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* addMessage("answer", 5, { role: "user", text: "Yes." });
+      assert.deepEqual(yield* flags, [false, false]);
     }),
   );
 

@@ -46,8 +46,10 @@ import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
+  groupRowLayout,
   isDefaultSidebarRowLayout,
   MOBILE_DEFAULT_STORED_LAYOUT,
+  showsTimeBesideStatus,
   type SidebarRowLayout,
 } from "@t3tools/client-runtime/thread-row-layout";
 import {
@@ -414,6 +416,9 @@ export const ENVIRONMENT_MACHINE_SYMBOLS: Record<EnvironmentMachineKind, string>
   laptop: "laptopcomputer",
   "mac-mini": "macmini",
   "mac-studio": "macstudio",
+  gamepad: "gamecontroller",
+  briefcase: "briefcase",
+  home: "house",
 };
 
 const TRIAGE_ACTION_IDS = new Set(["select", "settle", "snooze", "unsettle", "unsnooze"]);
@@ -838,7 +843,9 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
     tone.status ?? (card.showsWoke ? theme.working : (card.entry?.color(theme) ?? tone.time));
   return (
     <ThreadRowLines
-      layout={outline?.differences.layout ?? context.rowLayout}
+      layout={
+        outline ? groupRowLayout(outline.differences.layout, context.rowLayout) : context.rowLayout
+      }
       projectIconReplacement={props.projectIconReplacement}
       content={{
         tone,
@@ -1800,15 +1807,23 @@ function ThreadListRowView(props: ThreadRowData) {
           <Icon name="tray.and.arrow.up" size={12} color={tone.muted} />
         ) : null}
         {folderCard !== null ? (
-          renderStatusControl({
-            card: folderCard,
-            environmentId: thread.environmentId,
-            timeLabel: item.timeLabel,
-            tone,
-            theme,
-            m,
-            onAcknowledgeWoke: live.onAcknowledgeWoke,
-          })
+          <>
+            {renderStatusControl({
+              card: folderCard,
+              environmentId: thread.environmentId,
+              timeLabel: item.timeLabel,
+              tone,
+              theme,
+              m,
+              onAcknowledgeWoke: live.onAcknowledgeWoke,
+            })}
+            {(folderCard.showsWoke || folderCard.entry !== undefined) &&
+            showsTimeBesideStatus(context.rowLayout) ? (
+              <Text fontSize={13} color={tone.time}>
+                {item.timeLabel}
+              </Text>
+            ) : null}
+          </>
         ) : snoozedRow && item.snoozeWakeLabelText !== undefined ? (
           <View layout={SLIM_WAKE_LAYOUT}>
             <Icon

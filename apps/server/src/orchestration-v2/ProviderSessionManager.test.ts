@@ -14,6 +14,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
   ServerSettingsError,
   type ThreadToolOverrides,
@@ -72,6 +73,7 @@ import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as ClaudeWakeParkingService from "./ClaudeWakeParkingService.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -728,6 +730,7 @@ function layerTest(input: {
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly wakeParkingLayer?: Layer.Layer<ClaudeWakeParkingService.ClaudeWakeParking>;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -866,6 +869,7 @@ function layerTest(input: {
           ...(input.toolCallSweepGate === undefined
             ? []
             : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
+          ...(input.wakeParkingLayer === undefined ? [] : [input.wakeParkingLayer]),
         ),
       ),
     ),
@@ -3323,4 +3327,183 @@ it.effect(
         );
       }).pipe(Effect.provide(layerTest({ state })), Effect.scoped);
     }),
+);
+
+const wakeThreadId = ThreadId.make("thread-provider-session-manager-wakes");
+const wakeJob = {
+  kind: "cron",
+  jobId: "1a2b3c4d",
+  // Daily: a recurring job due more than seven days after its creation counts as expired.
+  cron: "59 23 * * *",
+  prompt: "say PING",
+  recurring: true,
+  createdAtMs: 0,
+  dueAtMs: null,
+} satisfies ProviderAdapter.ProviderAdapterPendingWake;
+
+// A session whose Claude process holds one scheduled job and lists it as background work, over
+// the real parking service and its table.
+const makeWakeSession = Effect.fn("makeWakeSession")(function* () {
+  const parkedJobs = yield* Ref.make<ReadonlyArray<string>>([]);
+  const wakeEvents = yield* Ref.make<ProviderAdapter.ProviderAdapterWakeEvents | null>(null);
+  const adopted = yield* Ref.make<ReadonlyArray<ProviderAdapter.ProviderAdapterPendingWake>>([]);
+  const providerThreadId = yield* Ref.make(ProviderThreadId.make("provider-thread-wakes"));
+  const route = Ref.get(providerThreadId).pipe(
+    Effect.map((id) => ({
+      threadId: wakeThreadId,
+      providerThreadId: id,
+      nativeSessionId: "native-session-wakes",
+    })),
+  );
+  const layerParking = Layer.effect(
+    ClaudeWakeParkingService.ClaudeWakeParking,
+    Effect.gen(function* () {
+      const parking = yield* ClaudeWakeParkingService.ClaudeWakeParking;
+      return ClaudeWakeParkingService.ClaudeWakeParking.of({
+        ...parking,
+        parkBeforeRelease: (threads) =>
+          parking
+            .parkBeforeRelease(threads)
+            .pipe(
+              Effect.tap((rows) =>
+                Ref.update(parkedJobs, (seen) => [...seen, ...rows.map((row) => row.jobId ?? "")]),
+              ),
+            ),
+      });
+    }),
+  ).pipe(
+    Layer.provide(ClaudeWakeParkingService.layer),
+    Layer.provide(layerTestDatabase),
+    Layer.orDie,
+  );
+  const runtime: Partial<ProviderAdapter.ProviderAdapterSessionRuntime> = {
+    wakeThreads: route.pipe(
+      Effect.map((at) => [{ ...at, wakes: [wakeJob], lastWakeupCallAtMs: null }]),
+    ),
+    adoptWakes: (_nativeSessionId, wakes) => Ref.update(adopted, (seen) => [...seen, ...wakes]),
+    setWakeEvents: (events) => Ref.set(wakeEvents, events),
+  };
+  const open = Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const now = yield* DateTime.now;
+    const providerSessionId = yield* idAllocator.allocate.providerSession({
+      providerInstanceId: modelSelection.instanceId,
+      threadId: wakeThreadId,
+    });
+    yield* eventSink.write({
+      events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: wakeThreadId, now })],
+    });
+    const session = yield* manager.open({
+      threadId: wakeThreadId,
+      providerSessionId,
+      modelSelection,
+      runtimePolicy,
+    });
+    const providerThread = {
+      ...makeProviderThread({
+        idAllocator,
+        threadId: wakeThreadId,
+        providerSessionId,
+        now,
+        nativeThreadId: "native-session-wakes",
+      }),
+      pendingBackgroundTasks: [
+        {
+          taskId: "claude-session-cron:1a2b3c4d",
+          kind: "command" as const,
+          description: "Scheduled job",
+        },
+      ],
+    };
+    yield* Ref.set(providerThreadId, providerThread.id);
+    yield* eventSink.write({
+      events: [
+        {
+          id: yield* idAllocator.allocate.event({ threadId: wakeThreadId, providerSessionId }),
+          type: "provider-thread.updated",
+          threadId: wakeThreadId,
+          driver: session.driver,
+          providerInstanceId: session.instanceId,
+          occurredAt: now,
+          payload: providerThread,
+        },
+      ],
+    });
+    return { manager, providerSessionId };
+  });
+  return { adopted, layerParking, open, parkedJobs, route, runtime, wakeEvents };
+});
+
+it.effect.each([
+  { ending: "close" },
+  { ending: "runtime_error" },
+  { ending: "server_shutdown" },
+] as const)(
+  "ProviderSessionManagerV2 parks a session's wakeups and lists them as no lost work ($ending)",
+  ({ ending }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const wake = yield* makeWakeSession();
+      yield* Effect.gen(function* () {
+        const { manager, providerSessionId } = yield* wake.open;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const eventStore = yield* EventStore.EventStoreV2;
+        if (ending === "server_shutdown") yield* manager.shutdown;
+        else if (ending === "close") yield* manager.close(providerSessionId);
+        else yield* manager.release({ providerSessionId, reason: "runtime_error" });
+        assert.deepEqual(yield* Ref.get(wake.parkedJobs), ["1a2b3c4d"]);
+        const { providerThreads } = yield* projectionStore.getThreadProjection(wakeThreadId);
+        assert.deepEqual(
+          providerThreads.flatMap((thread) => thread.pendingBackgroundTasks ?? []),
+          [],
+        );
+        const events = yield* eventStore.read({ threadId: wakeThreadId }).pipe(Stream.runCollect);
+        assert.notInclude(
+          events.map(({ event }) => event.type),
+          "run.background-work-cancelled",
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            backgroundTasksEndWithProcess: true,
+            runtime: wake.runtime,
+            wakeParkingLayer: wake.layerParking,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect("ProviderSessionManagerV2 hands a resumed process the jobs an ended one left", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const wake = yield* makeWakeSession();
+    yield* Effect.gen(function* () {
+      yield* wake.open;
+      const route = yield* wake.route;
+      const events = yield* Ref.get(wake.wakeEvents);
+      assert.isNotNull(events);
+      if (events === null) return;
+      yield* events.processStarted(route);
+      assert.deepEqual(yield* Ref.get(wake.adopted), []);
+      yield* events.orphaned({ ...route, wakes: [wakeJob], lastWakeupCallAtMs: null });
+      yield* events.processStarted(route);
+      assert.deepEqual(yield* Ref.get(wake.adopted), [wakeJob]);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          runtime: wake.runtime,
+          wakeParkingLayer: wake.layerParking,
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
 );

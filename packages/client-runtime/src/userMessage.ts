@@ -66,6 +66,17 @@ export function withoutVoiceReferences(
   return result + text.slice(cursor);
 }
 
+const LONE_LIST_MARKER = /^\s*(?:([-+*])|(\d{1,9})([.)]))\s*$/;
+
+/** Markdown reads a message that is only a list marker, such as "+", as an empty list item. */
+export function escapeLoneListMarker(text: string): string {
+  return text.replace(
+    LONE_LIST_MARKER,
+    (_, bullet: string = "", digits: string = "", delimiter: string = "") =>
+      `${digits}\\${bullet || delimiter}`,
+  );
+}
+
 export function fileQuotePreview(record: ReviewCommentContextRecord) {
   // A selection within an excerpt can have a zero-based index relative to that excerpt.
   const firstLine = Number(/^L(\d+)/u.exec(record.rangeLabel)?.[1]) || record.startIndex + 1;

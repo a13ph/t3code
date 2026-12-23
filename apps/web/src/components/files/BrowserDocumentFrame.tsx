@@ -3,6 +3,7 @@ import {
   type KeybindingCommand,
   type KeybindingShortcut,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
+  PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS,
   type ScopedThreadRef,
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
@@ -79,6 +80,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "thread.next",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
   ...MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
+  ...PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS,
 ]);
 
 export const isPdfPreviewFile = (path: string): boolean => /\.pdf$/i.test(path);

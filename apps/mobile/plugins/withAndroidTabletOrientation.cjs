@@ -11,11 +11,8 @@ const ORIENTATION_METHODS = `
   }
 
   private fun applyTabletOrientation() {
-    requestedOrientation = if (resources.configuration.smallestScreenWidthDp >= 600) {
-      ActivityInfo.SCREEN_ORIENTATION_FULL_USER
-    } else {
-      ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-    }
+    // Phones too: the compact layout fits a phone held sideways.
+    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
   }
 `;
 

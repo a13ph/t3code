@@ -18,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import { estimateJsonBytes, estimateSerializedBytes, jsonStringBytes } from "./LiveStreamBudget.ts";
+import { questionLeadInReplyIds } from "./questionLeadInReplyIds.ts";
 
 /**
  * Every window stops at the byte budget. A window that holds a user turn also
@@ -492,6 +493,7 @@ function computeCompletedRunTurnFoldInfo<Row extends HistoryRow>(
       retainedAssistantIds.add(String(runRows[terminalAssistantIndex]!.sourceItemId));
     }
     for (const id of finalAnswerIds) retainedAssistantIds.add(id);
+    for (const id of questionLeadInReplyIds(runRows, onUnreadRow)) retainedAssistantIds.add(id);
     for (const id of selectTurnFoldSteerAnswerIds(replyEntries, {
       includeConfirmingReply: true,
       onUnread,
