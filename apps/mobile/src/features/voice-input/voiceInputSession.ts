@@ -8,6 +8,7 @@ import {
   type VoiceInputState,
 } from "@t3tools/client-runtime/voice-input";
 
+import { setComposerDictating } from "../../state/composer-busy";
 import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { resolvePendingDictationSend } from "./voiceInputPresentation";
 
@@ -285,6 +286,7 @@ export class VoiceInputSession {
   }
 
   private handleStateChange(state: VoiceInputState): void {
+    setComposerDictating(voiceInputBlocksSubmission(state));
     if (this.silenceTimer !== undefined && this.snapshot.state !== state) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = undefined;

@@ -121,6 +121,7 @@
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",
     "./state/previewTunnel": "./src/state/previewTunnel.ts",
     "./state/peerLinks": "./src/state/peerLinks.ts",
+    "./state/thread-draft-sync": "./src/state/threadDraftSync.ts",
     "./state/environmentHttpAuth": "./src/state/environmentHttpAuth.ts",
     "./state/connectMcpApproval": "./src/state/connectMcpApproval.ts",
     "./state/peerPairingCode": "./src/state/peerPairingCode.ts",
