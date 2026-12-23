@@ -1,4 +1,11 @@
 import {
+  ThreadDraftChanges,
+  ThreadDraftError,
+  ThreadDraftPutInput,
+  ThreadDraftPutResult,
+  ThreadDraftSubscribeInput,
+} from "./threadDraft.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -724,6 +731,8 @@ export const WS_METHODS = {
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
+  threadDraftsPut: "threadDrafts.put",
+  threadDraftsSubscribe: "threadDrafts.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2736,6 +2745,19 @@ const WsHomeWidgetsApplyEditsRpc = Rpc.make(WS_METHODS.homeWidgetsApplyEdits, {
   error: Schema.Union([HomeWidgetError, EnvironmentAuthorizationError]),
 });
 
+const WsThreadDraftsPutRpc = Rpc.make(WS_METHODS.threadDraftsPut, {
+  payload: ThreadDraftPutInput,
+  success: ThreadDraftPutResult,
+  error: Schema.Union([ThreadDraftError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadDraftsSubscribeRpc = Rpc.make(WS_METHODS.threadDraftsSubscribe, {
+  payload: ThreadDraftSubscribeInput,
+  success: ThreadDraftChanges,
+  error: Schema.Union([ThreadDraftError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2901,6 +2923,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
+  WsThreadDraftsPutRpc,
+  WsThreadDraftsSubscribeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

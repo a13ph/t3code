@@ -25,6 +25,7 @@ import {
   type VoiceInputTarget,
   type VoiceRecordingSample,
 } from "./voiceInputSession";
+import { isComposerDictating } from "../../state/composer-busy";
 
 function createSession(
   overrides?: Partial<
@@ -452,6 +453,7 @@ describe("global voice input", () => {
       );
       expect(session.getSnapshot().state.phase).toBe("recording");
       expect(keepAwake).toHaveBeenCalledTimes(1);
+      expect(isComposerDictating()).toBe(true);
       // Silence on a silent history publishes nothing.
       expect(publishAudioLevels).not.toHaveBeenCalled();
 
@@ -462,6 +464,7 @@ describe("global voice input", () => {
 
       await session.controller.stop();
       expect(releaseKeepAwake).toHaveBeenCalledTimes(1);
+      expect(isComposerDictating()).toBe(false);
       const publishedLevels = publishAudioLevels.mock.calls.length;
       const publishedSnapshots = snapshots.length;
       vi.advanceTimersByTime(800);
