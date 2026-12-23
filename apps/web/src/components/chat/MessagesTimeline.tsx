@@ -152,7 +152,7 @@ import {
   WorkGroupToggleTimelineRow,
 } from "./TimelineWorkGroupRows";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
-import { UserMessageRow } from "./TimelineUserMessageRow";
+import { QuestionAnswerRow, UserMessageRow } from "./TimelineUserMessageRow";
 import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
@@ -394,8 +394,8 @@ interface MessagesTimelineProps {
 }
 
 export interface TimelineTurnNavigation {
-  /** Jumps like the minimap arrows; false when there is no turn that way. */
-  step(direction: "previous" | "next"): boolean;
+  /** Jumps like the minimap arrows, or to either end; false when there is no turn that way. */
+  step(direction: "first" | "previous" | "next" | "last"): boolean;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -708,6 +708,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
       );
     }
   }
+  // A closed replaced reply keeps its text unmounted, so a match or citation in it opens it.
+  const openReplacedReply = (entryId: string) => {
+    const groupId = `replaced-reply:${entryId}`;
+    setExpandedWorkGroupIds((previous) =>
+      previous.has(groupId) ? previous : new Set(previous).add(groupId),
+    );
+  };
+  const activeFindEntryId = findActive ? activeFindMatch?.entryId : undefined;
+  const [openedFindEntryId, setOpenedFindEntryId] = useState<string | undefined>();
+  if (openedFindEntryId !== activeFindEntryId) {
+    setOpenedFindEntryId(activeFindEntryId);
+    if (activeFindEntryId) openReplacedReply(activeFindEntryId);
+  }
   // A cited response folded inside a turn opens its fold once per activation;
   // the user can fold it again. Only a citation that can still land opens one.
   // The marker stops the O(entries) fold lookup once the entry is found, since
@@ -746,6 +759,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       )
     ).get(citedEntry.id);
     setCitationExpandedFor(citationRequest.key);
+    openReplacedReply(citedEntry.id);
     if (citedRunId) {
       setExpandedRunIds((previous) =>
         previous.has(citedRunId) ? previous : new Set(previous).add(citedRunId),
@@ -2163,6 +2177,12 @@ function createTimelineKeyExtractor() {
 // LegendList estimates unmeasured rows from their type's average. Long messages of equal length
 // can differ in height by orders of magnitude, so each gets its own type to avoid nested-update loops.
 function getItemType(item: MessagesTimelineRow) {
+  if (
+    (item.kind === "message" || item.kind === "sent-message") &&
+    item.replacedReply?.expanded === false
+  ) {
+    return "message:replaced";
+  }
   if (item.kind !== "message") return item.kind;
   const lengthBucket = Math.max(0, Math.floor(Math.log2(item.message.text.length / 1000)));
   return lengthBucket < 2
@@ -2248,6 +2268,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
+      {row.kind === "question-answer" ? <QuestionAnswerRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "assistant" ? (
         <AssistantTimelineRow row={row} />
       ) : null}

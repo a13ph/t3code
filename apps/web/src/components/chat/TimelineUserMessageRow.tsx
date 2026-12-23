@@ -21,6 +21,8 @@ import {
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
+import { escapeLoneListMarker } from "@t3tools/client-runtime/user-message";
+import { QuestionAnswerBubble } from "./QuestionAnswerBubble";
 import { Link } from "@tanstack/react-router";
 import { SideThreadsOpenContext } from "../../hooks/useSideThreadTrigger";
 import { useThreadTitle } from "../../state/threadTitles";
@@ -421,6 +423,20 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
         <UserTimelineRow row={row} note={note} />
       )}
     </>
+  );
+}
+
+export function QuestionAnswerRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "question-answer" }>;
+}) {
+  return (
+    <QuestionAnswerBubble
+      row={row}
+      className={BUBBLE_CHIP_CLASS_NAME}
+      MessageBody={UserMessageBody}
+    />
   );
 }
 
@@ -1588,7 +1604,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   };
   return (
     <ChatMarkdown
-      text={text}
+      text={escapeLoneListMarker(text)}
       cwd={props.markdownCwd}
       threadRef={ctx.threadRef ?? undefined}
       skills={props.skills}

@@ -262,4 +262,21 @@ describe("resolveThreadListStatus", () => {
       }),
     ).toBe("waiting");
   });
+
+  it("reads a finished turn whose last reply asks as input, and a running one as working", () => {
+    const shell = (status: "running" | "idle" | "completed" | "failed") => ({
+      ...idle,
+      pendingBackgroundTasks: [],
+      latestReplyAsks: true,
+      runtime: { ...runtime, status },
+    });
+    expect(resolveThreadListStatus({ ...shell("idle"), latestReplyAsks: false })).toBe("waiting");
+    expect(resolveThreadListStatus({ ...shell("completed"), latestReplyAsks: false })).toBe(
+      "ready",
+    );
+    expect(resolveThreadListStatus(shell("idle"))).toBe("input");
+    expect(resolveThreadListStatus(shell("completed"))).toBe("input");
+    expect(resolveThreadListStatus(shell("running"))).toBe("working");
+    expect(resolveThreadListStatus(shell("failed"))).toBe("failed");
+  });
 });

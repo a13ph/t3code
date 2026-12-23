@@ -20,6 +20,8 @@ import {
   isTerminalFindShortcut,
   isTerminalNewShortcut,
   isTerminalSplitShortcut,
+  projectScopeJumpCommandForIndex,
+  projectScopeJumpIndexFromCommand,
   resolveChatShortcutCommand,
   resolveShortcutCommand,
   shouldShowThreadJumpHintsForModifiers,
@@ -338,6 +340,48 @@ describe("bracket shortcuts on Japanese (JIS) keyboards", () => {
       );
     },
   );
+});
+
+describe("project filter shortcuts", () => {
+  it("binds mod+alt+N to the Nth project on web and desktop, outside the terminal", () => {
+    const input = event({ key: "3", ctrlKey: true, altKey: true });
+    for (const isDesktop of [false, true]) {
+      assert.strictEqual(
+        resolveShortcutCommand(input, DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform: "Linux x86_64",
+          context: { isDesktop },
+        }),
+        "projectScope.jump.3",
+      );
+    }
+    assert.isNull(
+      resolveShortcutCommand(input, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "Linux x86_64",
+        context: { terminalFocus: true },
+      }),
+    );
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "3", metaKey: true, altKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        { platform: "MacIntel", context: { usagePageOpen: true } },
+      ),
+      "usage.period.month",
+    );
+    assert.strictEqual(projectScopeJumpIndexFromCommand("projectScope.jump.3"), 2);
+    assert.strictEqual(projectScopeJumpCommandForIndex(8), "projectScope.jump.9");
+    assert.isNull(projectScopeJumpCommandForIndex(9));
+  });
+
+  it("leaves the thread jump keys to thread jumps", () => {
+    assert.strictEqual(
+      resolveShortcutCommand(event({ key: "1", ctrlKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "Linux x86_64",
+        context: { isDesktop: true },
+      }),
+      "thread.jump.1",
+    );
+  });
 });
 
 describe("model picker navigation helpers", () => {

@@ -36,6 +36,8 @@ import {
   type WorkRowCopyRequest,
   workEntryRowLabel,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { threadFeedQuestionAnswers } from "@t3tools/client-runtime/work-log/thread-feed";
+import type { QuestionAnswerItem } from "@t3tools/client-runtime/work-log/user-input";
 import {
   getQuestionAnswerHistory,
   userInputRequestQuestions,
@@ -890,6 +892,80 @@ const UserMessage = memo(function UserMessage(props: {
     </View>
   );
 });
+
+const USER_IMAGES_LAYOUT = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
+
+/**
+ * An answered question, drawn as the user's own message so the turn reads as split there. Each
+ * question shows as a quote above its answer.
+ */
+function QuestionAnswerBubble(props: { readonly answers: ReadonlyArray<QuestionAnswerItem> }) {
+  const theme = useTheme();
+  const styles = getTimelineThemeStyles(theme);
+  const { threadRef } = useActions();
+  const mediaWidth = Math.max(0, useTimelineEmbedWidth() - 40);
+  const views = useState(() => new Map<string, NativeView>())[0];
+  return (
+    <View layout={USER_OUTER_LAYOUT}>
+      <View layout={USER_BUBBLE_LAYOUT} style={styles.userBubble}>
+        {props.answers.map((item) => {
+          const images = item.attachments.filter(isImageAttachment);
+          return (
+            <View key={item.id} layout={{ gap: 6 }}>
+              {item.question?.trim() ? (
+                <View layout={{ flexDirection: "row", gap: 8 }}>
+                  <View
+                    layout={{ width: 3, alignSelf: "stretch" }}
+                    style={{ background: `${theme.userBubbleForeground}80`, cornerRadius: 2 }}
+                  />
+                  <Text
+                    fontSize={14}
+                    lineHeight={20}
+                    color={`${theme.userBubbleForeground}b3`}
+                    layout={{ flexShrink: 1 }}
+                  >
+                    {item.question.trim()}
+                  </Text>
+                </View>
+              ) : null}
+              {item.text.trim() ? (
+                <Text fontSize={16} lineHeight={22} color={theme.userBubbleForeground}>
+                  {item.text}
+                </Text>
+              ) : null}
+              {images.length > 0 ? (
+                <View layout={USER_IMAGES_LAYOUT}>
+                  {images.map((attachment) => (
+                    <AttachmentImage
+                      key={attachment.id}
+                      threadRef={threadRef}
+                      attachment={attachment}
+                      gallery={images}
+                      views={views}
+                      size={{ width: 96, height: 96 }}
+                      cornerRadius={14}
+                      background={`${theme.userBubbleForeground}26`}
+                    />
+                  ))}
+                </View>
+              ) : null}
+              {item.attachments
+                .filter((attachment) => !isImageAttachment(attachment))
+                .map((attachment) => (
+                  <AttachmentFileCard
+                    key={attachment.id}
+                    threadRef={threadRef}
+                    attachment={attachment}
+                    maxWidth={mediaWidth - 28}
+                  />
+                ))}
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
 
 const noStreamingText = Atom.make<string | null>(null);
 
@@ -1968,6 +2044,8 @@ const ActivityGroup = memo(function ActivityGroup(props: {
       />
     );
   }
+  const questionAnswers = threadFeedQuestionAnswers(entry, m);
+  if (questionAnswers !== null) return <QuestionAnswerBubble answers={questionAnswers} />;
   if (item.type === "proposed_plan")
     return <ProposedPlan planId={item.id} markdown={item.markdown} />;
   if (item.type === "subagent") {

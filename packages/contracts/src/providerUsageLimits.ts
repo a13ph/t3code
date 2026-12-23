@@ -43,6 +43,13 @@ export const ServerProviderResetCredits = Schema.Struct({
 });
 export type ServerProviderResetCredits = typeof ServerProviderResetCredits.Type;
 
+/** A provider-wide limit reset that is announced but has not happened yet. */
+export const AnnouncedUsageReset = Schema.Struct({
+  text: Schema.optional(TrimmedNonEmptyString),
+  url: Schema.optional(TrimmedNonEmptyString),
+});
+export type AnnouncedUsageReset = typeof AnnouncedUsageReset.Type;
+
 /** Clear bars for unavailable accounts; retain last good bars after a failed probe. */
 export const ServerProviderUsageLimits = Schema.Struct({
   checkedAt: IsoDateTime,
@@ -51,6 +58,8 @@ export const ServerProviderUsageLimits = Schema.Struct({
   zeroSpendCap: Schema.optional(Schema.Boolean),
   credentialFingerprint: Schema.optional(TrimmedNonEmptyString),
   resetCredits: Schema.optional(ServerProviderResetCredits),
+  /** Null when the source knows that no reset is announced; absent when it cannot tell. */
+  announcedReset: Schema.optional(Schema.NullOr(AnnouncedUsageReset)),
   externalUsage: Schema.optional(
     Schema.Struct({
       label: TrimmedNonEmptyString,
@@ -110,7 +119,7 @@ export const UsageLimitSourceSnapshot = Schema.Struct({
   id: UsageLimitSourceId,
   kind: Schema.Literals(["cliproxy", "http"]),
   label: TrimmedNonEmptyString,
-  /** Origin of the hub, which also serves the agents sent through it. */
+  /** Origin agents send turns to: the hub's own, or its configured proxy's. */
   origin: Schema.optional(TrimmedNonEmptyString),
   /** Origin and base path of the hub, which tell apart hubs served from one origin. */
   endpoint: Schema.optional(TrimmedNonEmptyString),

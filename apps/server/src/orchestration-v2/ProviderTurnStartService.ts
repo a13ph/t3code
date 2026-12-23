@@ -103,6 +103,7 @@ import { restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import * as KeeperReattach from "./KeeperReattach.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
@@ -447,6 +448,10 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly rootNodeId: NodeId;
     readonly message?: string;
   }) => Effect.Effect<void, ProviderTurnStartError | ProviderTurnStartRunStateMissingError>;
+  /** Continues a run in the process a shutdown left in t3-keeper (KeeperReattach.ts). */
+  readonly reattach?: (
+    input: KeeperReattach.KeeperReattachInput,
+  ) => Effect.Effect<void, ProviderTurnStartError>;
 }
 
 export class ProviderTurnStartServiceV2 extends Context.Service<
@@ -3692,6 +3697,13 @@ export const layer: Layer.Layer<
       },
     );
 
+    const reattach = yield* KeeperReattach.make({
+      makeRunControls,
+      sharedCheckoutRoots,
+      startError: (runId, cause) =>
+        isProviderTurnStartError(cause) ? cause : new ProviderTurnStartError({ runId, cause }),
+    });
+
     const startWithWorkspaceLease: ProviderTurnStartServiceV2Shape["start"] = Effect.fn(
       "ProviderTurnStartService.start",
     )(
@@ -3829,6 +3841,7 @@ export const layer: Layer.Layer<
         ),
     );
     return ProviderTurnStartServiceV2.of({
+      reattach,
       start: startWithWorkspaceLease,
       failStartingRun: Effect.fn("ProviderTurnStartService.failStartingRun")(
         function* ({ threadId, runId, attemptId, rootNodeId, message }) {

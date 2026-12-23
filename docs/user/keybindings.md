@@ -74,7 +74,7 @@ Combine with `!`, `&&`, `||`, and parentheses:
 { "key": "mod+j", "command": "terminal.toggle", "when": "terminalOpen && !terminalFocus" }
 ```
 
-> Tip: `mod+1`–`mod+9` default to `isDesktop` so they don't hijack browser tabs. Remove that condition in Settings if you want thread jumps on web.
+> Tip: `mod+1`–`mod+9` default to `isDesktop` so they don't hijack browser tabs. Remove that condition in Settings if you want thread jumps on web. To keep the numbers on the rows, turn on **Settings → General → Always show thread numbers**.
 
 ## Precedence
 
@@ -82,10 +82,14 @@ The last matching rule in `keybindings.json` wins, even across different command
 
 ## Commands with special behavior
 
+- `projectScope.jump.1` to `projectScope.jump.9` (`mod+alt+1` to `mod+alt+9`): Filter the thread list to the Nth project in the project filter, where pinned projects come first. Pressing it again shows all projects. A middle-click on the project filter also shows all projects.
 - `thread.stop` (`Escape`): Interrupts the running turn when no dialog, menu, Find bar, or text input (except an empty composer) has focus.
 - `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
 - `thread.regenerateTitle`: Regenerates the focused thread's title (unbound by default).
 - `thread.previousTurn` / `thread.nextTurn` (unbound by default): Jumps to the previous or next prompt in the open thread, like the minimap arrows.
+- `chat.turn.previous` (`alt+[`) / `chat.turn.next` (`alt+]`): Do the same as the two commands above. `chat.turn.first` (`alt+shift+[`) and `chat.turn.last` (`alt+shift+]`) go to the first and last prompt.
+- `thread.jumpLast` (`alt+0`): Opens the last pinned or active thread in the sidebar. `composer.sendAndJumpLast` (`alt+shift+Enter`) sends first, then opens it.
+- `thread.snooze` (`alt+z`): Opens the snooze choices for the focused thread, or wakes it if it is snoozed.
 - `thread.toggleRead` (unbound by default): Marks the focused thread's latest result read or unread.
 - `chat.citeSelection`: Cites the text selected in an assistant message, like clicking **Cite** (unbound by default).
 - `thread.undo` (`mod+z`): Undoes recent sidebar actions (unpin, settle, snooze, archive, discard draft) within 5 seconds, including consecutive actions of the same kind.

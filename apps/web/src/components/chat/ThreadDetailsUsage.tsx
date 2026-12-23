@@ -39,6 +39,7 @@ import { providerClients } from "../settings/providerDriverMeta";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { AnnouncedReset } from "../usage/AnnouncedReset";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
@@ -52,6 +53,7 @@ import {
   poolSources,
   resolveThreadDetailsLimits,
   resolveThreadHttpQuotas,
+  threadAnnouncedReset,
 } from "./ThreadDetailsUsage.logic";
 
 const LegacyCollapsedLimitGroups = Schema.Array(Schema.String);
@@ -108,6 +110,7 @@ export function ThreadDetailsUsage({
   const now = Date.parse(`${nowMinute}:00Z`);
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
   const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
+  const announcedReset = resolved ? threadAnnouncedReset(resolved) : null;
 
   const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
   const limits = resolved?.kind === "instance" ? resolved.limits : undefined;
@@ -185,6 +188,12 @@ export function ThreadDetailsUsage({
             description={[notice]}
             tooltip={<span className="text-foreground">{notice}</span>}
             opensUsage
+          />
+        ) : null}
+        {announcedReset ? (
+          <AnnouncedReset
+            reset={announcedReset}
+            className="col-span-3 h-6 justify-self-start px-2.5"
           />
         ) : null}
         {groups.map(({ key, group, limits, weeklyLimits }) => {

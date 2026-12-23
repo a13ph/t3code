@@ -97,6 +97,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
+import * as ProviderSessionWakes from "./ProviderSessionWakes.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
@@ -1452,7 +1453,7 @@ export const layerWithOptions = (
         providerSessionId,
         providerThreadId,
         taskIds,
-      }: ReleasedProviderThread) {
+      }: ProviderSessionWakes.ReleasedRosterTasks) {
         if (taskIds.size === 0) return;
         for (let attempt = 0; attempt < 3; attempt++) {
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
@@ -1910,6 +1911,11 @@ export const layerWithOptions = (
         return closeExit;
       });
 
+      const sessionWakes = yield* ProviderSessionWakes.make({
+        sessions: Ref.get(sessions),
+        writeReleasedRosterEvents,
+      });
+
       const releaseEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
@@ -1933,7 +1939,7 @@ export const layerWithOptions = (
                     input.detachedThreadId === undefined
                       ? {}
                       : { detachedThreadId: input.detachedThreadId };
-                  const releasedProviderThreads = yield* readReleasedProviderThreads({
+                  const readProviderThreads = yield* readReleasedProviderThreads({
                     entry,
                     reason: input.reason,
                     ...detachedThread,
@@ -1941,6 +1947,11 @@ export const layerWithOptions = (
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
+                  const parkedTaskIds = yield* sessionWakes.park(entry, input.reason);
+                  const releasedProviderThreads = readProviderThreads.map((thread) => ({
+                    ...thread,
+                    lostTasks: thread.lostTasks.filter((task) => !parkedTaskIds.has(task.taskId)),
+                  }));
                   const afterDrain = Effect.forEach(
                     releasedProviderThreads,
                     (thread) =>
@@ -1966,6 +1977,9 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     reason: input.reason,
                   });
+                  // Its CLI runs on in t3-keeper and the next server attaches
+                  // to it, so the session, its requests and its work go on.
+                  if (ProviderSessionWakes.detachedIntoKeeper(entry, input.reason)) return;
                   const records = {
                     entry,
                     reason: input.reason,
@@ -2004,7 +2018,9 @@ export const layerWithOptions = (
                       entry.mcpCredentialIdByThread,
                       ([threadId, mcpCredentialId]) => {
                         // Only holders of this credential may prevent its revocation; stale credentials must not leak it.
+                        // A process left running in t3-keeper holds its credential too.
                         const heldElsewhere =
+                          ProviderSessionWakes.detachedIntoKeeper(entry, input.reason) ||
                           isMcpCredentialReserved(threadId, mcpCredentialId) ||
                           Array.from(current.values()).some(
                             (other) =>
@@ -3732,6 +3748,7 @@ export const layerWithOptions = (
       // Shutdown must fit the launcher's 5 s deadline with up to 15 sessions.
       const sessionScopes = yield* Scope.make("parallel");
       const shutdown = Effect.gen(function* () {
+        yield* sessionWakes.stopDelivery;
         const activeSessions = [...(yield* Ref.get(sessions)).values()];
         yield* Effect.forEach(
           activeSessions,
@@ -4053,6 +4070,7 @@ export const layerWithOptions = (
                 yield* releaseWhenRetired(entry, adapter.retired, sessionClosed);
               }
               yield* scheduleIdleRelease(input.providerSessionId);
+              yield* sessionWakes.wire(runtime);
               if (runtime.releaseOnNetworkChange)
                 entry.internetAddressByThread.set(input.threadId, yield* internetAddress);
               return exposedRuntime;

@@ -569,6 +569,14 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "composer.sendBackground": msg("Composer: Start in Background"),
   "composer.sendAndNewThread": msg("Composer: Send and Start New Thread"),
   "composer.sendAndNextThread": msg("Composer: Send and Go to Next Thread"),
+  "composer.sendAndJumpLast": msg("Composer: Send and Go to Last Thread"),
+  "thread.jumpLast": msg("Thread: Go to Last Thread"),
+  "thread.jumpFirstUnpinned": msg("Thread: Go to First Unpinned Thread"),
+  "thread.snooze": msg("Thread: Snooze or Wake"),
+  "chat.turn.previous": msg("Chat: Previous Turn"),
+  "chat.turn.next": msg("Chat: Next Turn"),
+  "chat.turn.first": msg("Chat: First Turn"),
+  "chat.turn.last": msg("Chat: Last Turn"),
   "composer.dictation": msg("Composer: Start or Finish Dictation"),
   "thread.steerQueuedMessage": msg("Queue: Send First Queued Message"),
   "thread.editQueuedMessage": msg("Queue: Edit Last Queued Message"),
@@ -669,6 +677,11 @@ export function commandLabel(
   const raw = String(command);
   if (raw.startsWith("thread.jump.")) {
     return resolve(msg`Thread: Jump: ${{ n: raw.slice("thread.jump.".length) }}`);
+  }
+  if (raw.startsWith("projectScope.jump.")) {
+    return resolve(
+      msg`Projects: Filter to Project: ${{ n: raw.slice("projectScope.jump.".length) }}`,
+    );
   }
   if (raw.startsWith("modelPicker.jump.")) {
     return resolve(msg`Model Picker: Jump: ${{ n: raw.slice("modelPicker.jump.".length) }}`);

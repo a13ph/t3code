@@ -18,6 +18,8 @@ import {
 export interface FileChipTarget {
   readonly fullPath?: string;
   readonly relativePath?: string;
+  /** On another environment, which this thread cannot read to share. */
+  readonly remote?: boolean;
 }
 
 export function fileChipClipboardPath(
@@ -35,6 +37,7 @@ export function resolveFileChipTarget(
 ): FileChipTarget | null {
   const presentation = resolveMarkdownLinkPresentation(href);
   if (presentation.kind !== "file") return null;
+  if (presentation.environmentId) return { fullPath: presentation.path, remote: true };
   const path = resolveFileLinkPath(workspaceRoot, presentation.path, homeDirectory);
   if (path === null) return null;
   const relativePath = resolveWorkspaceRelativeFilePath(workspaceRoot, path);
@@ -51,6 +54,7 @@ export function resolveFileChipTarget(
 }
 
 function fileChipMetadata(target: FileChipTarget) {
+  if (target.remote) return null;
   const path = target.fullPath ?? target.relativePath;
   if (!path) return null;
   const name = fileBasename(path);

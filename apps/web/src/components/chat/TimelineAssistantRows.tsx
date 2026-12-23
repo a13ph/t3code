@@ -34,6 +34,7 @@ import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { ReplacedReplyToggle } from "./ReplacedReplyToggle";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -47,9 +48,15 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
   const emptyResponse = !row.message.streaming && text.trim().length === 0;
   const messageText = emptyResponse && !row.suppressEmptyResponse ? gt`(empty response)` : text;
+  const { replacedReply } = row;
+  const toggle = replacedReply ? (
+    <ReplacedReplyToggle rowId={row.id} text={row.message.text} replacedReply={replacedReply} />
+  ) : null;
+  if (replacedReply && !replacedReply.expanded) return toggle;
 
   return (
     <>
+      {toggle}
       <div className="relative min-w-0 px-1 py-0.5">
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
         <div
@@ -158,6 +165,20 @@ export function SentMessageTimelineRow({
 }: {
   row: Extract<TimelineRow, { kind: "sent-message" }>;
 }) {
+  const { replacedReply } = row;
+  const toggle = replacedReply ? (
+    <ReplacedReplyToggle rowId={row.id} text={row.text} replacedReply={replacedReply} />
+  ) : null;
+  if (replacedReply && !replacedReply.expanded) return toggle;
+  return (
+    <>
+      {toggle}
+      <SentMessageText row={row} />
+    </>
+  );
+}
+
+function SentMessageText({ row }: { row: Extract<TimelineRow, { kind: "sent-message" }> }) {
   const ctx = use(TimelineRowCtx);
 
   return (

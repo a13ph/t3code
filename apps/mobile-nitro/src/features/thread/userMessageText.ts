@@ -1,4 +1,5 @@
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
+import { escapeLoneListMarker } from "@t3tools/client-runtime/user-message";
 import type { OrchestrationMessageContext } from "@t3tools/contracts";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import {
@@ -82,18 +83,20 @@ export function userMessageMarkdown(source: string, shown: string): string | nul
   let markdown = cache.get(source);
   if (markdown === undefined) {
     if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value!);
-    markdown = withoutAssistantCitations(
-      replaceComposerContextReferences(source, (reference) =>
-        (reference.label || reference.kind)
-          .replace(MARKDOWN_SYNTAX, "\\$&")
-          .replace(LIST_MARKER, (_, space: string, digits = "", dot = "", bullet = "") =>
-            bullet === "" ? `${space}${digits}\\${dot}` : `${space}\\${bullet}`,
-          ),
-      ),
-    )
-      // Leading blank lines go, but not the indent that makes a first line code.
-      .replace(/^(?:[ \t]*\n)+/, "")
-      .trimEnd();
+    markdown = escapeLoneListMarker(
+      withoutAssistantCitations(
+        replaceComposerContextReferences(source, (reference) =>
+          (reference.label || reference.kind)
+            .replace(MARKDOWN_SYNTAX, "\\$&")
+            .replace(LIST_MARKER, (_, space: string, digits = "", dot = "", bullet = "") =>
+              bullet === "" ? `${space}${digits}\\${dot}` : `${space}\\${bullet}`,
+            ),
+        ),
+      )
+        // Leading blank lines go, but not the indent that makes a first line code.
+        .replace(/^(?:[ \t]*\n)+/, "")
+        .trimEnd(),
+    );
     cache.set(source, markdown);
   }
   return markdown;

@@ -35,35 +35,71 @@ export function claudeTaskOutputRoot(
   return path.resolve(cwd ?? ".", base, `claude-${uid}`);
 }
 
+/** Claude Code cuts a longer folder name to this length and appends a hash of the path. */
+const CLAUDE_MAX_FOLDER_NAME = 200;
+
+/** Looks in the folders Claude Code names after its launch cwd and the cwd it reports, and lists
+ * the root only when the session is in neither. */
 const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
   readonly root: string;
+  readonly cwd: string | null;
+  readonly reportedCwd?: string | undefined;
   readonly sessionId: string;
   readonly taskId: string;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const projects = yield* fileSystem.readDirectoryEntries(input.root).pipe(
+  const exists = (target: string) =>
+    fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
+  const taskFile = (project: string) =>
+    path.join(input.root, project, input.sessionId, "tasks", `${input.taskId}.output`);
+  const listRoot = fileSystem.readDirectoryEntries(input.root).pipe(
     Effect.map(directoryCandidateNames),
     Effect.orElseSucceed(() => []),
   );
-  for (const project of projects) {
-    const candidate = path.join(
-      input.root,
-      project,
-      input.sessionId,
-      "tasks",
-      `${input.taskId}.output`,
-    );
-    if (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
-      return Option.some(candidate);
+  // Every character outside [a-zA-Z0-9] becomes "-". The native CLI hashes a longer
+  // name with Bun.hash, which Node lacks, so only the name's first part is known.
+  const names = new Set(
+    [input.cwd, input.reportedCwd].flatMap((cwd) =>
+      cwd ? [cwd.replace(/[^a-zA-Z0-9]/g, "-")] : [],
+    ),
+  );
+  let projects: ReadonlyArray<string> | undefined;
+  const known: Array<string> = [];
+  for (const name of names) {
+    if (name.length <= CLAUDE_MAX_FOLDER_NAME) {
+      known.push(name);
+      continue;
     }
+    projects ??= yield* listRoot;
+    const prefix = `${name.slice(0, CLAUDE_MAX_FOLDER_NAME)}-`;
+    known.push(...projects.filter((project) => project.startsWith(prefix)));
+  }
+  for (const project of known) {
+    if (yield* exists(taskFile(project))) return Option.some(taskFile(project));
+  }
+  for (const project of known) {
+    // The session is in this folder; Claude has not written the file yet.
+    if (yield* exists(path.join(input.root, project, input.sessionId))) {
+      return Option.none<string>();
+    }
+  }
+  for (const project of projects ?? (yield* listRoot)) {
+    if (known.includes(project)) continue;
+    if (yield* exists(taskFile(project))) return Option.some(taskFile(project));
   }
   return Option.none<string>();
 });
 
-/** Complete stop on tool result or turn end, then await the effect; it performs a final read before returning. */
+/** Complete stop on tool result or turn end, then await the effect. A file it found gets a final
+ * read; a search still running gets one more poll interval. */
 export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(function* (input: {
   readonly root: string;
+  /** The cwd Claude was launched in; it names Claude's folder under the root. */
+  readonly cwd: string | null;
+  /** The cwd Claude reports. A session resumed into its worktree writes to the folder named
+   * after that one, while its folder from before the resume may still exist. */
+  readonly reportedCwd?: string | undefined;
   readonly sessionId: string;
   readonly taskId: string;
   readonly stop: Deferred.Deferred<void>;
@@ -77,9 +113,15 @@ export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(funct
       orElse: () => Effect.succeed(false),
     }),
   );
+  // A fast command stops the tail before its first search is through. The wait is short, since
+  // a slow disk must not hold the caller's stop, which every later message waits on.
+  const stopped = Deferred.await(input.stop).pipe(
+    Effect.andThen(Effect.sleep(CLAUDE_TASK_OUTPUT_POLL_MS)),
+    Effect.as(Option.none<string>()),
+  );
   let file = Option.none<string>();
   for (let attempt = 0; Option.isNone(file); attempt += 1) {
-    file = yield* locate(input);
+    file = yield* Effect.raceFirst(locate(input), stopped);
     if (Option.isSome(file)) break;
     if (attempt + 1 >= MAX_LOCATE_ATTEMPTS || (yield* pause)) return;
   }

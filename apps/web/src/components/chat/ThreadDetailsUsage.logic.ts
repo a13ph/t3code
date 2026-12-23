@@ -1,4 +1,5 @@
 import {
+  type AnnouncedUsageReset,
   EnvironmentId,
   type ProviderInstanceId,
   type ServerProvider,
@@ -14,6 +15,7 @@ import {
   instanceHubs,
   sortUsageWindows,
   type LimitPoolWindow,
+  poolAnnouncedReset,
 } from "@t3tools/shared/usageLimits";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
@@ -50,6 +52,14 @@ export function resolveThreadDetailsLimits(
   if (limitsNotice(own) === null || hubs.length === 0) return { kind: "instance", limits: own };
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
   return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
+}
+
+export function threadAnnouncedReset(resolved: ThreadDetailsLimits): AnnouncedUsageReset | null {
+  return resolved.kind === "instance"
+    ? (resolved.limits.announcedReset ?? null)
+    : poolAnnouncedReset(
+        resolved.windows.flatMap((window) => window.members.map(({ account }) => account)),
+      );
 }
 
 export function resolveThreadHttpQuotas(

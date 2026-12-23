@@ -561,6 +561,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   {
+    id: "after-settle-or-snooze",
+    title: msg("After settle or snooze"),
+    to: "/settings/general",
+    searchTerms: [msg("next oldest waiting thread open advance inbox queue settle snooze")],
+  },
+  {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",
@@ -643,6 +649,12 @@ const SETTINGS_SEARCH_ITEMS = [
         "accessibility a11y screen reader nvda jaws voiceover orca narrator window title tab title alt tab taskbar thread status order working approval",
       ),
     ],
+  },
+  {
+    id: "always-show-jump-numbers",
+    title: msg("Always show thread numbers"),
+    to: "/settings/general",
+    searchTerms: [msg("jump hints shortcut keyboard sidebar badge pinned 1-9 modifier")],
   },
   {
     id: "guest-links",

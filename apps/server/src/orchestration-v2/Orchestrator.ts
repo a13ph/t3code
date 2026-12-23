@@ -103,6 +103,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
+import { quoteQuestion } from "@t3tools/shared/questionAnswers";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
@@ -13807,7 +13808,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Array.isArray(answer) &&
             answer.length === 0
           ) {
-            replies.push(`${question.question}\nNone selected`);
+            replies.push(`${quoteQuestion(question.question)}\n\nNone selected`);
             continue;
           }
           const answered = isMessageQuestionAnswer(answer);
@@ -13821,10 +13822,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             });
           }
           if (!answered) {
-            replies.push(question.question);
+            replies.push(quoteQuestion(question.question));
             continue;
           }
-          replies.push(`${question.question}\n${formatQuestionReplyText(question, answer)}`);
+          const text = formatQuestionReplyText(question, answer);
+          replies.push(`${quoteQuestion(question.question)}\n\n${text}`);
         }
         if (replies.length === 0) {
           return yield* new OrchestratorDispatchError({
@@ -13843,7 +13845,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         for (const question of approvalTurnItem.questions) {
           const answer = answers?.[question.id];
           if (!isMessageQuestionAnswer(answer)) continue;
-          replies.push(`${question.question}\n${formatQuestionReplyText(question, answer)}`);
+          const text = formatQuestionReplyText(question, answer);
+          replies.push(`${quoteQuestion(question.question)}\n\n${text}`);
         }
       }
 
@@ -19013,6 +19016,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               "thread-title.generate",
               "provider-turn.start",
               "provider-turn.restart",
+              "provider-turn.reattach",
               "provider-thread.rollback",
             ],
             reason: "Thread deleted.",

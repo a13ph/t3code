@@ -1286,4 +1286,33 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
         yield* outbox.succeed({ effectId: reclaimed.id, workerId: "recovery-worker" });
       }),
   );
+
+  // A second shutdown during a t3-keeper reattach leaves its row running and records a new pending
+  // one; the running row must not hold the thread's lane.
+  it.effect("cancels a reattach the process loss cut, and runs the one recorded after", () =>
+    Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const reattach = (id: string) => ({
+        id,
+        commandId: CommandId.make("command:outbox-stale-reattach"),
+        threadId: ThreadId.make("thread:outbox-stale-reattach"),
+        request: {
+          type: "provider-turn.reattach" as const,
+          runId: RunId.make("run:outbox-stale-reattach"),
+          handle: "keeper-handle",
+          adapterState: null,
+        },
+      });
+      yield* outbox.enqueue([reattach("effect:outbox-stale-reattach:1")]);
+      const cut = Option.getOrThrow(yield* outbox.claimNext({ workerId: "cut-worker" }));
+      assert.equal(cut.id, "effect:outbox-stale-reattach:1");
+      yield* outbox.enqueue([reattach("effect:outbox-stale-reattach:2")]);
+
+      yield* outbox.reconcileAfterProcessLoss;
+      assert.equal(Option.getOrThrow(yield* outbox.get(cut.id)).status, "cancelled");
+      const next = Option.getOrThrow(yield* outbox.claimNext({ workerId: "next-worker" }));
+      assert.equal(next.id, "effect:outbox-stale-reattach:2");
+      yield* outbox.succeed({ effectId: next.id, workerId: "next-worker" });
+    }).pipe(Effect.provide(layerIsolatedOutbox)),
+  );
 });

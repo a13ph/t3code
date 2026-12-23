@@ -249,7 +249,19 @@ import {
   threadPanelRoot,
 } from "./chat/ChatMarkdownMedia";
 import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
-import { MarkdownFileLink } from "./chat/MarkdownFileLink";
+import { MarkdownChatFileLink as MarkdownFileLink } from "./chat/MarkdownNoteFileLink";
+import { chipOpenActions } from "./chat/chipOpenActions";
+import {
+  anchorRemoteFileLink,
+  anchorResolvedLink,
+  codeRemoteFileLink,
+  codeResolvedLink,
+  isServerLink,
+  keepServerLinks,
+} from "./chat/markdownServerLinks";
+import { MarkdownWikilink, NoteLinksContext } from "./files/noteLinks";
+import { parseRemoteFileHref } from "../remoteFileLinks";
+import { useLinkSchemes } from "../state/linkSchemes";
 import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
 import { handleMarkdownFragmentClick } from "./chat/markdownFragments";
 import { hastHasText, hastPlainTextDeep, plainHastText } from "./chat/markdownHast.logic";
@@ -570,6 +582,7 @@ function blockFileLinkSources(
       ? EMPTY_STRINGS
       : rawHrefs
           .filter((href) => !parseComposerContextHref(href))
+          .filter((href) => !parseRemoteFileHref(href))
           .map((href) =>
             encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), false),
           )
@@ -778,12 +791,15 @@ function useChatMarkdownState(
   const messages = useMessages();
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
+  // Inside a note in the files panel, a followed file link stays in the note's tab.
+  const noteLinks = use(NoteLinksContext);
   const markdownRef = useRef<HTMLElement>(null);
   const mediaRequestId = useRef(0);
   const mediaScopeKey = [
     threadRef?.environmentId,
     threadRef?.threadId,
     explicitEnvironmentId,
+    noteLinks?.environmentId,
     cwd,
     imageBaseDir,
   ].join("\u0000");
@@ -826,9 +842,14 @@ function useChatMarkdownState(
     reportFailure: false,
   });
   const pullRequestLinking = usePullRequestLinking(threadRef?.environmentId);
-  const environmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
+  const threadEnvironmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
+  // A note's paths, links and images are read from the server holding the note.
+  const environmentId = noteLinks?.environmentId ?? threadEnvironmentId;
+  // The thread's browser, diffs and folder know nothing of a file on another server.
+  const onThreadServer = environmentId === threadEnvironmentId;
   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
+  const canOperateThread = useEnvironmentScope(threadEnvironmentId, AuthOrchestrationOperateScope);
+  const canOperatePreview = useEnvironmentScope(threadEnvironmentId, AuthPreviewOperateScope);
   const isClientHost = useAtomValue(clientHostEnvironmentAtom(environmentId));
   const remoteOpen = useRemoteOpenResolution(environmentId);
   const downloadFile = useFileDownload(environmentId);
@@ -858,6 +879,8 @@ function useChatMarkdownState(
                 .getState()
                 .openFile(threadRef, resolvePanelFilePath(threadRef, path, cwd))
           : undefined,
+        environmentId: environmentId ?? undefined,
+        ...(onThreadServer ? {} : { onOpenFile: undefined }),
       });
     void resolvePreview().then(
       (preview) => {
@@ -917,6 +940,7 @@ function useChatMarkdownState(
   } = useAtomValue(markdownServerConfigFieldsAtom(environmentId));
   const canPreviewFiles =
     threadRef !== undefined &&
+    onThreadServer &&
     canOperatePreview &&
     (isPreviewSupportedInRuntime() || serverBrowser);
   const revealInFileManagerLabel =
@@ -955,6 +979,15 @@ function useChatMarkdownState(
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
     reportFailure: false,
   });
+  const chipOpen = chipOpenActions(gt, messages, {
+    environmentId,
+    threadId: threadRef?.threadId ?? null,
+    isRemoteOpenResolved: remoteOpen.isResolved,
+    remoteOpenState: remoteOpen.state,
+    canUseShellActions,
+    availableEditors,
+    openInEditor,
+  });
   const revealFileInFileManager = (filePath: string) => {
     if (environmentId === null) {
       return Promise.resolve(
@@ -975,6 +1008,7 @@ function useChatMarkdownState(
       input: { cwd: filePath, editor: "file-manager", reveal: true },
     });
   };
+  const linkSchemes = useLinkSchemes();
   const handleCopy = (event: ReactClipboardEvent<HTMLElement>) => {
     const selection = event.currentTarget.ownerDocument.getSelection();
     if (!selection || selection.isCollapsed || !event.clipboardData) return;
@@ -1181,9 +1215,11 @@ function useChatMarkdownState(
   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
     if (!threadRef) return;
     const openAt = (path: string) =>
-      useRightPanelStore
-        .getState()
-        .openFile(threadRef, resolvePanelFilePath(threadRef, path, cwd), fileLinkMeta.line);
+      noteLinks
+        ? noteLinks.open(path, fileLinkMeta.line)
+        : useRightPanelStore
+            .getState()
+            .openFile(threadRef, resolvePanelFilePath(threadRef, path, cwd), fileLinkMeta.line);
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||
@@ -1210,6 +1246,7 @@ function useChatMarkdownState(
   // offers no diff.
   const resolveOpenInDiff = (fileLinkMeta: MarkdownFileLinkMeta) => {
     const linkPath = fileLinkMeta.workspaceRelativePath;
+    if (!onThreadServer) return null;
     if (!threadRef || linkPath === null || !cwd || cwd !== threadPanelRoot(threadRef)) return null;
     if (scopedThreadKey(rightPanelHostRef(threadRef)) !== scopedThreadKey(threadRef)) return null;
     const found = findLatestTurnChangingFile(readThreadCheckpointSummaries(threadRef), linkPath);
@@ -1227,6 +1264,7 @@ function useChatMarkdownState(
     mediaSource?: string,
     // A link's own descriptive label, which then renders as the link instead of a chip.
     linkLabel?: ReactNode,
+    chipLabel?: string,
   ) => {
     const resolveHostPath = () =>
       resolveMarkdownFileHostPath({
@@ -1320,6 +1358,10 @@ function useChatMarkdownState(
                 )
             : undefined
         }
+        notePath={fileLinkMeta.filePath}
+        hasOwnLabel={linkLabel !== undefined || chipLabel !== undefined}
+        {...(chipLabel === undefined ? {} : { label: chipLabel })}
+        {...chipOpen}
         onOpenInBrowser={
           canPreviewFiles && isBrowserPreviewFile(fileLinkMeta.filePath)
             ? () => openMarkdownFileInPreview(fileLinkMeta.filePath)
@@ -1333,7 +1375,10 @@ function useChatMarkdownState(
 
   const componentState = {
     agentDirectories,
-    canOperateHost,
+    // Links read it to link a pull request to the thread, which is on the thread's server.
+    canOperateHost: canOperateThread,
+    onThreadServer,
+    linkSchemes,
     canOperatePreview,
     cwd,
     diffThemeName,
@@ -1431,10 +1476,24 @@ function MarkdownCode({
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
     fileLinkChip,
+    environmentId,
+    linkSchemes,
+    resolvedTheme,
+    threadRef,
     windowsDrivePaths,
   } = use(ChatMarkdownRendererContext);
   if (node?.properties?.dataInlineCode != null) {
     const codeText = nodeToPlainText(children);
+    const linkContext = { environmentId, linkSchemes, resolvedTheme, threadRef };
+    const resolvedLink = codeResolvedLink(codeText, linkContext);
+    if (resolvedLink) return resolvedLink;
+    const plainCode = (
+      <code {...props} className={className}>
+        {children}
+      </code>
+    );
+    const remoteFileLink = codeRemoteFileLink(codeText, plainCode, linkContext);
+    if (remoteFileLink) return remoteFileLink;
     const fileLinkMeta =
       inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
       resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory);
@@ -1603,8 +1662,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
       fileLinkChip,
       renderContextReference,
       windowsDrivePaths,
+      linkSchemes,
+      resolvedTheme,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
+    const noteLinks = use(NoteLinksContext);
     const citation = href ? parseAssistantCitationHref(href) : null;
     const before = node?.position?.start.offset;
     const after = node?.position?.end.offset;
@@ -1652,6 +1714,12 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Link>
       );
     }
+    const linkContext = { environmentId, linkSchemes, resolvedTheme, threadRef };
+    const linkText = hastPlainTextDeep(node).trim();
+    const resolvedLink = anchorResolvedLink(href, linkText, linkContext);
+    if (resolvedLink) return resolvedLink;
+    const remoteFileLink = anchorRemoteFileLink(href, linkText, children, linkContext);
+    if (remoteFileLink) return remoteFileLink;
     // Prose is linked by its shape alone. On a host that cannot open drive paths, `C:\x` names a
     // file on another machine, so it stays text instead of a chip that opens nothing.
     if (windowsDrivePaths === false && "data-bare-drive-path" in props) return children;
@@ -1952,6 +2020,33 @@ const CHAT_MARKDOWN_COMPONENTS = {
     }
 
     const label = nodeToPlainText(children);
+    const wikilinkTarget = (props as Record<string, unknown>)["data-wikilink"];
+    if (typeof wikilinkTarget === "string") {
+      const written = label.trim();
+      const hasAlias = "data-wikilink-alias" in props;
+      const copyMarkdown = `[[${wikilinkTarget}${hasAlias ? `|${written}` : ""}]]`;
+      // A wikilink names its file by title, so its text labels the chip.
+      const chip = fileLinkChip(
+        fileLinkMeta,
+        copyMarkdown,
+        isMarkdownFileLinkLabel(label, normalizedHref),
+        parseMarkdownSandboxFileLink(normalizedHref) ? undefined : normalizedHref,
+        undefined,
+        written,
+      );
+      if (noteLinks === null) return chip;
+      return (
+        <MarkdownWikilink
+          target={wikilinkTarget}
+          written={written}
+          hasAlias={hasAlias}
+          fallback={chip}
+          copyMarkdown={copyMarkdown}
+          threadRef={threadRef}
+          theme={resolvedTheme}
+        />
+      );
+    }
     const start = node?.position?.start.offset;
     const end = node?.position?.end.offset;
     const source = start !== undefined && end !== undefined ? text.slice(start, end) : "";
@@ -1982,6 +2077,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       homeDirectory,
       imageBaseDir,
       mediaSizes,
+      onThreadServer,
       threadRef,
       workspaceMutationId,
       renderContextReference,
@@ -2035,6 +2131,16 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 },
                 onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath),
                 workspaceMutationId,
+                // A note on another server has its media there.
+                ...(onThreadServer || environmentId === null
+                  ? {}
+                  : {
+                      environmentId,
+                      onOpen: () =>
+                        useRightPanelStore
+                          .getState()
+                          .openFile(threadRef, filePath, undefined, "kept", environmentId),
+                    }),
               }
             : imageSource._tag === "Direct"
               ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }
@@ -2168,6 +2274,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
           style={authoredSizeStyle}
           knownSize={mediaSizes?.[markdownImageSizeKey(classifiedSrc)]}
           workspaceRoot={cwd}
+          {...(onThreadServer || environmentId === null
+            ? {}
+            : { environmentId, workspaceRoot: undefined })}
           workspaceMutationId={workspaceMutationId}
           onImageExpand={imageExpand}
         />
@@ -2348,7 +2457,7 @@ function parseOptions(
 ): MarkdownParseOptions {
   let byFlags = markdownOptions.get(extensions);
   if (!byFlags) markdownOptions.set(extensions, (byFlags = new Map()));
-  const key = `${+flags.math}${+flags.breaks}${+flags.escapeHtml}${+flags.insights}${+flags.speechOffsets}`;
+  const key = `${+flags.math}${+flags.breaks}${+flags.escapeHtml}${+flags.insights}${+flags.speechOffsets}${[...(flags.resolvedLinkSchemes ?? [])].join(",")}`;
   let options = byFlags.get(key);
   if (!options) byFlags.set(key, (options = { ...flags, extensions }));
   return options;
@@ -2365,7 +2474,7 @@ function markdownRenderer(markdown: MarkdownParseOptions) {
     renderer = createMarkdownRenderer({
       markdown,
       components: CHAT_MARKDOWN_COMPONENTS,
-      urlTransform: markdownUrlTransform,
+      urlTransform: keepServerLinks(markdown.resolvedLinkSchemes, markdownUrlTransform),
     });
     markdownRenderers.set(markdown, renderer);
   }
@@ -2405,6 +2514,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
     homeDirectory,
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
+    linkSchemes,
     onTaskListChange,
     skills,
   } = state;
@@ -2412,7 +2522,14 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
     components: CHAT_MARKDOWN_COMPONENTS,
     variant: String(headingLevelOffset),
     // The inline code map only holds spans the resolver below accepts, so it cannot change an island.
-    islandInputs: [skills, cwd, imageBaseDir ?? cwd, homeDirectory, onTaskListChange !== undefined],
+    islandInputs: [
+      skills,
+      cwd,
+      imageBaseDir ?? cwd,
+      homeDirectory,
+      onTaskListChange !== undefined,
+      [...linkSchemes].join(","),
+    ],
     isIsland: (node) => {
       switch (node.tagName) {
         case "a":
@@ -2430,6 +2547,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         case "code": {
           if (node.properties.dataInlineCode == null) return false;
           const codeText = hastPlainTextDeep(node);
+          if (isServerLink(codeText, linkSchemes)) return true;
           return (
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
               resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory)) !=
@@ -2591,6 +2709,7 @@ function ChatMarkdown({
         ? getPrefixTextFlags(streamingBlocks.finished).hasInsight ||
           streamingBlocks.tail.includes("★ Insight")
         : text.includes("★ Insight")),
+    resolvedLinkSchemes: componentState.linkSchemes,
   });
   const sources =
     streamingBlocks === null

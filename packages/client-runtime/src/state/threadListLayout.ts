@@ -1270,6 +1270,8 @@ export function buildThreadListItems(input: {
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
+  /** The current time, to list threads waiting on the user first. Unset keeps the usual order. */
+  readonly waitingFirstAtMs?: number | undefined;
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
@@ -1312,6 +1314,7 @@ export function buildThreadListItems(input: {
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,
     sortActiveBySend: projectFolders !== null,
+    waitingFirstAtMs: input.waitingFirstAtMs,
     isWorking: input.isWorking,
     inboxReturnAt: input.inboxReturnAt,
     sortSettled: sortSettledThreadsReusingLast,
@@ -1374,12 +1377,14 @@ export function buildThreadListItems(input: {
     };
   }
 
+  // A held move orders the stored list, which the waiting-first list does not show.
+  const waitingFirst = input.waitingFirstAtMs !== undefined;
   // A pending reorder can split a group, so its members are put back together.
-  const orderedPinned = adjacentGroupMembers(
-    applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
-  );
+  const orderedPinned = waitingFirst
+    ? partition.pinnedThreads
+    : adjacentGroupMembers(applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending));
   const orderedActive =
-    projectFolders !== null || workingShelfEnabled
+    projectFolders !== null || workingShelfEnabled || waitingFirst
       ? partition.activeThreads
       : adjacentGroupMembers(
           applyPendingThreadOrder(partition.activeThreads, "active", pending),

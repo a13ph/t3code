@@ -7,6 +7,8 @@ import {
   type ResolvedKeybindingsConfig,
   THREAD_JUMP_KEYBINDING_COMMANDS,
   type ModelPickerJumpKeybindingCommand,
+  PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS,
+  type ProjectScopeJumpKeybindingCommand,
   type ThreadJumpKeybindingCommand,
 } from "@t3tools/contracts";
 import {
@@ -447,6 +449,19 @@ export function threadJumpCommandForIndex(index: number): ThreadJumpKeybindingCo
 
 export function threadJumpIndexFromCommand(command: string): number | null {
   const index = THREAD_JUMP_KEYBINDING_COMMANDS.indexOf(command as ThreadJumpKeybindingCommand);
+  return index === -1 ? null : index;
+}
+
+export function projectScopeJumpCommandForIndex(
+  index: number,
+): ProjectScopeJumpKeybindingCommand | null {
+  return PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS[index] ?? null;
+}
+
+export function projectScopeJumpIndexFromCommand(command: string): number | null {
+  const index = PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS.indexOf(
+    command as ProjectScopeJumpKeybindingCommand,
+  );
   return index === -1 ? null : index;
 }
 

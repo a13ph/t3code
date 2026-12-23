@@ -2,11 +2,7 @@ import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/thr
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
 import type { ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
 import { linkRequestTargetName } from "../linkRequest.ts";
-import {
-  selectRetainedTurnFoldAssistantIds,
-  turnItemFoldReplyEntry,
-  type TurnFoldReplyEntry,
-} from "../turnFoldReplies.ts";
+import { turnItemFoldReplyEntry, type TurnFoldReplyEntry } from "../turnFoldReplies.ts";
 import {
   turnItemIsWithdrawnReply,
   turnItemIsWorkspacePreparation,
@@ -20,6 +16,17 @@ import {
 } from "../state/subagentRuntime.ts";
 import { extractToolActivityPresentation } from "./toolPresentation.ts";
 import { getQuestionAnswerHistory, getQuestionTextPreview } from "./userInput.ts";
+import {
+  emptyRewrittenReplies,
+  foldedReplacedReplyIds,
+  type RewrittenReplies,
+} from "./foldReplies.ts";
+import { markAnswersShownAsMessages } from "./threadFeedQuestionAnswers.ts";
+import {
+  replacedReplyRow,
+  restatedFeedAnswerIds,
+  selectRetainedFeedReplyIds,
+} from "./threadFeedReplies.ts";
 import {
   turnItemDetailRevision,
   turnItemHasDetail,
@@ -237,6 +244,10 @@ type RawThreadFeedEntry = (
 export type ThreadFeedEntry = ThreadFeedEntryContent & {
   readonly continuesWorkLog?: boolean;
   readonly historyEndOrdinal?: number | undefined;
+  /** A reply the agent wrote again later in its settled turn; it renders collapsed. */
+  readonly replacedReply?: { readonly groupId: string; readonly expanded: boolean };
+  /** An answered question whose answer also shows as its own message; it keeps its row. */
+  readonly answerShownAsMessage?: boolean;
 };
 
 export function feedEntryHistoryEndOrdinal(entry: ThreadFeedEntry): number | undefined {
@@ -1326,6 +1337,9 @@ function groupAdjacentActivities(
 
     const isStandaloneActivity =
       entry.activity.workEntry.questionAnswer !== undefined ||
+      // A question closed with no answer can outlive the fold of the work around it.
+      (entry.activity.projectedItem.item.type === "user_input_request" &&
+        entry.activity.lifecycleStatus !== "inProgress") ||
       entry.activity.projectedItem.item.type === "compaction" ||
       entry.activity.projectedItem.item.type === "handoff" ||
       (entry.activity.projectedItem.item.type === "notification" &&
@@ -1533,8 +1547,10 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
 
 function finalAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<MessageId> {
   const ids = new Set<MessageId>();
+  const restatedIds = restatedFeedAnswerIds(feed);
   for (const entry of feed) {
     if (
+      !restatedIds.has(entry.id) &&
       entry.type === "message" &&
       entry.message.role === "assistant" &&
       entry.message.projectedItem?.item.type === "assistant_message" &&
@@ -1696,9 +1712,11 @@ function feedRunGroupIsStreaming(group: FeedRunGroup): boolean {
 /**
  * Replies the shared fold rules keep visible in settled runs. Pass the feed
  * before tool visibility filtering: hidden tools still count as work.
+ * Adds the replies the agent wrote again to `rewrittenReplies`.
  */
 function deriveFeedFoldRetainedAssistantIds(
   groupsByRunId: ReadonlyMap<RunId, FeedRunGroup>,
+  rewrittenReplies: RewrittenReplies,
 ): ReadonlySet<string> {
   const retained = new Set<string>();
   for (const group of groupsByRunId.values()) {
@@ -1712,7 +1730,9 @@ function deriveFeedFoldRetainedAssistantIds(
       const entry = group.entries[index];
       if (entry !== undefined) replies.push(...feedEntryToTurnFoldReplyEntries(entry));
     }
-    for (const id of selectRetainedTurnFoldAssistantIds(replies)) retained.add(id);
+    for (const id of selectRetainedFeedReplyIds(group.entries, replies, rewrittenReplies)) {
+      retained.add(id);
+    }
   }
   return retained;
 }
@@ -1735,6 +1755,7 @@ function deriveThreadFeedRunFolds(
   runlessWorkActive: boolean,
   resolve: M,
   retainedAnswerIds: ReadonlySet<string>,
+  rewrittenReplies: RewrittenReplies,
   foldAgents: boolean,
 ): ReadonlyMap<string, ThreadFeedRunFold> {
   const { groupsByRunId, runlessKey, wakeEntryIds } = groupFeedEntriesByRun(
@@ -1773,6 +1794,8 @@ function deriveThreadFeedRunFolds(
       group.entries
         .filter((entry, index) => {
           if (entry === terminalEntry) return false;
+          // A sent message folds only when the agent sent it again.
+          if (entry.type === "sent-message") return rewrittenReplies.restatedIds.has(entry.id);
           if (foldAgents && isAgentGroup(entry)) return true;
           const isCompaction =
             entry.type === "activity-group" && isContextCompactionActivityGroup(entry);
@@ -1788,6 +1811,10 @@ function deriveThreadFeedRunFolds(
           }
           return (
             !(entry.type === "message" && retainedAnswerIds.has(entry.message.id)) &&
+            !(
+              entry.type === "activity-group" &&
+              entry.activities.some(({ id }) => retainedAnswerIds.has(id))
+            ) &&
             entry.id !== visibleCompactionId &&
             (!staysOutOfFold(entry) || wakeEntryIds.has(entry.id))
           );
@@ -2427,7 +2454,11 @@ export function deriveThreadFeedPresentation(
     start === 0 ? feed : feed.slice(start),
     separateSubagentWakeRunIds(latestRun),
   );
-  const foldRetainedAssistantIds = deriveFeedFoldRetainedAssistantIds(groupsByRunId);
+  const rewrittenReplies = emptyRewrittenReplies();
+  const foldRetainedAssistantIds = deriveFeedFoldRetainedAssistantIds(
+    groupsByRunId,
+    rewrittenReplies,
+  );
   const zenAnswerIds = zen
     ? zenAnswerMessageIds(
         feed,
@@ -2538,8 +2569,10 @@ export function deriveThreadFeedPresentation(
         isWorking && runlessWorkActive,
         resolve,
         new Set([...finalAnswerIds(sourceFeed), ...foldRetainedAssistantIds]),
+        rewrittenReplies,
         display.hasSubagents === true,
       );
+  const replacedReplyIds = foldedReplacedReplyIds(foldsByAnchorId.values(), rewrittenReplies);
   const collapsedEntryIds = new Set<string>();
   for (const fold of foldsByAnchorId.values()) {
     if (!expandedRunIds.has(fold.runId)) {
@@ -2731,6 +2764,10 @@ export function deriveThreadFeedPresentation(
               : { ...visibleEntry, activities };
       }
       if (visibleEntry === null) continue;
+      if (replacedReplyIds.has(entry.id)) {
+        result.push(replacedReplyRow(entry, expandedWorkGroupIds));
+        continue;
+      }
       appendPresentedFeedEntry(
         result,
         visibleEntry,
@@ -3391,7 +3428,15 @@ function firstChangedIndex<T>(previous: ReadonlyArray<T>, next: ReadonlyArray<T>
   return index;
 }
 
+export { threadFeedQuestionAnswers } from "./threadFeedQuestionAnswers.ts";
+
 export function buildThreadFeed(
+  ...args: Parameters<typeof buildProjectedFeed>
+): ReadonlyArray<ThreadFeedEntry> {
+  return markAnswersShownAsMessages(buildProjectedFeed(...args));
+}
+
+function buildProjectedFeed(
   visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   options?: {
     readonly anchoredMessages?: ReadonlyArray<LocalThreadMessage>;

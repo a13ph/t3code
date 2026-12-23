@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { ArrowDownNarrowWideIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -37,6 +37,8 @@ export interface SidebarThreadHeaderProps {
   searchResultKeys: ReadonlyArray<string>;
   searchHighlight: SearchHighlight;
   onClearSearch: () => void;
+  waitingFirst: boolean;
+  onToggleWaitingFirst: () => void;
 }
 
 export function SidebarThreadHeader({
@@ -56,6 +58,8 @@ export function SidebarThreadHeader({
   searchResultKeys,
   searchHighlight,
   onClearSearch,
+  waitingFirst,
+  onToggleWaitingFirst,
 }: SidebarThreadHeaderProps) {
   const gt = useGT();
   const newThreadLabel = newThreadShortcutLabel
@@ -94,6 +98,19 @@ export function SidebarThreadHeader({
       </div>
       <div className="flex shrink-0 items-center">
         {hasProjects ? projectScope : null}
+        <SidebarHeaderIconButton
+          label={gt`List threads waiting on you first`}
+          tooltip={
+            waitingFirst
+              ? gt`Threads waiting on you are listed first, those under an hour old leading. Click for the usual order.`
+              : gt`List threads waiting on you first, those under an hour old leading`
+          }
+          aria-pressed={waitingFirst}
+          isActive={waitingFirst}
+          onClick={onToggleWaitingFirst}
+        >
+          <ArrowDownNarrowWideIcon />
+        </SidebarHeaderIconButton>
         <SidebarHeaderIconButton
           label={gt`New thread`}
           tooltip={
@@ -176,7 +193,7 @@ export function SidebarHeaderIconButton({
   children?: ReactNode;
 } & Omit<
   ComponentProps<typeof SidebarMenuButton>,
-  "children" | "className" | "tooltip" | "isActive" | "aria-label"
+  "children" | "className" | "tooltip" | "aria-label"
 >) {
   return (
     <SharedTooltipTrigger

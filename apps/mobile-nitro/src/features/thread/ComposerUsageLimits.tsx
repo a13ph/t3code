@@ -27,6 +27,7 @@ import { OpenLink } from "../../ui/OpenLink.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { AnnouncedReset } from "../usage/AnnouncedReset.tsx";
 import { paceTickFraction, resetLabels } from "../usage/limitLabels.ts";
 import { ResetCredits } from "../usage/UsageAccountScreen.tsx";
 import { useProviderColors } from "../usage/usageColors.ts";
@@ -183,6 +184,9 @@ function AccountLimits(props: {
           <WindowRow key={window.id} window={window} color={color} now={now} />
         ))
       )}
+      {account.limits.announcedReset ? (
+        <AnnouncedReset reset={account.limits.announcedReset} />
+      ) : null}
       {account.limits.externalUsage ? (
         <OpenLink url={account.limits.externalUsage.url} label={m(msg("Manage usage"))} />
       ) : null}

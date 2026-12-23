@@ -14,6 +14,7 @@ import {
   remarkAssistantInsights,
 } from "./markdownPipeline.ts";
 import { markdownImageSizeKey } from "./markdownLinks.ts";
+import { sanitizeChatHast, unwrapResolvedLinkHref, wrapResolvedLinks } from "./markdownHast.ts";
 
 it.each([["default", CHAT_MARKDOWN_REMARK_PLUGINS]] as const)(
   "preserves bare URL boundaries (%s)",
@@ -250,6 +251,58 @@ it("groups streaming bodies and several insights without losing code or headings
   });
 });
 
+const hrefsAfterSanitizing = (markdown: string, resolvedSchemes: ReadonlyArray<string>) => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(rehypeRaw);
+  const tree = processor.runSync(processor.parse(markdown));
+  wrapResolvedLinks(tree as never, new Set(resolvedSchemes));
+  const hrefs: unknown[] = [];
+  const visit = (node: {
+    tagName?: string;
+    properties?: { href?: unknown };
+    children?: unknown[];
+  }) => {
+    if (node.tagName === "a") hrefs.push(node.properties?.href);
+    for (const child of node.children ?? []) visit(child as typeof node);
+  };
+  visit(sanitizeChatHast(tree as never) as never);
+  return hrefs;
+};
+
+it("keeps links of the resolved schemes a caller passes as t3-resolved links, and only those", () => {
+  const markdown =
+    '[a](notes://n1) <NOTES://n2> [b](wiki://w1) [c](javascript:alert(1)) <a href="notes://n3">d</a>';
+  expect(hrefsAfterSanitizing(markdown, [])).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(hrefsAfterSanitizing(markdown, ["notes"])).toEqual([
+    "t3-resolved:notes://n1",
+    "t3-resolved:NOTES://n2",
+    undefined,
+    undefined,
+    "t3-resolved:notes://n3",
+  ]);
+  expect(unwrapResolvedLinkHref("t3-resolved:notes://n1")).toBe("notes://n1");
+  expect(unwrapResolvedLinkHref("notes://n1")).toBeNull();
+});
+
+it("never lets a resolved scheme's other link forms through the sanitizer", () => {
+  // A server naming an OS handler as its scheme does not make chat keep links to that handler.
+  const markdown = '[a](ms-msdt:/id) [b](ms-msdt://id) <a href="ms-msdt:id">c</a>';
+  expect(hrefsAfterSanitizing(markdown, ["ms-msdt"])).toEqual([
+    undefined,
+    "t3-resolved:ms-msdt://id",
+    undefined,
+  ]);
+});
+
 it("preserves in-app thread links through the shared Markdown sanitizer", () => {
   const processor = unified()
     .use(remarkParse)
@@ -431,6 +484,33 @@ it("keeps raw and percent-encoded Windows drive file links through the shared Ma
     "file:///C:/Users/test/report.md",
     "file:///D:/work/report.md#L12",
   ]);
+});
+
+it("preserves remote-file links through the shared Markdown sanitizer", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  const tree = processor.runSync(
+    processor.parse(
+      "[x.md](<remote-file://v1/env-1/home/user/a b/x.md>)\n\n[](<remote-file://v1/env-1/C:/user/y.md>)",
+    ),
+  );
+  expect(tree.children[0]).toMatchObject({
+    tagName: "p",
+    children: [
+      {
+        tagName: "a",
+        properties: { href: "remote-file://v1/env-1/home/user/a%20b/x.md" },
+        children: [{ type: "text", value: "x.md" }],
+      },
+    ],
+  });
+  expect(tree.children[2]).toMatchObject({
+    tagName: "p",
+    children: [{ tagName: "a", properties: { href: "remote-file://v1/env-1/C:/user/y.md" } }],
+  });
 });
 
 it("keeps backslashes that CommonMark would read as escapes in prose Windows paths", () => {

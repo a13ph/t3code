@@ -149,6 +149,17 @@ jobs:
       - *chromium
       - name: Test
         run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      - name: Upload screenshots
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots-${{ matrix.shard }}
+          path: |
+            apps/web/src/__screenshots__
+            apps/web/.vitest/attachments
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 3
 
   test_server:
     name: Test server ${{ matrix.shard }}

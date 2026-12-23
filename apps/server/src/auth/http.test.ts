@@ -10,6 +10,7 @@ import {
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -269,7 +270,7 @@ it.effect("reports expired and revoked sessions on 401 without revealing unverif
     const serverAuth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
     const client = Context.get(services, HttpClient.HttpClient);
 
-    const expired = yield* serverAuth.issueSession();
+    const expired = yield* serverAuth.issueSession({ ttl: Duration.days(30) });
     const revoked = yield* serverAuth.issueSession();
     yield* serverAuth.revokeSession(revoked.sessionId);
 

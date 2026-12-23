@@ -87,6 +87,8 @@ vi.mock(import("../state/server"), async (original) => {
     { key: "mod+1", command: "thread.jump.1" },
     { key: "mod+2", command: "thread.jump.2" },
     { key: "mod+shift+[", command: "thread.previous" },
+    { key: "mod+alt+1", command: "projectScope.jump.1" },
+    { key: "mod+alt+2", command: "projectScope.jump.2" },
   ]);
   return { ...(await original()), primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
@@ -305,6 +307,47 @@ describe("sidebar numbered jumps", () => {
     await vi.waitFor(() =>
       expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`),
     );
+  });
+});
+
+describe("sidebar project filter", () => {
+  it("filters by a project's number key, and a second press or a middle-click shows all", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    stack.defer(() => useUiStateStore.getState().setSidebarProjectScopeKeys([]));
+    useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    vi.mocked(useProjects).mockReturnValue([project("web"), project("api")]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const scopeKeys = () => useUiStateStore.getState().sidebarProjectScopeKeys;
+    const filterButton = screen.getByRole("combobox", { name: /^Projects/ });
+    await expect.element(filterButton).toHaveAccessibleName("Projects");
+
+    await userEvent.keyboard("{Control>}{Alt>}2{/Alt}{/Control}");
+    await vi.waitFor(() => expect(scopeKeys()).toHaveLength(1));
+    const second = scopeKeys()[0];
+    await userEvent.keyboard("{Control>}{Alt>}1{/Alt}{/Control}");
+    await vi.waitFor(() => expect(scopeKeys()).toHaveLength(1));
+    await vi.waitFor(() => expect(scopeKeys()[0]).not.toBe(second));
+    // The key of the only scoped project shows all projects again.
+    await userEvent.keyboard("{Control>}{Alt>}1{/Alt}{/Control}");
+    await vi.waitFor(() => expect(scopeKeys()).toEqual([]));
+
+    await userEvent.keyboard("{Control>}{Alt>}2{/Alt}{/Control}");
+    await vi.waitFor(() => expect(scopeKeys()).toEqual([second]));
+    await expect.element(filterButton).not.toHaveAccessibleName("Projects");
+    await userEvent.click(filterButton, { button: "middle" });
+    await vi.waitFor(() => expect(scopeKeys()).toEqual([]));
+    await expect.element(filterButton).toHaveAccessibleName("Projects");
+    // A middle-click clears without opening the picker.
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
   });
 });
 
@@ -764,6 +807,47 @@ describe("sidebar render isolation", () => {
   });
 });
 
+describe("sidebar waiting-first order", () => {
+  it("lists a waiting thread first while the toggle is on", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    stack.defer(() => localStorage.removeItem("t3code:sidebar:waiting-first"));
+    localStorage.removeItem("t3code:sidebar:waiting-first");
+    const web = project("web");
+    vi.mocked(useProjects).mockReturnValue([web]);
+    const idle = { ...threadShell(web.id, 0), createdAt: "2026-01-01T00:00:01Z" };
+    const waiting = {
+      ...threadShell(web.id, 1),
+      createdAt: "2026-01-01T00:00:00Z",
+      hasPendingApprovals: true,
+    };
+    vi.mocked(useQuietThreadShells).mockReturnValue([idle, waiting]);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const isAbove = (upper: string, lower: string) => {
+      const [first, second] = [upper, lower].map(
+        (title) => screen.getByText(title).first().element().getBoundingClientRect().top,
+      );
+      return first! < second!;
+    };
+    const toggle = screen.getByRole("button", { name: "List threads waiting on you first" });
+    await expect.element(screen.getByText("Thread 1").first()).toBeVisible();
+    expect(isAbove("Thread 0", "Thread 1")).toBe(true);
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+    await vi.waitFor(() => expect(isAbove("Thread 1", "Thread 0")).toBe(true));
+
+    await userEvent.click(toggle);
+    await vi.waitFor(() => expect(isAbove("Thread 0", "Thread 1")).toBe(true));
+  });
+});
+
 describe("sidebar settle sweep", () => {
   // regression: #53960 dragging off the Settle button into the chat pane settled every row the cursor's y crossed
   it("settles nothing when the press is released outside the sidebar", async () => {
@@ -1108,6 +1192,12 @@ describe("sidebar thread card layout", () => {
   // Heights per thread state, in the order above, including the li's py-0.5.
   it.each([
     { name: "default", layout: {}, heights: [82, 82, 82, 82, 82] },
+    {
+      name: "status beside the time",
+      layout: { top: ["projectIcon", "projectName", "spacer", "status", "time"] },
+      heights: [82, 82, 82, 82, 82],
+      statusBesideTime: true,
+    },
     // Heights are measured back at the 16px default, so the card must scale with its contents.
     {
       name: "default, 20px interface font",
@@ -1408,6 +1498,17 @@ describe("sidebar thread card layout", () => {
     }
     if (!("hidden" in layout && layout.hidden.includes("pullRequest"))) {
       await expect.element(screen.getByRole("link", { name: /PR #4242/ })).toBeInTheDocument();
+    }
+    if ("statusBesideTime" in row) {
+      const card = (state: string) =>
+        screen.container.querySelector<HTMLElement>(
+          `[data-thread-item$="thread-${state}"] [data-testid=sidebar-row-card]`,
+        )!;
+      const corner = (state: string) =>
+        card(state).querySelector("[class*=sidebar-status-slot] > span")!.textContent;
+      expect(corner("plain")).not.toBe("");
+      expect(corner("working")).toBe(corner("plain"));
+      expect(card("working").textContent).toContain("Working");
     }
     for (const [index, state] of states.entries()) {
       const item = screen.container.querySelector<HTMLElement>(

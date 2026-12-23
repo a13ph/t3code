@@ -41,6 +41,204 @@ async function reloadRightPanelStore() {
   expect(useRightPanelStore.persist.hasHydrated()).toBe(true);
 }
 
+describe("rightPanelStore file tab history", () => {
+  const state = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+
+  it("keeps a tab's history when a link opens the file it already shows", () => {
+    const store = useRightPanelStore.getState();
+    store.openFile(refA, "notes/a.md");
+    store.navigateFile(refA, "file:notes/a.md", "notes/b.md", undefined);
+    store.navigateFile(refA, "file:notes/b.md", "notes/c.md", undefined);
+    store.stepFileHistory(refA, "file:notes/c.md", -1);
+    store.openFile(refA, "notes/b.md", 7);
+    expect(state().surfaces).toEqual([
+      expect.objectContaining({
+        id: "file:notes/b.md",
+        revealLine: 7,
+        back: [{ relativePath: "notes/a.md" }],
+        forward: [{ relativePath: "notes/c.md" }],
+      }),
+    ]);
+  });
+
+  it("follows links in place and steps back and forward", () => {
+    const store = useRightPanelStore.getState();
+    store.openFile(refA, "notes/a.md");
+    store.openFile(refA, "other.md");
+    store.activateSurface(refA, "file:notes/a.md");
+    store.navigateFile(refA, "file:notes/a.md", "notes/b.md", 4);
+    store.navigateFile(refA, "file:notes/b.md", "/home/u/c.md", undefined, "env-2");
+    expect(state().surfaces.map((surface) => surface.id)).toEqual([
+      "file:env-2:/home/u/c.md",
+      "file:other.md",
+    ]);
+    expect(state().activeSurfaceId).toBe("file:env-2:/home/u/c.md");
+    expect(state().surfaces[0]).toMatchObject({
+      environmentId: "env-2",
+      back: [{ relativePath: "notes/a.md" }, { relativePath: "notes/b.md" }],
+    });
+
+    store.stepFileHistory(refA, "file:env-2:/home/u/c.md", -1);
+    expect(state().surfaces[0]).toEqual({
+      id: "file:notes/b.md",
+      kind: "file",
+      relativePath: "notes/b.md",
+      revealLine: null,
+      revealRequestId: 1,
+      back: [{ relativePath: "notes/a.md" }],
+      forward: [{ relativePath: "/home/u/c.md", environmentId: "env-2" }],
+    });
+
+    store.stepFileHistory(refA, "file:notes/b.md", 1);
+    expect(state().surfaces[0]).toMatchObject({
+      id: "file:env-2:/home/u/c.md",
+      back: [{ relativePath: "notes/a.md" }, { relativePath: "notes/b.md" }],
+    });
+    expect(state().surfaces[0]).not.toHaveProperty("forward");
+
+    // Stepping past either end changes nothing.
+    store.stepFileHistory(refA, "file:env-2:/home/u/c.md", 1);
+    expect(state().activeSurfaceId).toBe("file:env-2:/home/u/c.md");
+  });
+
+  it("drops a forward trail on a new link and closes a duplicate tab", () => {
+    const store = useRightPanelStore.getState();
+    store.openFile(refA, "a.md");
+    store.navigateFile(refA, "file:a.md", "b.md");
+    store.stepFileHistory(refA, "file:b.md", -1);
+    store.openFile(refA, "c.md");
+    store.activateSurface(refA, "file:a.md");
+    store.navigateFile(refA, "file:a.md", "c.md");
+    expect(state().surfaces).toEqual([
+      expect.objectContaining({ id: "file:c.md", back: [{ relativePath: "a.md" }] }),
+    ]);
+    expect(state().surfaces[0]).not.toHaveProperty("forward");
+  });
+
+  it("reveals a line without new history for a link to the same file", () => {
+    const store = useRightPanelStore.getState();
+    const revealRequestId = () => {
+      const surface = state().surfaces[0];
+      return surface?.kind === "file" ? surface.revealRequestId : 0;
+    };
+    store.openFile(refA, "a.md");
+    const opened = revealRequestId();
+    store.navigateFile(refA, "file:a.md", "a.md", 9);
+    expect(state().surfaces[0]).toMatchObject({ revealLine: 9 });
+    expect(revealRequestId()).toBeGreaterThan(opened);
+    expect(state().surfaces[0]).not.toHaveProperty("back");
+  });
+
+  it("keeps valid history through a reload and drops the rest", () => {
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "file:a.md",
+          surfaces: [
+            {
+              id: "file:a.md",
+              kind: "file",
+              relativePath: "a.md",
+              revealLine: null,
+              revealRequestId: 1,
+              back: [{ relativePath: "x.md" }, { relativePath: 3 }, "y", { relativePath: "" }],
+              forward: "nope",
+            },
+          ],
+        },
+      },
+    });
+    expect(migrated.byThreadKey["env-1:thread-A"]?.surfaces[0]).toEqual({
+      id: "file:a.md",
+      kind: "file",
+      relativePath: "a.md",
+      revealLine: null,
+      revealRequestId: 1,
+      back: [{ relativePath: "x.md" }],
+    });
+  });
+});
+
+describe("rightPanelStore file surfaces on another server", () => {
+  it("keeps one path on two servers as two tabs and the thread's own as a plain one", () => {
+    const store = useRightPanelStore.getState();
+    store.openFile(refA, "/home/user/x.md", undefined, "kept", "env-1");
+    store.openFile(refA, "/home/user/x.md", 3, "kept", "env-2");
+    const surfaces = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    ).surfaces;
+    expect(surfaces.map((surface) => surface.id)).toEqual([
+      "file:/home/user/x.md",
+      "file:env-2:/home/user/x.md",
+    ]);
+    expect(surfaces[0]).not.toHaveProperty("environmentId");
+    expect(surfaces[1]).toMatchObject({ environmentId: "env-2", revealLine: 3 });
+  });
+
+  it("keeps a preview tab open only on the server it names", () => {
+    const store = useRightPanelStore.getState();
+    store.openFile(refA, "/home/user/x.md", undefined, "preview", "env-2");
+    const tabMode = () => {
+      const [surface] = selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        refA,
+      ).surfaces;
+      return surface?.kind === "file" ? surface.tabMode : null;
+    };
+    store.keepFile(refA, "/home/user/x.md");
+    expect(tabMode()).toBe("preview");
+    store.keepFile(refA, "/home/user/x.md", "env-2");
+    expect(tabMode()).toBeUndefined();
+  });
+
+  it("keeps the server through a reload", () => {
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "file:env-2:/x",
+          surfaces: [
+            {
+              id: "file:env-2:/x",
+              kind: "file",
+              relativePath: "/x",
+              revealLine: null,
+              revealRequestId: 1,
+              environmentId: "env-2",
+            },
+            {
+              id: "file:/y",
+              kind: "file",
+              relativePath: "/y",
+              revealLine: null,
+              revealRequestId: 1,
+              environmentId: 7,
+            },
+          ],
+        },
+      },
+    });
+    const surfaces = migrated.byThreadKey["env-1:thread-A"]?.surfaces ?? [];
+    expect(surfaces[0]).toMatchObject({ environmentId: "env-2" });
+    expect(surfaces[1]).not.toHaveProperty("environmentId");
+  });
+
+  it("walks up to a folder on the same server", () => {
+    const store = useRightPanelStore.getState();
+    store.openFile(refA, "/home/user/x.md", undefined, "kept", "env-2");
+    store.navigateFolder(refA, "file:env-2:/home/user/x.md", "/home/user", "/home/user/x.md", true);
+    const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(state.activeSurfaceId).toBe("file:env-2:/home/user");
+    expect(state.surfaces[1]).toMatchObject({
+      relativePath: "/home/user",
+      environmentId: "env-2",
+      folderTrail: "/home/user/x.md",
+    });
+  });
+});
+
 describe("rightPanelStore", () => {
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();

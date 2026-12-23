@@ -27,6 +27,9 @@ import {
   sanitizeChatHast,
 } from "@t3tools/shared/markdownHast";
 
+import { wrapResolvedLinks } from "@t3tools/shared/markdownHast";
+import { carryRemoteFileLinks } from "../remoteFileLinks";
+import { joinTextRuns, linkWikilinks } from "./wikilinkHast";
 import { rehypeChipPunctuation } from "../components/chat/markdownChipPunctuation";
 import { rehypeHeadingIds } from "../components/chat/markdownFragments";
 import { rehypeTextDirection } from "../components/chat/markdownTextDirection";
@@ -69,6 +72,8 @@ export interface MarkdownExtensions {
    * - `"only"` keeps only the `<section data-footnotes>` element.
    */
   readonly footnotes?: "omit" | "omit-seeded" | "only";
+  /** A note's `[[wikilinks]]` in prose link to the files they name, relative to the note. */
+  readonly wikilinks?: boolean;
 }
 
 export interface WordsHastOptions {
@@ -81,6 +86,8 @@ export interface WordsHastOptions {
   /** `★ Insight ───` blocks render as insight callouts. */
   readonly insights: boolean;
   readonly extensions: MarkdownExtensions;
+  /** Lower-case link schemes connected servers resolve; their links pass the sanitizer. */
+  readonly resolvedLinkSchemes?: ReadonlySet<string>;
 }
 
 const CODEX_DIRECTIVES = ["codex-file-citation", "codex-followup", "artifact-template"];
@@ -994,6 +1001,7 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
   let loose: boolean | undefined;
   const listIsLoose = () => (loose ??= isLooseList(node, walk.source));
   const children = node.children as ElementContent[];
+  if (walk.options.extensions.wikilinks && !inLink && !inCode) joinTextRuns(children);
   let expanded: ReturnType<typeof expandChildren> | undefined;
   for (let index = 0; index < children.length; index++) {
     const child = children[index]!;
@@ -1003,7 +1011,9 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
         child.value = expandGithubEmojiAliases(child.value);
       }
       if (inLink) continue;
-      const parts = linkText(child.value, walk);
+      const parts = walk.options.extensions.wikilinks
+        ? linkWikilinks(child.value, (text) => linkText(text, walk))
+        : linkText(child.value, walk);
       if (!parts) continue;
       if (parts.length === 1) children[index] = parts[0]!;
       else (expanded ??= expandChildren(children)).replace(index, parts);
@@ -1725,8 +1735,10 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
     breakHeadings: options.breaks && !hasRawHeading(source, renderOptions),
   };
   transform(tree, walk, false, false);
+  carryRemoteFileLinks(tree);
   preserveImageSourceMeta(tree as never);
   normalizeLocalFileLinks(tree as never);
+  if (options.resolvedLinkSchemes) wrapResolvedLinks(tree as never, options.resolvedLinkSchemes);
   const hast = sanitizeChatHast(tree);
   if (insights) {
     restorePositions(hast, insights.toOriginal);
