@@ -51,8 +51,9 @@ export function HighlightedCodeBlock(props: {
   readonly scheme: HighlightScheme;
   readonly textStyle: NativeMarkdownTextStyle;
   readonly codeStyle: NonNullable<MarkdownStyle["codeBlock"]>;
+  readonly onPress?: ((code: string) => void) | undefined;
 }) {
-  const { code, codeStyle, textStyle } = props;
+  const { code, codeStyle, onPress, textStyle } = props;
   const gt = useGT();
   const resolve = useMessages();
   const [wrapped, setWrapped] = useState(false);
@@ -100,7 +101,12 @@ export function HighlightedCodeBlock(props: {
         );
       }}
     >
-      <Pressable style={{ padding: codeStyle.padding }}>{text}</Pressable>
+      <Pressable
+        style={{ padding: codeStyle.padding }}
+        onPress={onPress ? () => onPress(code) : undefined}
+      >
+        {text}
+      </Pressable>
     </Menu>
   );
   return (

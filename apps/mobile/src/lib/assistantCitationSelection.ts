@@ -72,23 +72,26 @@ function citationText(markdown: string): string {
 }
 
 /**
- * The bullets, numbered lines, numbered sections and paragraphs of a reply, each with its own
- * text and no nested list. `markerEnd` is where a number written in the text ends; a list draws
- * its markers beside the text, and a plain paragraph has its first word for one.
+ * The list items, headings, paragraphs and code blocks of a reply, each with its own text and no
+ * nested list. `markerEnd` is where a number written in the text ends; a list draws its markers
+ * beside the text, a block without a number has its first word for one, and code none.
  */
 export function collectCitationItems(markdown: string) {
   const { root, textOf } = parseCitationDocument(markdown);
   const items: Array<{ text: string; label: string; markerEnd: number }> = [];
-  const addSection = (node: MarkdownNode) => {
+  const addBlock = (node: MarkdownNode, numbered: boolean) => {
     const text = textOf(node);
-    const number = findSectionNumber(text);
+    const number = numbered ? findSectionNumber(text) : null;
     if (number) {
       items.push({
         text,
         label: text.slice(number.start, number.end),
         markerEnd: number.end - 1,
       });
+      return;
     }
+    const word = /^\s*\S+/.exec(text)?.[0].length ?? 0;
+    if (word > 0) items.push({ text, label: "\u00b6", markerEnd: Math.max(word - 1, 2) });
   };
   const visit = (node: MarkdownNode) => {
     if (node.type === "list") {
@@ -108,20 +111,17 @@ export function collectCitationItems(markdown: string) {
         for (const child of item.children) if (child.type === "list") visit(child);
       }
     } else if (node.type === "heading") {
-      addSection(node);
+      addBlock(node, true);
+    } else if (node.type === "code") {
+      const text = textOf(node);
+      if (text.trim()) items.push({ text, label: "\u00b6", markerEnd: -1 });
     } else if (node.type === "paragraph") {
       // Plain prose can open with a number too; only a bold one is a section's.
       const [first, second] = node.children;
       const marked =
         first?.type === "text" && /^\p{Extended_Pictographic}\uFE0F?\s*$/u.test(first.value);
       const lead = marked ? second : first;
-      if (lead?.type === "strong" && findSectionNumber(textOf(lead))) {
-        addSection(node);
-      } else {
-        const text = textOf(node);
-        const word = /^\s*\S+/.exec(text)?.[0].length ?? 0;
-        if (word > 0) items.push({ text, label: "\u00b6", markerEnd: Math.max(word - 1, 2) });
-      }
+      addBlock(node, lead?.type === "strong" && findSectionNumber(textOf(lead)) !== null);
     } else if (node.type === "root" || node.type === "blockquote") {
       for (const child of node.children) visit(child);
     }

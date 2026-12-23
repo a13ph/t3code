@@ -18,15 +18,15 @@ import { usePortalContainer } from "../ui/portal-container";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const OPEN_DELAY_MS = 120;
-// Longer, since a pointer crosses paragraphs on its way elsewhere.
-const PARAGRAPH_OPEN_DELAY_MS = 300;
+// Longer, since a pointer crosses text on its way elsewhere.
+const BLOCK_OPEN_DELAY_MS = 300;
 const CLOSE_DELAY_MS = 160;
 const TOUCH_SIZE = 112;
 const TOUCH_SLOP = 12;
-/** From a paragraph's marker to the left end of its marks. */
-const PARAGRAPH_REACH = 13;
-/** The start of a paragraph that opens its marks where there is no room beside it. */
-const PARAGRAPH_START = 24;
+/** From a block's marker to the left end of its marks. */
+const BLOCK_REACH = 13;
+/** The start of a block that opens its marks where there is no room beside it. */
+const BLOCK_START = 24;
 
 const MARK_COLORS: Record<QuickAnswer, string> = {
   yes: "text-success",
@@ -40,16 +40,16 @@ interface OpenMarks {
   readonly marker: QuickAnswerMarker;
   /** Opened by a finger, which needs a larger target than a pointer. */
   readonly touch: boolean;
-  /** The marks lie over the start of a paragraph that has no room beside it. */
+  /** The marks lie over the start of a block that has no room beside it. */
   readonly over: boolean;
 }
 
-/** Keeps a paragraph's marks in the timeline: beside the text if they fit, else over its start. */
+/** Keeps a block's marks in the timeline: beside it if they fit, else over its start. */
 function placeMarker(marker: QuickAnswerMarker, viewport: HTMLElement) {
-  if (!marker.paragraph) return { marker, over: false };
+  if (!marker.block) return { marker, over: false };
   const edge = viewport.getBoundingClientRect();
-  const right = Math.max(0, edge.left + PARAGRAPH_REACH + 2 - marker.left);
-  // A tall paragraph can start above the timeline.
+  const right = Math.max(0, edge.left + BLOCK_REACH + 2 - marker.left);
+  // A tall block can start above the timeline.
   const down = Math.max(0, edge.top + 16 - marker.top);
   return {
     marker: {
@@ -64,7 +64,7 @@ function placeMarker(marker: QuickAnswerMarker, viewport: HTMLElement) {
   };
 }
 
-/** The marks around the number or bullet, or beside the paragraph, each sharing the area nearest to it. */
+/** The marks around the number or bullet, or beside the block, each sharing the area nearest to it. */
 function layoutMarks({ marker, touch }: OpenMarks, view: Window) {
   let x = (marker.left + marker.right) / 2;
   let y = (marker.top + marker.bottom) / 2;
@@ -76,10 +76,10 @@ function layoutMarks({ marker, touch }: OpenMarks, view: Window) {
   // Clear of the digits, which are taller in a heading.
   const rise = touch ? TOUCH_SIZE * 0.35 : Math.max(10, (marker.bottom - marker.top) / 2 - 1);
   const reach = touch ? TOUCH_SIZE / 2 : rise + 13;
-  const left = touch ? x - reach : marker.left - (marker.paragraph ? PARAGRAPH_REACH : 16);
+  const left = touch ? x - reach : marker.left - (marker.block ? BLOCK_REACH : 16);
   const right = touch
     ? x + reach
-    : marker.paragraph
+    : marker.block
       ? marker.textLeft
       : Math.max(marker.textLeft, marker.right + 4) + 6;
   const top = y - reach;
@@ -167,10 +167,10 @@ export function QuickAnswerMarks({
     const item = findQuickAnswerItem(event.target, event.clientY);
     if (!item) return null;
     const marker = measureQuickAnswerMarker(item);
-    if (marker?.paragraph && viewport) {
+    if (marker?.block && viewport) {
       const { over } = placeMarker(marker, viewport);
       const atStart =
-        event.clientX <= marker.textLeft + PARAGRAPH_START && event.clientY <= marker.bottom + slop;
+        event.clientX <= marker.textLeft + BLOCK_START && event.clientY <= marker.bottom + slop;
       return atStart || (slop === 0 && !over) ? { item, marker } : null;
     }
     return marker &&
@@ -189,18 +189,18 @@ export function QuickAnswerMarks({
     const found = event.buttons === 0 ? markerAt(event, 0) : null;
     if (found && found.item === pickedRef.current) return;
     pickedRef.current = null;
-    const paragraph = open && !open.touch && !open.over ? open.marker.paragraph : undefined;
+    const block = open && !open.touch && !open.over ? open.marker.block : undefined;
     if (
       !found &&
-      paragraph &&
+      block &&
       event.type !== "pointerleave" &&
       event.buttons === 0 &&
-      event.clientX >= paragraph.left - 40 &&
-      event.clientX <= paragraph.right &&
-      event.clientY >= paragraph.top - 12 &&
-      event.clientY <= paragraph.bottom
+      event.clientX >= block.left - 40 &&
+      event.clientX <= block.right &&
+      event.clientY >= block.top - 12 &&
+      event.clientY <= block.bottom
     ) {
-      // On the way to the marks, down the margin beside the paragraph.
+      // On the way to the marks, down the margin beside the block.
       clearTimer();
       return;
     }
@@ -226,7 +226,7 @@ export function QuickAnswerMarks({
           setOpen({ item: found.item, ...placeMarker(marker, viewport), touch: false });
         }
       },
-      found.marker.paragraph ? PARAGRAPH_OPEN_DELAY_MS : OPEN_DELAY_MS,
+      found.marker.block ? BLOCK_OPEN_DELAY_MS : OPEN_DELAY_MS,
     );
   });
   const onTap = useEffectEvent((event: MouseEvent) => {
@@ -347,7 +347,7 @@ export function QuickAnswerMarks({
           />
         }
       >
-        {open.touch || open.marker.paragraph ? (
+        {open.touch || open.marker.block ? (
           <QuoteIcon aria-hidden="true" className={open.touch ? "size-4" : "size-2"} />
         ) : null}
       </SharedTooltipTrigger>

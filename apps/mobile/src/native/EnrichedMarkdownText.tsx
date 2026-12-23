@@ -184,6 +184,7 @@ function codeBlockElement(
   scheme: HighlightScheme,
   accessibilityLabels: AccessibilityLabels,
   selectionMenuConfig: TextSelectionMenuConfig,
+  onCodePress: ((code: string) => void) | undefined,
 ): ReactElement | undefined {
   const renderer = codeFenceRenderer(block.language, mathRenderingEnabled);
   if (renderer.kind === "mermaid") {
@@ -219,6 +220,7 @@ function codeBlockElement(
         scheme={scheme}
         textStyle={textStyle}
         codeStyle={markdownStyle.codeBlock}
+        onPress={onCodePress}
       />
     );
   }
@@ -226,7 +228,7 @@ function codeBlockElement(
 }
 
 export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
-  const { renderImage, resolveImageSource, fileEmbedLabel } = props;
+  const { renderImage, resolveImageSource, fileEmbedLabel, onCodePress } = props;
   const gt = useGT();
   const { themeAppearance, mathRenderingEnabled } = useAppearancePreferences();
   const mathEnabled = mathRenderingEnabled && !props.userMessage;
@@ -405,6 +407,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         themeAppearance,
         accessibilityLabels,
         selectionMenuConfig,
+        onCodePress,
       ),
   };
   const resolveNativeImageSource = useRetryingImageSource(resolveImageSource);
@@ -507,6 +510,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           linkPillContent={linkPillContent}
           accessibilityLabels={accessibilityLabels}
           onTextPress={props.onTextPress}
+          onCodeBlockPress={onCodePress ? ({ code }) => onCodePress(code) : undefined}
           highlights={props.highlights}
           onRenderedTextChange={props.onRenderedTextChange}
           onHighlightLayout={props.onHighlightLayout}
