@@ -203,6 +203,8 @@ import { AsyncResult } from "effect/reactivity";
 import { isElectron } from "../env";
 import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
 import { formatAssistantCitationForComposer } from "../composer-logic";
+import { draftCitationSources } from "@t3tools/client-runtime/quick-answers";
+import type { QuickAnswer } from "@t3tools/shared/assistantCitations";
 import {
   deriveTimelineEntriesFromVisibleTurnItems,
   derivePhase,
@@ -869,6 +871,22 @@ export default function ChatView(props: ChatViewProps) {
     return inserted;
   };
   const citeAssistantTextStable = useStableCallback(citeAssistantText);
+  const answerAssistantTextStable = useStableCallback(
+    (citation: AssistantCitation, answer: QuickAnswer) => {
+      const answered = composerRef.current?.answerAssistantText(citation, answer) ?? false;
+      if (!answered) {
+        toastManager.add({
+          type: "warning",
+          title: gt`The composer is not ready`,
+          description: gt`Try citing the selection after the connection or pending input is resolved.`,
+        });
+      }
+      return answered;
+    },
+  );
+  const draftCitations = useComposerDraftStore((store) =>
+    draftCitationSources(store.getComposerDraft(composerDraftTarget)?.prompt ?? ""),
+  );
   const replyToResponseStable = useStableCallback((response: ResponseContextRecord) => {
     const accepted = composerRef.current?.replyToResponse(response) ?? false;
     if (!accepted) {
@@ -4268,6 +4286,8 @@ export default function ChatView(props: ChatViewProps) {
                   citationRequest={citationRequest}
                   citationHistory={citationHistory}
                   onCiteAssistantText={citeAssistantTextStable}
+                  onQuickAnswer={answerAssistantTextStable}
+                  draftCitations={draftCitations}
                   getShortcutContext={getShortcutContextStable}
                   {...(sideChat.available && sideChatDisabledReason === null
                     ? { onAskAssistantTextInSideChat: askInSideChatStable }

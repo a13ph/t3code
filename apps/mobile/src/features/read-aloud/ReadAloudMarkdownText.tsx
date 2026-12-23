@@ -76,12 +76,13 @@ export function ReadAloudMarkdownText(
   const tint = READ_ALOUD_TINT[themeAppearance === "dark" ? "dark" : "light"];
   const highlights = ranges
     ? [
+        ...(markdownProps.highlights ?? []),
         ...(ranges.block ? [{ ...ranges.block, color: tint.block, borderRadius: 4 }] : []),
         ...(ranges.word && !opaque
           ? [{ ...ranges.word, color: tint.word, borderRadius: 4, padding: 1 }]
           : []),
       ]
-    : NO_HIGHLIGHTS;
+    : (markdownProps.highlights ?? NO_HIGHLIGHTS);
   const onHighlightLayout = ({ highlights: rects }: HighlightLayoutEvent) => {
     const target = rects.at(-1);
     if (!target) return;
@@ -94,7 +95,7 @@ export function ReadAloudMarkdownText(
       <SelectableMarkdownText
         {...markdownProps}
         highlights={highlights}
-        // Only while the reply is read, so taps elsewhere keep their native behavior.
+        // Only while the reply is read, so taps elsewhere keep their usual behavior.
         onTextPress={
           reading && shown
             ? (tap) => {
@@ -106,7 +107,7 @@ export function ReadAloudMarkdownText(
                     : readAloudController.jump(readAloud.id, place.from);
                 void moved?.then(() => alertReadAloudError(readAloud.id, gt`Could not read aloud`));
               }
-            : undefined
+            : markdownProps.onTextPress
         }
         onReadFromSelection={
           readAloud.readable && settings.provider !== "off" && shown
@@ -128,7 +129,10 @@ export function ReadAloudMarkdownText(
               }
             : undefined
         }
-        onRenderedTextChange={setShown}
+        onRenderedTextChange={(event) => {
+          setShown(event);
+          markdownProps.onRenderedTextChange?.(event);
+        }}
         onHighlightLayout={onHighlightLayout}
       />
     </View>

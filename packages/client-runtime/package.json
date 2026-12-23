@@ -51,6 +51,7 @@
     "./project-content-search": "./src/projectContentSearch.ts",
     "./user-message": "./src/userMessage.ts",
     "./prompt-links": "./src/promptLinks.ts",
+    "./quick-answers": "./src/quickAnswers.ts",
     "./secret-request": "./src/secretRequest.ts",
     "./feedback-request": "./src/feedbackRequest.ts",
     "./handoff-request": "./src/handoffRequest.ts",

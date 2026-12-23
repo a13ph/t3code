@@ -9,9 +9,9 @@ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import type { TimelineEntry } from "../../session-logic";
 import {
-  ACKNOWLEDGED_SPAN_HIGHLIGHT_NAME,
   CITED_SPAN_HIGHLIGHT_NAME,
   observeCitedSpans,
+  quickAnswerHighlightName,
   useStableCitedSpans,
 } from "./citedSpanHighlights";
 
@@ -54,8 +54,8 @@ const paintedText = (name: string) =>
 describe("useStableCitedSpans", () => {
   it("keeps the map across entry updates that send no new citation", async () => {
     const seen: unknown[] = [];
-    function Probe({ entries }: { entries: ReadonlyArray<TimelineEntry> }) {
-      seen.push(useStableCitedSpans(entries));
+    function Probe({ entries, draft }: { entries: ReadonlyArray<TimelineEntry>; draft?: string }) {
+      seen.push(useStableCitedSpans(entries, draft));
       return null;
     }
     const question = messageEntry("user-1", "user", `${cite("Then run the tests.", "ok")} why?`);
@@ -73,14 +73,18 @@ describe("useStableCitedSpans", () => {
       />,
     );
 
-    // A third map would mean the assistant-only update rebuilt it.
+    await screen.rerender(
+      <Probe entries={[question]} draft={cite("Plan the deploy first.", "-")} />,
+    );
+
+    // A map more would mean the assistant-only update rebuilt it.
     const maps = [...new Set(seen)] as ReadonlyMap<string, ReadonlyArray<unknown>>[];
-    expect(maps.map((map) => map.get("response")?.length)).toEqual([1, 2]);
+    expect(maps.map((map) => map.get("response")?.length)).toEqual([1, 2, 2]);
   });
 });
 
 describe("observeCitedSpans", () => {
-  it("paints acknowledged spans apart from other cited spans and shows comments on hover", async () => {
+  it("paints quick answers apart from other cited spans and shows comments on hover", async () => {
     const root = document.createElement("div");
     root.style.cssText = "width: 600px; font: 16px/20px serif;";
     root.innerHTML = `<p>Plan the deploy first. <strong>Then run the tests.</strong> Ask before the restart.</p>`;
@@ -88,16 +92,14 @@ describe("observeCitedSpans", () => {
     onTestFinished(() => root.remove());
     const spans = collectCitedAssistantSpans([
       `${cite("Plan the deploy first.", " OK ")} ${cite("Then run the tests.", "which tests?")}`,
-      cite("Ask before the restart.", "+"),
+      cite("Ask before the restart.", "later"),
     ]).get("response")!;
 
     const onHover = vi.fn();
     const stop = observeCitedSpans(root, spans, onHover);
 
-    expect(paintedText(ACKNOWLEDGED_SPAN_HIGHLIGHT_NAME)).toEqual([
-      "Plan the deploy first.",
-      "Ask before the restart.",
-    ]);
+    expect(paintedText(quickAnswerHighlightName("yes"))).toEqual(["Plan the deploy first."]);
+    expect(paintedText(quickAnswerHighlightName("later"))).toEqual(["Ask before the restart."]);
     expect(paintedText(CITED_SPAN_HIGHLIGHT_NAME)).toEqual(["Then run the tests."]);
 
     const strong = root.querySelector("strong")!.getBoundingClientRect();
@@ -116,7 +118,7 @@ describe("observeCitedSpans", () => {
     expect(onHover).toHaveBeenLastCalledWith(null);
 
     stop();
-    expect(CSS.highlights.has(ACKNOWLEDGED_SPAN_HIGHLIGHT_NAME)).toBe(false);
+    expect(CSS.highlights.has(quickAnswerHighlightName("yes"))).toBe(false);
     expect(CSS.highlights.has(CITED_SPAN_HIGHLIGHT_NAME)).toBe(false);
   });
 
@@ -133,7 +135,7 @@ describe("observeCitedSpans", () => {
 
     await vi.waitFor(() =>
       expect(
-        [...(CSS.highlights.get(ACKNOWLEDGED_SPAN_HIGHLIGHT_NAME)?.keys() ?? [])].map(
+        [...(CSS.highlights.get(quickAnswerHighlightName("yes"))?.keys() ?? [])].map(
           (range) => (range as Range).startContainer.parentElement?.tagName,
         ),
       ).toEqual(["EM"]),

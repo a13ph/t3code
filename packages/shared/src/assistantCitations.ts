@@ -130,17 +130,28 @@ export function collectAssistantCitations(text: string) {
   return citations;
 }
 
-const ACKNOWLEDGING_COMMENTS = new Set(["+", "ok"]);
+export const QUICK_ANSWERS = ["yes", "no", "explain", "later"] as const;
+export type QuickAnswer = (typeof QUICK_ANSWERS)[number];
 
-function isAcknowledgingCitationComment(comment: string | undefined): boolean {
-  return comment !== undefined && ACKNOWLEDGING_COMMENTS.has(comment.trim().toLowerCase());
+/** What a quick answer puts in the citation's comment, where it can also be typed. */
+export const QUICK_ANSWER_COMMENTS: Readonly<Record<QuickAnswer, string>> = {
+  yes: "+",
+  no: "-",
+  explain: "explain",
+  later: "later",
+};
+
+export function quickAnswerFromComment(comment: string | undefined): QuickAnswer | null {
+  const normalized = comment?.trim().toLowerCase();
+  if (normalized === "ok") return "yes";
+  return QUICK_ANSWERS.find((answer) => QUICK_ANSWER_COMMENTS[answer] === normalized) ?? null;
 }
 
 export interface CitedAssistantSpan {
   readonly citation: AssistantCitation;
   readonly comments: ReadonlyArray<string>;
-  /** Every citation of the span only acknowledged it. */
-  readonly acknowledged: boolean;
+  /** The latest quick answer, or null once any citation of the span says something else. */
+  readonly answer: QuickAnswer | null;
 }
 
 /** Spans that sent messages cite, by the id of the response they quote. */
@@ -149,7 +160,7 @@ export function collectCitedAssistantSpans(
 ): ReadonlyMap<string, ReadonlyArray<CitedAssistantSpan>> {
   const spans = new Map<
     string,
-    { citation: AssistantCitation; comments: string[]; acknowledged: boolean }
+    { citation: AssistantCitation; comments: string[]; answer: QuickAnswer | null }
   >();
   for (const message of messages) {
     for (const { citation } of collectAssistantCitations(message)) {
@@ -163,10 +174,12 @@ export function collectCitedAssistantSpans(
         citation.prefix,
         citation.suffix,
       ]);
-      const span = spans.get(key) ?? { citation, comments: [], acknowledged: true };
+      const answer = quickAnswerFromComment(citation.comment);
+      const known = spans.get(key);
+      const span = known ?? { citation, comments: [], answer };
       const comment = citation.comment?.trim();
       if (comment && !span.comments.includes(comment)) span.comments.push(comment);
-      span.acknowledged &&= isAcknowledgingCitationComment(comment);
+      if (known) span.answer &&= answer;
       spans.set(key, span);
     }
   }
