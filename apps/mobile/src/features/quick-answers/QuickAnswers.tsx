@@ -14,7 +14,15 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Pressable, useWindowDimensions, View, type ViewInstance } from "react-native";
 import type { RenderedTextChangeEvent, TextPressEvent } from "react-native-enriched-markdown";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -95,7 +103,7 @@ export function QuickAnswerText(props: {
   const answers = useContext(QuickAnswerContext);
   const source = useContext(QuickAnswerSourceContext);
   const [shown, setShown] = useState<RenderedTextChangeEvent | null>(null);
-  const [pad, setPad] = useState<Omit<PadProps, "onAnswer" | "onCite" | "onClose"> | null>(null);
+  const [pad, setPad] = useState<Pick<PadProps, "label" | "citation"> | null>(null);
   const touchRef = useRef({ x: 0, y: 0 });
   const spans = source ? answers?.spans.get(source.messageId) : undefined;
   const highlights = useMemo(
@@ -125,7 +133,6 @@ export function QuickAnswerText(props: {
     void Haptics.selectionAsync();
     const { environmentId, threadId, messageId } = source;
     setPad({
-      ...touchRef.current,
       label: found.label,
       citation: { version: 1, environmentId, threadId, messageId, ...found.selector },
     });
@@ -156,7 +163,13 @@ export function QuickAnswerText(props: {
       })}
       {pad && onCite ? (
         <OverlayPortal>
-          <QuickAnswerPad {...pad} onAnswer={answer} onCite={onCite} onClose={() => setPad(null)} />
+          <QuickAnswerPad
+            {...pad}
+            touchRef={touchRef}
+            onAnswer={answer}
+            onCite={onCite}
+            onClose={() => setPad(null)}
+          />
         </OverlayPortal>
       ) : null}
     </View>
@@ -164,8 +177,8 @@ export function QuickAnswerText(props: {
 }
 
 interface PadProps {
-  readonly x: number;
-  readonly y: number;
+  /** Where the finger went down, counted from the page. */
+  readonly touchRef: RefObject<{ readonly x: number; readonly y: number }>;
   readonly label: string;
   readonly citation: AssistantCitation;
   readonly onAnswer: (citation: AssistantCitation, answer: QuickAnswer) => void;
@@ -178,9 +191,8 @@ function QuickAnswerPad(props: PadProps) {
   const m = useMessages();
   const window = useWindowDimensions();
   const overlayRef = useRef<ViewInstance>(null);
-  // Touches count from the page, the pad from its overlay.
-  const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
-  const place = (center: number, limit: number) =>
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  const fit = (center: number, limit: number) =>
     Math.max(PAD_MARGIN, Math.min(center - PAD_SIZE / 2, limit - PAD_SIZE - PAD_MARGIN));
   const buttonStyle = {
     position: "absolute",
@@ -195,9 +207,10 @@ function QuickAnswerPad(props: PadProps) {
       collapsable={false}
       className="absolute inset-0"
       onLayout={() =>
-        overlayRef.current?.measure((_x, _y, _width, _height, pageX, pageY) =>
-          setOrigin({ x: pageX, y: pageY }),
-        )
+        overlayRef.current?.measure((_x, _y, _width, _height, pageX, pageY) => {
+          const { x, y } = props.touchRef.current;
+          setPlace({ left: fit(x - pageX, window.width), top: fit(y - pageY, window.height) });
+        })
       }
     >
       <Pressable
@@ -206,14 +219,13 @@ function QuickAnswerPad(props: PadProps) {
         className="absolute inset-0"
         onPress={props.onClose}
       />
-      {origin ? (
+      {place ? (
         <View
           className="absolute rounded-full border border-border bg-card shadow-md"
           style={{
             width: PAD_SIZE,
             height: PAD_SIZE,
-            left: place(props.x - origin.x, window.width),
-            top: place(props.y - origin.y, window.height),
+            ...place,
           }}
         >
           {QUICK_ANSWERS.map((answer) => (
