@@ -55,6 +55,14 @@ Slash commands (such as `/compact` or `/context`) wait for the current turn to f
 
 Mobile keeps local copies of draft attachments so you can preview them and queue messages offline. Uploads resume on reconnect, and drafts/queued messages survive app restarts and T3 Connect sign-out (restored when signing back into the same account).
 
+## Continue a draft on another device
+
+An unsent message in an existing thread is the same on web, desktop, and mobile. Sending or clearing it on one device clears it on the others. While a device is offline it keeps your edits and shares them on reconnect; if you changed the message on two devices in the meantime, both versions are kept in the composer.
+
+- Text and its context chips are shared. Images, files, and the message you are replying to stay on the device where you added them.
+- A new thread is shared once its first message is sent.
+- Drafts are stored on the thread's server. Read-only sessions cannot see them.
+
 ## Custom models and defaults
 
 - **Remembered defaults**: T3 Code remembers your last provider, model, and options for new threads. A project's configured model overrides this. Leaving reasoning level or service tier unset uses the provider's default.
