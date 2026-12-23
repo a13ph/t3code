@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   type ServerConfig,
   type ThreadDraft,
+  type ThreadDraftHistory,
   type ThreadDraftPutInput,
   type ThreadDraftPutResult,
   ThreadId,
@@ -10,7 +11,7 @@ import {
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vite-plus/test";
 
 import { scopeRequiredError } from "../rpc/client.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
@@ -34,6 +35,9 @@ class FakeServer {
   readonly puts: Array<ThreadDraftPutInput> = [];
   readonly listeners = new Set<() => void>();
   private revision = 100;
+  private starts = [{ newest: 0, startedAt: 100 }];
+  /** Counts the times the connection came back, after which clients subscribe again. */
+  connections = 0;
 
   put(input: ThreadDraftPutInput): ThreadDraftPutResult {
     this.puts.push(input);
@@ -41,19 +45,20 @@ class FakeServer {
     const { baseRevision: _, edit, ...content } = input;
     const others = (current?.edits ?? []).filter(({ client }) => client !== edit.client);
     const edits = [...others, edit];
+    const { startedAt } = this.starts.at(-1)!;
     if (current?.text === input.text) {
       const draft = { ...current, edits };
       this.rows.set(input.threadId, draft);
-      return { accepted: true, draft };
+      return { accepted: true, draft, startedAt };
     }
     if (current && current.revision !== input.baseRevision) {
-      return { accepted: false, draft: current };
+      return { accepted: false, draft: current, startedAt, history: this.readHistory() };
     }
     this.revision += 1;
     const draft = { ...content, edits, revision: this.revision };
     this.rows.set(input.threadId, draft);
     this.notify();
-    return { accepted: true, draft };
+    return { accepted: true, draft, startedAt };
   }
 
   answer(
@@ -65,12 +70,35 @@ class FakeServer {
     return this.losesAnswers ? Effect.fail("answer lost") : Effect.succeed(result);
   }
 
+  readHistory(): ThreadDraftHistory {
+    const revisions = [...this.rows.values()].map(({ revision }) => revision);
+    return { newest: Math.max(0, ...revisions), starts: this.starts };
+  }
+
+  copy() {
+    return { rows: new Map(this.rows), starts: this.starts };
+  }
+
+  /** Stops the server, puts a copy of its database back and starts it, the clock ahead or not. */
+  restore({ rows, starts }: ReturnType<FakeServer["copy"]>, clock = this.revision + 100) {
+    this.setOnline(false);
+    this.rows.clear();
+    for (const [id, row] of rows) this.rows.set(id, row);
+    this.starts = starts;
+    const { newest } = this.readHistory();
+    this.revision = Math.max(clock, newest + 1);
+    const start = { newest, startedAt: this.revision };
+    this.starts = [...starts.filter((earlier) => earlier.newest !== newest), start];
+    this.setOnline(true);
+  }
+
   notify() {
     if (this.online) for (const listener of this.listeners) listener();
   }
 
   setOnline(online: boolean) {
     this.online = online;
+    if (online) this.connections += 1;
     this.notify();
   }
 }
@@ -102,10 +130,16 @@ function startClient(
   };
   const live = Atom.family((after: number) =>
     Atom.make<AsyncResult.AsyncResult<unknown>>((get) => {
-      const read = () =>
-        AsyncResult.success({
+      let subscribed = -1;
+      let history: ThreadDraftHistory;
+      const read = () => {
+        if (subscribed !== server.connections) history = server.readHistory();
+        subscribed = server.connections;
+        return AsyncResult.success({
           drafts: new Map([...server.rows].filter(([, row]) => row.revision > after)),
+          history,
         });
+      };
       const listener = () => get.setSelf(read());
       server.listeners.add(listener);
       get.addFinalizer(() => server.listeners.delete(listener));
@@ -194,12 +228,15 @@ function startClient(
 const settle = (ms = 5_000) => vi.advanceTimersByTimeAsync(ms);
 
 describe("thread draft sync", () => {
+  let warn: MockInstance<typeof console.warn>;
   beforeEach(() => {
     vi.useFakeTimers();
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   });
   afterEach(() => {
     for (const dispose of disposals.splice(0)) dispose();
     vi.useRealTimers();
+    warn.mockRestore();
   });
 
   it("shows on one device what was typed on the other, and clears both on a send", async () => {
@@ -414,6 +451,207 @@ describe("thread draft sync", () => {
     expect(server.puts).toHaveLength(puts);
   });
 
+  it("keeps every text when the server is put back from an older copy", async () => {
+    // The clock can also be behind the edits the server lost.
+    for (const clock of [undefined, 0]) {
+      const server = new FakeServer();
+      const phone = startClient(server);
+      const desktop = startClient(server);
+      await settle();
+      phone.type("plan");
+      await settle();
+      const copy = server.copy();
+      phone.close();
+      desktop.type("plan with a long paragraph");
+      await settle();
+      server.restore(copy, clock);
+      const reopened = startClient(server, {
+        draft: { text: "plan", records: [] },
+        saved: phone.saved,
+      });
+      reopened.type("plan revised");
+      await settle();
+      expect(desktop.text).toContain("a long paragraph");
+      expect(desktop.text).toContain("revised");
+      expect(reopened.text).toBe(desktop.text);
+    }
+  });
+
+  it("keeps every text when the restored server has no draft of the thread", async () => {
+    const server = new FakeServer();
+    const copy = server.copy();
+    const desktop = startClient(server);
+    await settle();
+    desktop.type("synced before");
+    await settle();
+    desktop.close();
+    server.restore(copy);
+    const phone = startClient(server);
+    await settle();
+    phone.type("typed elsewhere");
+    await settle();
+    const reopened = startClient(server, {
+      draft: { text: "synced before", records: [] },
+      saved: desktop.saved,
+    });
+    await settle();
+    expect(reopened.text).toContain("synced before");
+    expect(reopened.text).toContain("typed elsewhere");
+    expect(phone.text).toBe(reopened.text);
+  });
+
+  it("keeps a text edited before it hears that the server was put back", async () => {
+    const server = new FakeServer();
+    const phone = startClient(server);
+    const desktop = startClient(server);
+    await settle();
+    phone.type("plan");
+    await settle();
+    const copy = server.copy();
+    desktop.type("plan with a long paragraph");
+    await settle();
+    phone.close();
+    // Its subscription stays silent, as when an edit is sent before the first item arrives.
+    const silent = server.listeners;
+    const listeners = [...silent];
+    silent.clear();
+    server.restore(copy);
+    const row = server.rows.get(threadId)!;
+    server.put({
+      threadId,
+      baseRevision: row.revision,
+      edit: { client: "tablet", edit: 1 },
+      text: "plan revised",
+    });
+    desktop.type("my plan with a long paragraph");
+    await settle();
+    for (const listener of listeners) silent.add(listener);
+    server.setOnline(true);
+    await settle();
+    expect(desktop.text).toContain("a long paragraph");
+    expect(desktop.text).toContain("my ");
+    expect(desktop.text).toContain("revised");
+  });
+
+  it("gives a restored server the drafts it lost", async () => {
+    const server = new FakeServer();
+    const copy = server.copy();
+    const phone = startClient(server);
+    const desktop = startClient(server);
+    await settle();
+    phone.type("typed after the copy");
+    await settle();
+    server.restore(copy);
+    await settle();
+    expect(server.rows.get(threadId)?.text).toBe("typed after the copy");
+    phone.type("");
+    await settle();
+    expect(desktop.text).toBe("");
+  });
+
+  it("shows a draft that a restored server has again", async () => {
+    const server = new FakeServer();
+    const phone = startClient(server);
+    await settle();
+    phone.type("sent after the copy");
+    await settle();
+    const copy = server.copy();
+    phone.type("");
+    await settle();
+    phone.close();
+    server.restore(copy);
+    const reopened = startClient(server, { saved: phone.saved });
+    await settle();
+    expect(reopened.text).toBe("sent after the copy");
+    const puts = server.puts.length;
+    await settle(120_000);
+    expect(server.puts).toHaveLength(puts);
+  });
+
+  it("joins what was changed on a device while its app had no shared drafts", async () => {
+    for (const text of ["", "other text"]) {
+      const server = new FakeServer();
+      const phone = startClient(server);
+      const desktop = startClient(server);
+      await settle();
+      desktop.type("typed at the desk");
+      await settle();
+      phone.close();
+      const reopened = startClient(server, {
+        draft: { text, records: [] },
+        saved: phone.saved,
+      });
+      await settle();
+      expect(desktop.text).toContain("typed at the desk");
+      expect(desktop.text).toContain(text);
+      expect(reopened.text).toBe(desktop.text);
+    }
+  });
+
+  it("remembers a draft that was sent or shortened while the server was away", async () => {
+    for (const text of ["", "typed"]) {
+      const server = new FakeServer();
+      const phone = startClient(server);
+      const desktop = startClient(server);
+      await settle();
+      phone.type("typed on the phone");
+      await settle();
+      server.setOnline(false);
+      phone.type(text);
+      await settle();
+      phone.close();
+      server.setOnline(true);
+      const reopened = startClient(server, {
+        draft: { text, records: [] },
+        saved: phone.saved,
+      });
+      await settle();
+      expect(reopened.text).toBe(text);
+      expect(desktop.text).toBe(text);
+    }
+  });
+
+  it("remembers a send when the app is killed right after it", async () => {
+    const server = new FakeServer();
+    const phone = startClient(server);
+    const desktop = startClient(server);
+    await settle();
+    phone.type("sent, then killed");
+    await settle();
+    server.online = false;
+    phone.type("");
+    // The interval of the pushes, and nothing more.
+    await settle(410);
+    phone.close();
+    await settle(100);
+    server.online = true;
+    const reopened = startClient(server, { saved: phone.saved });
+    await settle();
+    expect(reopened.text).toBe("");
+    expect(desktop.text).toBe("");
+  });
+
+  it("says once why a draft is not shared", async () => {
+    const server = new FakeServer();
+    const phone = startClient(server);
+    await settle();
+    server.refuses = true;
+    phone.type("refused");
+    await settle(60_000);
+    expect(warn).toHaveBeenCalledTimes(1);
+    server.refuses = false;
+    await settle(60_000);
+    warn.mockClear();
+    const long = "x".repeat(120_001);
+    phone.type(long);
+    await settle();
+    phone.type(`${long}y`);
+    await settle();
+    expect(phone.text).toBe(`${long}y`);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.flat().join(" ")).not.toContain("xx");
+  });
+
   it("does not bring back a sent message whose saving went unanswered", async () => {
     const server = new FakeServer();
     const phone = startClient(server);
@@ -515,6 +753,21 @@ describe("thread draft sync", () => {
     await settle();
     expect(phone.text).toContain("what the desk added");
     expect(phone.text).toContain("swiped");
+  });
+
+  it("does not take the first key in an empty composer for a cut", async () => {
+    for (const key of ["t", "D", "x"]) {
+      const server = new FakeServer();
+      const phone = startClient(server);
+      const desktop = startClient(server);
+      await settle();
+      desktop.type("tell the agent about D");
+      await settle(600);
+      phone.type(key);
+      await settle();
+      expect(phone.text).toContain("tell the agent about D");
+      expect(desktop.text).toBe(phone.text);
+    }
   });
 
   it("keeps only the other device's part when the rest was sent before they met", async () => {
@@ -771,7 +1024,10 @@ describe("thread draft sync", () => {
     expect(phone.shownCount).toBe(0);
   });
 
-  it("ends with the same text and every unsent word, whatever happens on the way", async () => {
+  it.each([
+    ["whatever happens on the way", false],
+    ["also with older copies of the database put back", true],
+  ])("ends with the same text and every unsent word, %s", async (_, restores) => {
     for (let seed = 1; seed <= 60; seed += 1) {
       let state = seed;
       const random = (below: number) => {
@@ -782,11 +1038,14 @@ describe("thread draft sync", () => {
       const devices = [startClient(server), startClient(server), startClient(server)];
       await settle();
       const unsent = new Set<string>();
+      let copy = server.copy();
       for (let step = 0; step < 25; step += 1) {
         const index = random(devices.length);
         const device = devices[index]!;
-        const action = random(12);
-        if (action < 2) server.setOnline(!server.online);
+        const action = random(restores ? 14 : 12);
+        if (action === 12) copy = server.copy();
+        else if (action === 13) server.restore(copy);
+        else if (action < 2) server.setOnline(!server.online);
         else if (action === 2) server.losesAnswers = !server.losesAnswers;
         else if (action === 3) {
           // Killed: its drafts are on disk, the state is as old as its last save.
