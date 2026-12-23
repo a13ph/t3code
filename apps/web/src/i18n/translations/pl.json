@@ -13515,5 +13515,13 @@
   "c92bbabf1eecd3d7": "Prośby o dołączenie do T3 Connect",
   "af82430ae1f4707a": "Wyświetl powiadomienie, gdy maszyna poprosi o dołączenie. Zamknięcie powiadomienia lub odrzucenie prośby wycisza nowe powiadomienia na 24 godziny.",
   "01a419e11bbdf6df": "Dodaj maszynę",
-  "db97f5806fa2df30": "Zgłoszona nazwa"
+  "db97f5806fa2df30": "Zgłoszona nazwa",
+  "4262e136adffe0cf": "Cite on selection",
+  "5a0949b8981cfc6f": "Reset cite on selection to default",
+  "f3279a4a489c6601": "quote citation select highlight assistant text comment automatic instant",
+  "4b423b62819aed95": "Selecting assistant text with the mouse cites it and opens its comment. Selecting more text keeps a commented citation and drops an empty one.",
+  "c2bb15a03621b272": "Tak",
+  "b412e795b6e7bee2": "Nie",
+  "8c82d49bab8ce65c": "Wyjaśnij",
+  "64491d01a5e109b8": "Później"
 }

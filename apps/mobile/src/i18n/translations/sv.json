@@ -7333,5 +7333,9 @@
   "35191466396e93e0": ["+", ["percent"], " % nu"],
   "eb1790e015a8b351": ["+", ["percent"], " % Återställs strax"],
   "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]],
-  "69b9a667f6add019": ["Referens i ", ["source"]]
+  "69b9a667f6add019": ["Referens i ", ["source"]],
+  "c2bb15a03621b272": "Ja",
+  "b412e795b6e7bee2": "Nej",
+  "8c82d49bab8ce65c": "Förklara",
+  "64491d01a5e109b8": "Senare"
 }

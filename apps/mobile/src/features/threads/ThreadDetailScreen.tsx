@@ -252,6 +252,7 @@ import {
 } from "./ThreadComposer";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
+import { QuickAnswerProvider } from "../quick-answers/QuickAnswers";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadHasSubagents, useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
@@ -1683,22 +1684,24 @@ function ThreadDetailBody(
     !props.isSavingQueuedEdit &&
     !props.draftMode?.interactionLocked &&
     pendingSendOwnerKey !== props.composerDraftKey;
-  const handleCiteAssistantText = useStableCallback((citation: AssistantCitation) => {
-    if (!canCiteAssistantText || props.composerDraftKey === null) return;
-    const target = captureComposerDraftInsertion(props.composerDraftKey);
-    const prefix = target.start > 0 && !/\s/.test(target.text[target.start - 1]!) ? " " : "";
-    const value = `${prefix}${serializeAssistantCitation(citation)} `;
-    const text = target.text.slice(0, target.start) + value + target.text.slice(target.end);
-    if (!assistantCitationDraftWithinLimit(text)) {
-      Dialog.alert(
-        gt`Could not add quote`,
-        gt`This quote would make the message too long to send. Shorten the draft or select less text.`,
-      );
-      return;
-    }
-    insertComposerDraftText(props.composerDraftKey, value, target);
-    composerEditorRef.current?.focus();
-  });
+  const handleCiteAssistantText = useStableCallback(
+    (citation: AssistantCitation, options?: { readonly focus?: boolean }) => {
+      if (!canCiteAssistantText || props.composerDraftKey === null) return;
+      const target = captureComposerDraftInsertion(props.composerDraftKey);
+      const prefix = target.start > 0 && !/\s/.test(target.text[target.start - 1]!) ? " " : "";
+      const value = `${prefix}${serializeAssistantCitation(citation)} `;
+      const text = target.text.slice(0, target.start) + value + target.text.slice(target.end);
+      if (!assistantCitationDraftWithinLimit(text)) {
+        Dialog.alert(
+          gt`Could not add quote`,
+          gt`This quote would make the message too long to send. Shorten the draft or select less text.`,
+        );
+        return;
+      }
+      insertComposerDraftText(props.composerDraftKey, value, target);
+      if (options?.focus !== false) composerEditorRef.current?.focus();
+    },
+  );
 
   const handleUseArtifactTemplate = useStableCallback((template: CodexArtifactTemplate) => {
     const draftMessage =
@@ -1904,14 +1907,20 @@ function ThreadDetailBody(
             <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
               <ColumnWidth width={columnWidth}>
                 <McpServerIconsProvider environmentId={props.environmentId}>
-                  {props.selectedThreadFeed !== undefined ? (
-                    <ThreadFeed {...feedProps} feed={props.selectedThreadFeed} />
-                  ) : (
-                    <ThreadTimelineFeed
-                      {...feedProps}
-                      pendingCreationMessage={props.pendingCreationMessage ?? null}
-                    />
-                  )}
+                  <QuickAnswerProvider
+                    detailRef={props.selectedThreadDetailRef}
+                    draftKey={props.composerDraftKey}
+                    onCite={feedProps.onCiteAssistantText}
+                  >
+                    {props.selectedThreadFeed !== undefined ? (
+                      <ThreadFeed {...feedProps} feed={props.selectedThreadFeed} />
+                    ) : (
+                      <ThreadTimelineFeed
+                        {...feedProps}
+                        pendingCreationMessage={props.pendingCreationMessage ?? null}
+                      />
+                    )}
+                  </QuickAnswerProvider>
                 </McpServerIconsProvider>
               </ColumnWidth>
             </WorkspaceMutationIdProvider>

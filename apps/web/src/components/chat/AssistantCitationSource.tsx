@@ -1,13 +1,16 @@
 import type { LegendListRef } from "@legendapp/list/react";
 import type { AssistantCitation, MessageId, ScopedThreadRef } from "@t3tools/contracts";
 import { type M, useMessages, msg } from "gt-react";
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   resolveAssistantCitationRange,
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup } from "../ui/tooltip";
 import { observeResize } from "~/lib/observeResize";
+import type { CitedAssistantSpan } from "@t3tools/shared/assistantCitations";
+import { observeCitedSpans, type HoveredCitedSpan } from "./citedSpanHighlights";
 
 const CITATION_PULSE_DURATION_MS = 650;
 const CITATION_HIGHLIGHT_HOLD_MS = 1575;
@@ -361,6 +364,7 @@ export function AssistantCitationSource({
   itemKey,
   request,
   listRef,
+  citedSpans,
   children,
 }: {
   messageId: MessageId;
@@ -368,10 +372,24 @@ export function AssistantCitationSource({
   itemKey: string;
   request: AssistantCitationTarget | null;
   listRef: RefObject<LegendListRef | null>;
+  citedSpans?: ReadonlyArray<CitedAssistantSpan> | undefined;
   children: ReactNode;
 }) {
   const m = useMessages();
   const rootRef = useRef<HTMLDivElement>(null);
+  const [hoveredSpan, setHoveredSpan] = useState<HoveredCitedSpan | null>(null);
+  // Matched by message id alone, as the citation jump is.
+  const spans = citedSpans?.length ? JSON.stringify(citedSpans) : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paints the cited spans into this message's DOM through the CSS highlight registry
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || spans === null) return;
+    return observeCitedSpans(
+      root,
+      JSON.parse(spans) as ReadonlyArray<CitedAssistantSpan>,
+      setHoveredSpan,
+    );
+  }, [spans]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes this message's DOM for a citation reveal request and scrolls the LegendList to it
   useEffect(() => {
     const root = rootRef.current;
@@ -390,6 +408,13 @@ export function AssistantCitationSource({
       data-assistant-citation-thread={threadRef?.threadId}
     >
       {children}
+      {hoveredSpan ? (
+        <Tooltip open>
+          <TooltipPopup anchor={{ getBoundingClientRect: () => hoveredSpan.line }}>
+            <span className="whitespace-pre-line">{hoveredSpan.comments}</span>
+          </TooltipPopup>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }

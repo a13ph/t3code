@@ -22,6 +22,7 @@ import { Sheet } from "../../components/ui/Sheet";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { collectMobileAssistantTextSelectors } from "../../lib/assistantCitationSelection";
+import { QuickAnswerSourceContext, QuickAnswerText } from "../quick-answers/QuickAnswers";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
@@ -1502,6 +1503,14 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   } | null>(null);
   if (quoteSelection !== null && quoteSelection.markdown !== liveMarkdown) setQuoteSelection(null);
   const quoteChoices = quoteSelection?.selectors ?? [];
+  const { threadId, messageId } = props.citationSource ?? {};
+  const quickAnswerSource = useMemo(
+    () =>
+      threadId && messageId
+        ? { environmentId: props.environmentId, threadId, messageId, markdown: liveMarkdown }
+        : null,
+    [liveMarkdown, messageId, props.environmentId, threadId],
+  );
   const cite = ({ selector }: (typeof quoteChoices)[number]) => {
     if (!props.citationSource || !props.onCiteAssistantText) return;
     setQuoteSelection(null);
@@ -1529,7 +1538,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   };
 
   return (
-    <>
+    <QuickAnswerSourceContext value={quickAnswerSource}>
       <AssistantMarkdownBlocks
         markdown={liveMarkdown}
         onCopyThought={props.onCopyThought}
@@ -1594,7 +1603,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
           </ScrollView>
         </Sheet>
       ) : null}
-    </>
+    </QuickAnswerSourceContext>
   );
 });
 
@@ -1675,14 +1684,21 @@ function AssistantMarkdownBlocks(props: {
         ...props.linkHandlers,
         renderImage: props.renderImage,
       };
-      return props.readAloud ? (
-        <ReadAloudMarkdownText
+      const { readAloud } = props;
+      return (
+        <QuickAnswerText
           key={`markdown:${offset}`}
-          {...markdownProps}
-          readAloud={props.readAloud}
-        />
-      ) : (
-        <SelectableMarkdownText key={`markdown:${offset}`} {...markdownProps} />
+          path={`${props.citationPath ?? ""}${blockIndex}:${segmentIndex}`}
+          textProps={markdownProps}
+        >
+          {(textProps) =>
+            readAloud ? (
+              <ReadAloudMarkdownText {...textProps} readAloud={readAloud} />
+            ) : (
+              <SelectableMarkdownText {...textProps} />
+            )
+          }
+        </QuickAnswerText>
       );
     });
   });

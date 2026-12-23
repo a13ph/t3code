@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useClientSettings } from "~/hooks/useSettings";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import {
   captureAssistantTextSelection,
@@ -75,6 +76,13 @@ export function AssistantSelectionToolbar({
   const gt = useGT();
   const view = useOwnerWindow();
   const portalContainer = usePortalContainer();
+  const citeOnSelection = useClientSettings((settings) => settings.citeOnSelection);
+  const citeOnRelease = useEffectEvent(
+    (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) =>
+      citeOnSelection &&
+      citation.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH &&
+      onCite?.(citation, sourceAnchor) === true,
+  );
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     const toolbar = toolbarRef.current;
     if (!toolbar || event.isComposing || event.defaultPrevented) return;
@@ -141,7 +149,7 @@ export function AssistantSelectionToolbar({
   useEffect(() => {
     if (!viewport) return;
     const clear = () => setSelection(null);
-    const update = (release: SelectionPoint | null) => {
+    const update = (release: SelectionPoint | null, released: boolean) => {
       const nativeSelection = view.getSelection();
       const captured = captureAssistantTextSelection(viewport, nativeSelection);
       const messageId = captured?.source.dataset.assistantCitationSource;
@@ -201,14 +209,24 @@ export function AssistantSelectionToolbar({
         clear();
         return;
       }
+      const sourceAnchor = { source: captured.source, range: captured.range, viewport };
+      const citation: AssistantCitation = {
+        version: 1,
+        ...threadRef,
+        messageId: MessageId.make(messageId),
+        ...captured.selector,
+      };
+      // Only a mouse release cites at once. Keyboard and scroll-restored selections keep the
+      // toolbar, so extending a selection with Shift+arrows does not cite every step.
+      if (released && citeOnRelease(citation, sourceAnchor)) {
+        nativeSelection?.removeAllRanges();
+        actionsRef.current?.cancel();
+        clear();
+        return;
+      }
       setSelection({
-        sourceAnchor: { source: captured.source, range: captured.range, viewport },
-        citation: {
-          version: 1,
-          ...threadRef,
-          messageId: MessageId.make(messageId),
-          ...captured.selector,
-        },
+        sourceAnchor,
+        citation,
         placement: {
           bounds: viewportRect,
           selection: rect,

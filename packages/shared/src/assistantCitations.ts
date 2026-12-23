@@ -130,6 +130,68 @@ export function collectAssistantCitations(text: string) {
   return citations;
 }
 
+export const QUICK_ANSWERS = ["yes", "no", "explain", "later"] as const;
+export type QuickAnswer = (typeof QUICK_ANSWERS)[number];
+
+/** What a quick answer puts in the citation's comment, where it can also be typed. */
+export const QUICK_ANSWER_COMMENTS: Readonly<Record<QuickAnswer, string>> = {
+  yes: "+",
+  no: "-",
+  explain: "explain",
+  later: "later",
+};
+
+export function quickAnswerFromComment(comment: string | undefined): QuickAnswer | null {
+  const normalized = comment?.trim().toLowerCase();
+  if (normalized === "ok") return "yes";
+  return QUICK_ANSWERS.find((answer) => QUICK_ANSWER_COMMENTS[answer] === normalized) ?? null;
+}
+
+export interface CitedAssistantSpan {
+  readonly citation: AssistantCitation;
+  readonly comments: ReadonlyArray<string>;
+  /** The latest quick answer, or null once any citation of the span says something else. */
+  readonly answer: QuickAnswer | null;
+}
+
+/** Spans that sent messages cite, by the id of the response they quote. */
+export function collectCitedAssistantSpans(
+  messages: Iterable<string>,
+): ReadonlyMap<string, ReadonlyArray<CitedAssistantSpan>> {
+  const spans = new Map<
+    string,
+    { citation: AssistantCitation; comments: string[]; answer: QuickAnswer | null }
+  >();
+  for (const message of messages) {
+    for (const { citation } of collectAssistantCitations(message)) {
+      const key = JSON.stringify([
+        citation.environmentId,
+        citation.threadId,
+        citation.messageId,
+        citation.text,
+        citation.start,
+        citation.end,
+        citation.prefix,
+        citation.suffix,
+      ]);
+      const answer = quickAnswerFromComment(citation.comment);
+      const known = spans.get(key);
+      const span = known ?? { citation, comments: [], answer };
+      const comment = citation.comment?.trim();
+      if (comment && !span.comments.includes(comment)) span.comments.push(comment);
+      if (known) span.answer &&= answer;
+      spans.set(key, span);
+    }
+  }
+  const byMessage = new Map<string, CitedAssistantSpan[]>();
+  for (const span of spans.values()) {
+    const list = byMessage.get(span.citation.messageId) ?? [];
+    list.push(span);
+    byMessage.set(span.citation.messageId, list);
+  }
+  return byMessage;
+}
+
 export function assistantCitationsToPlainText(prompt: string): string {
   return prompt.replace(CITATION_LINK, (source: string, href: string) => {
     const citation = parseAssistantCitationHref(href);

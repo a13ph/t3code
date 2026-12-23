@@ -11981,5 +11981,13 @@
   "c92bbabf1eecd3d7": "T3 Connect 참여 요청",
   "af82430ae1f4707a": "기기가 참여를 요청하면 알림을 표시합니다. 알림을 닫거나 요청을 거부하면 24시간 동안 새 알림이 표시되지 않습니다.",
   "01a419e11bbdf6df": "기기 추가",
-  "db97f5806fa2df30": "기기에서 알린 이름"
+  "db97f5806fa2df30": "기기에서 알린 이름",
+  "4262e136adffe0cf": "Cite on selection",
+  "5a0949b8981cfc6f": "Reset cite on selection to default",
+  "f3279a4a489c6601": "quote citation select highlight assistant text comment automatic instant",
+  "4b423b62819aed95": "Selecting assistant text with the mouse cites it and opens its comment. Selecting more text keeps a commented citation and drops an empty one.",
+  "c2bb15a03621b272": "예",
+  "b412e795b6e7bee2": "아니요",
+  "8c82d49bab8ce65c": "설명",
+  "64491d01a5e109b8": "나중에"
 }

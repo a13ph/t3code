@@ -52,8 +52,11 @@ const EMPTY_RESPONDING_REQUEST_IDS: TimelineRowSharedState["respondingRequestIds
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
+import { useStableCitedSpans } from "./citedSpanHighlights";
+import { QuickAnswerMarks } from "./QuickAnswerMarks";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import {
+  type ComponentProps,
   memo,
   use,
   useContext,
@@ -277,6 +280,9 @@ interface MessagesTimelineProps {
     citation: AssistantCitation,
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
+  onQuickAnswer?: ComponentProps<typeof QuickAnswerMarks>["onAnswer"];
+  /** The citations in the unsent draft, painted like the sent ones. */
+  draftCitations?: string;
   getShortcutContext?: (target?: EventTarget | null) => ShortcutMatchContext;
   onAskAssistantTextInSideChat?: (citation: AssistantCitation) => boolean;
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
@@ -423,6 +429,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   citationRequest = null,
   citationHistory = CITED_HISTORY_LOADING,
   onCiteAssistantText,
+  onQuickAnswer,
+  draftCitations,
   getShortcutContext,
   onAskAssistantTextInSideChat,
   onReplyToResponse,
@@ -799,6 +807,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     revealedMessageId,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
+  const citedSpans = useStableCitedSpans(timelineEntries, draftCitations);
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
@@ -1513,6 +1522,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     canOperateThread,
     onRespondToApproval,
     citationRequest: readyCitationRequest,
+    citedSpans,
     onReplyToResponse,
     listRef,
     timestampFormat,
@@ -1932,6 +1942,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
                   ? { onAskInSideChat: onAskAssistantTextInSideChat }
                   : {})}
                 {...(readFromHere ? { readFromHere } : {})}
+              />
+            ) : null}
+            {onCiteAssistantText && onQuickAnswer && citationThreadRef ? (
+              <QuickAnswerMarks
+                viewport={timelineViewportElement}
+                threadRef={citationThreadRef}
+                onCite={onCiteAssistantText}
+                onAnswer={onQuickAnswer}
               />
             ) : null}
             <LegendList<MessagesTimelineRow>
