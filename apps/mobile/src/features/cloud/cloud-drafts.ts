@@ -7,6 +7,7 @@ import { msg, plural, part } from "gt-react-native";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { markedTextEnglish, type MarkedText } from "@t3tools/client-runtime/errors";
+import { withoutThreadDraftSync } from "../../state/thread-draft-sync";
 import { archiveCloudComposerDrafts } from "../../state/use-composer-drafts";
 
 export class CloudDraftArchiveError extends Schema.TaggedError<CloudDraftArchiveError>()(
@@ -42,13 +43,15 @@ export const removeCloudEnvironments = createRuntimeCommand(connectionAtomRuntim
       [...entries.values()].filter(removedWithRelay).map((entry) => entry.target.environmentId),
     );
     // Backup failure must retain local file owners so a later sign-in can retry.
-    yield* Effect.tryPromise({
+    const shareAgain = yield* Effect.tryPromise({
       // Resolve draft owners against every environment, not just the removed ones.
       try: () =>
-        archiveCloudComposerDrafts(
-          accountId,
-          environmentIds,
-          [...entries.values()].map((entry) => entry.target.environmentId),
+        withoutThreadDraftSync(environmentIds, () =>
+          archiveCloudComposerDrafts(
+            accountId,
+            environmentIds,
+            [...entries.values()].map((entry) => entry.target.environmentId),
+          ),
         ),
       catch: (cause) =>
         new CloudDraftArchiveError({
@@ -57,6 +60,6 @@ export const removeCloudEnvironments = createRuntimeCommand(connectionAtomRuntim
           cause,
         }),
     });
-    yield* registry.removeRelayEnvironments();
+    yield* registry.removeRelayEnvironments().pipe(Effect.onError(() => Effect.sync(shareAgain)));
   }),
 });
