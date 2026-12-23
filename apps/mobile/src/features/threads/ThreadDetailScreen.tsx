@@ -1910,7 +1910,7 @@ function ThreadDetailBody(
                   <QuickAnswerProvider
                     detailRef={props.selectedThreadDetailRef}
                     draftKey={props.composerDraftKey}
-                    onCite={feedProps.onCiteAssistantText}
+                    onCite={canCiteAssistantText ? handleCiteAssistantText : undefined}
                   >
                     {props.selectedThreadFeed !== undefined ? (
                       <ThreadFeed {...feedProps} feed={props.selectedThreadFeed} />

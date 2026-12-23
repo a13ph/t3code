@@ -1,3 +1,5 @@
+import "~/index.css";
+
 import { type AssistantCitation, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { QuickAnswer } from "@t3tools/shared/assistantCitations";
 import { useState } from "react";

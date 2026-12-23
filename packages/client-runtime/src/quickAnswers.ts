@@ -17,7 +17,7 @@ export const QUICK_ANSWER_GLYPHS: Readonly<Record<QuickAnswer, string>> = {
   later: "\u203A",
 };
 
-export const QUICK_ANSWER_LABELS: Readonly<Record<QuickAnswer, Msg>> = {
+export const QUICK_ANSWER_LABELS: Readonly<Record<QuickAnswer, string | Msg>> = {
   yes: msg({ context: "quick answer to one item of a reply" })`Yes`,
   no: msg({ context: "quick answer to one item of a reply" })`No`,
   explain: msg({ context: "quick answer to one item of a reply" })`Explain`,

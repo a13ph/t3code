@@ -15,6 +15,7 @@ import {
 } from "../../lib/quickAnswerItems";
 import { cn } from "../../lib/utils";
 import { usePortalContainer } from "../ui/portal-container";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const OPEN_DELAY_MS = 120;
 const CLOSE_DELAY_MS = 160;
@@ -221,6 +222,7 @@ export function QuickAnswerMarks({
     );
   };
   const { box, center, marks, cite } = layoutMarks(open, view);
+  const citeLabel = gt({ context: "verb, button that quotes the selected text" })`Cite`;
 
   return createPortal(
     <div
@@ -242,19 +244,24 @@ export function QuickAnswerMarks({
       }}
     >
       {QUICK_ANSWERS.map((answer) => (
-        <button
+        <SharedTooltipTrigger
           key={answer}
-          type="button"
-          title={m(QUICK_ANSWER_LABELS[answer])}
-          aria-label={m(QUICK_ANSWER_LABELS[answer])}
-          data-quick-answer={answer}
-          className={cn(
-            "group absolute inset-0 cursor-pointer font-extrabold outline-none",
-            open.touch ? "text-xl" : "text-[11px]",
-            MARK_COLORS[answer],
-          )}
-          style={{ clipPath: `polygon(${center}, ${marks[answer].area})` }}
-          onClick={() => act((citation) => onAnswer(citation, answer))}
+          label={m(QUICK_ANSWER_LABELS[answer])}
+          className="pointer-events-none"
+          render={
+            <button
+              type="button"
+              aria-label={m(QUICK_ANSWER_LABELS[answer])}
+              data-quick-answer={answer}
+              className={cn(
+                "group absolute inset-0 cursor-pointer font-extrabold outline-none",
+                open.touch ? "text-xl" : "text-2xs",
+                MARK_COLORS[answer],
+              )}
+              style={{ clipPath: `polygon(${center}, ${marks[answer].area})` }}
+              onClick={() => act((citation) => onAnswer(citation, answer))}
+            />
+          }
         >
           <span
             aria-hidden="true"
@@ -263,19 +270,26 @@ export function QuickAnswerMarks({
           >
             {QUICK_ANSWER_GLYPHS[answer]}
           </span>
-        </button>
+        </SharedTooltipTrigger>
       ))}
-      <button
-        type="button"
-        title={gt({ context: "verb, button that quotes the selected text" })`Cite`}
-        aria-label={gt({ context: "verb, button that quotes the selected text" })`Cite`}
-        data-quick-answer="cite"
-        className="absolute grid cursor-pointer place-items-center text-muted-foreground outline-none"
-        style={{ ...cite, left: cite.left - box.left, top: cite.top - box.top }}
-        onClick={() => act(onCite)}
+      <SharedTooltipTrigger
+        label={citeLabel}
+        className="pointer-events-none"
+        // Above the whole control, clear of the upper mark.
+        sideOffset={cite.top - box.top + 4}
+        render={
+          <button
+            type="button"
+            aria-label={citeLabel}
+            data-quick-answer="cite"
+            className="absolute grid cursor-pointer place-items-center text-muted-foreground outline-none"
+            style={{ ...cite, left: cite.left - box.left, top: cite.top - box.top }}
+            onClick={() => act(onCite)}
+          />
+        }
       >
         {open.touch ? <QuoteIcon aria-hidden="true" className="size-4" /> : null}
-      </button>
+      </SharedTooltipTrigger>
     </div>,
     portalContainer ?? view.document.body,
   );
