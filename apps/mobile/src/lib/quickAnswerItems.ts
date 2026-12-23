@@ -15,13 +15,13 @@ const RECOGNIZABLE_START = 16;
 
 interface QuickAnswerTap {
   readonly selector: AssistantTextSelector;
-  /** The item's number, a bullet, or a paragraph sign. */
+  /** The item's number, a bullet, or a paragraph sign for a block without either. */
   readonly label: string;
 }
 
 /**
- * The item whose number or bullet, or the paragraph whose first word, was tapped. A tap in the gutter beside a line reports the
- * line's first character, so that is where a list item's marker is.
+ * The item whose number or bullet, or the block whose first word, was tapped. A tap in the gutter
+ * beside a line reports the line's first character, so that is where a list item's marker is.
  */
 export function findTappedQuickAnswerItem({
   markdown,
@@ -66,6 +66,31 @@ export function findTappedQuickAnswerItem({
       return context.endsWith(wanted) || (context !== "" && wanted.endsWith(context));
     }) ?? choices[0]
   )?.selector;
+  return selector ? { selector, label: item.label } : null;
+}
+
+/** The tapped code block, as selecting all of its code cites it. */
+export function findTappedCodeBlock({
+  markdown,
+  segment,
+  path,
+  code,
+  m,
+}: {
+  readonly markdown: string;
+  readonly segment: string;
+  readonly path: string;
+  readonly code: string;
+  readonly m?: M;
+}): QuickAnswerTap | null {
+  const wanted = normalize(code);
+  const item = collectCitationItems(segment).find(
+    ({ text, markerEnd }) => markerEnd === -1 && normalize(text) === wanted,
+  );
+  if (!item) return null;
+  const text = item.text.trim();
+  if (text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) return null;
+  const selector = collectMobileAssistantTextSelectors(markdown, path, text, m)[0]?.selector;
   return selector ? { selector, label: item.label } : null;
 }
 

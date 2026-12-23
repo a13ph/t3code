@@ -107,6 +107,8 @@ export interface SelectableMarkdownTextProps {
   }) => void;
   /** A tap on plain text; links, images, checkboxes, and table cells keep their taps. */
   readonly onTextPress?: (event: import("react-native-enriched-markdown").TextPressEvent) => void;
+  /** A tap on a code block, outside its header's buttons. */
+  readonly onCodePress?: (code: string) => void;
   /** Ranges of the text the view shows, painted behind it; see `onRenderedTextChange`. */
   readonly highlights?: ReadonlyArray<import("react-native-enriched-markdown").TextHighlight>;
   readonly onRenderedTextChange?: (
