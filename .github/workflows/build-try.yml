@@ -1,0 +1,64 @@
+name: Windows server for a browser try
+
+# Builds the Windows x64 server program and the web client of a build/** branch
+# as one artifact, without an installer or a release. Unpacked over the upstream
+# server archive of the same version, they run the branch in a browser.
+
+on:
+  push:
+    branches: ["build/**"]
+
+concurrency:
+  group: build-try-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Server program and web client
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - uses: ./.github/actions/setup-ci-deps
+
+      - name: Build the web client and the server bundle
+        run: vp run --filter t3 build
+
+      # build-exe embeds the Windows Node.js of the version package.json names,
+      # as release-desktop.yml does for its cross-target builds.
+      - name: Fetch the Windows Node.js
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.engines.node' package.json)"
+          name="node-v$version-win-x64"
+          dir="$RUNNER_TEMP/node-download"
+          dest="$HOME/.cache/tsdown/node/v$version/win-x64"
+          mkdir -p "$dir" "$dest"
+          fetch=(curl -fsSL --retry 5 --retry-all-errors --connect-timeout 10)
+          "${fetch[@]}" -o "$dir/$name.zip" "https://nodejs.org/dist/v$version/$name.zip"
+          "${fetch[@]}" -o "$dir/SHASUMS256.txt" "https://nodejs.org/dist/v$version/SHASUMS256.txt"
+          (cd "$dir" && grep " $name.zip\$" SHASUMS256.txt | sha256sum -c -)
+          unzip -p "$dir/$name.zip" "$name/node.exe" > "$dest/node.exe"
+
+      - name: Build the server program
+        run: node apps/server/scripts/cli.ts build-exe --verbose --target win-x64
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: win-x64-server
+          path: |
+            apps/server/dist-exe
+            apps/server/dist/client
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
