@@ -15,12 +15,12 @@ const RECOGNIZABLE_START = 16;
 
 interface QuickAnswerTap {
   readonly selector: AssistantTextSelector;
-  /** The item's number, or a bullet. */
+  /** The item's number, a bullet, or a paragraph sign. */
   readonly label: string;
 }
 
 /**
- * The item whose number or bullet was tapped. A tap in the gutter beside a line reports the
+ * The item whose number or bullet, or the paragraph whose first word, was tapped. A tap in the gutter beside a line reports the
  * line's first character, so that is where a list item's marker is.
  */
 export function findTappedQuickAnswerItem({

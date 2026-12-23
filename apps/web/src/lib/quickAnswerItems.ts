@@ -5,6 +5,10 @@ import { captureAssistantTextSelection, readAssistantText } from "./assistantTex
 const SOURCE_SELECTOR = "[data-assistant-citation-source]";
 const BULLET_STYLES = new Set(["disc", "circle", "square"]);
 
+/** Room a paragraph's marks take beside its text. */
+const PARAGRAPH_MARKER_WIDTH = 8;
+const PARAGRAPH_MARKER_GAP = 13;
+
 const isText = (node: Node): node is Text => node.nodeType === Node.TEXT_NODE;
 
 /** A number or bullet of a reply in viewport coordinates; `textLeft` is where its text starts. */
@@ -14,9 +18,11 @@ export interface QuickAnswerMarker {
   readonly top: number;
   readonly bottom: number;
   readonly textLeft: number;
+  /** The box of a plain paragraph, whose marks stand beside it for want of a marker. */
+  readonly paragraph?: DOMRect;
 }
 
-/** A bullet, a numbered line, a numbered heading, or a paragraph that opens with a bold number. */
+/** A bullet, a numbered line, a numbered heading, or a paragraph. */
 export function findQuickAnswerItem(target: Element, clientY: number): HTMLElement | null {
   const source = target.closest<HTMLElement>(SOURCE_SELECTOR);
   if (!source) return null;
@@ -107,6 +113,34 @@ function listMarker(item: HTMLElement, line: DOMRect): QuickAnswerMarker | null 
   return { left: right - width, right, top, bottom, textLeft };
 }
 
+function paragraphMarker(item: HTMLElement, first: Node): QuickAnswerMarker | null {
+  if (getComputedStyle(item).direction === "rtl") return null;
+  const line = isText(first) ? textRect(first, 0, first.length) : null;
+  const paragraph = item.getBoundingClientRect();
+  const top = line?.top ?? paragraph.top;
+  const right = paragraph.left - PARAGRAPH_MARKER_GAP;
+  return {
+    left: right - PARAGRAPH_MARKER_WIDTH,
+    right,
+    top,
+    bottom: line?.bottom ?? Math.min(paragraph.bottom, top + 22),
+    textLeft: paragraph.left,
+    paragraph,
+  };
+}
+
+/** The bold number that opens a paragraph; plain prose can open with a number of its own. */
+function boldLead(item: HTMLElement): Node | null {
+  const lead = item.querySelector("strong");
+  if (!lead?.firstChild) return null;
+  const before = item.ownerDocument.createRange();
+  before.setStart(item, 0);
+  before.setEndBefore(lead);
+  return /^\s*(?:\p{Extended_Pictographic}\uFE0F?)?\s*$/u.test(before.toString())
+    ? lead.firstChild
+    : null;
+}
+
 export function measureQuickAnswerMarker(item: HTMLElement): QuickAnswerMarker | null {
   const source = item.closest<HTMLElement>(SOURCE_SELECTOR);
   const first = source && itemChunks(source, item)[0]?.node;
@@ -115,21 +149,11 @@ export function measureQuickAnswerMarker(item: HTMLElement): QuickAnswerMarker |
     const line = isText(first) ? textRect(first, 0, first.length) : first.getBoundingClientRect();
     return line && listMarker(item, line);
   }
-  let node: Node = first;
-  if (item.matches("p")) {
-    // Plain prose can open with a number too; only a bold one is a section's.
-    const lead = item.querySelector("strong");
-    const before = item.ownerDocument.createRange();
-    if (!lead?.firstChild) return null;
-    before.setStart(item, 0);
-    before.setEndBefore(lead);
-    if (!/^\s*(?:\p{Extended_Pictographic}\uFE0F?)?\s*$/u.test(before.toString())) return null;
-    node = lead.firstChild;
-  }
-  if (!isText(node)) return null;
-  const text = node;
-  const number = findSectionNumber(text.data);
-  const rect = number && textRect(text, number.start, number.end);
+  const isParagraph = item.matches("p");
+  const text = isParagraph ? boldLead(item) : first;
+  const number = text && isText(text) ? findSectionNumber(text.data) : null;
+  if (!text || !isText(text) || !number) return isParagraph ? paragraphMarker(item, first) : null;
+  const rect = textRect(text, number.start, number.end);
   if (!rect) return null;
   const rest = text.data.slice(number.end);
   const gap = rest.length - rest.trimStart().length;

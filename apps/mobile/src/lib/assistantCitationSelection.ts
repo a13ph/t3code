@@ -72,9 +72,9 @@ function citationText(markdown: string): string {
 }
 
 /**
- * The bullets, numbered lines and numbered sections of a reply, each with its own text and no
- * nested list. `markerEnd` is where a number written in the text ends; a list draws its markers
- * beside the text.
+ * The bullets, numbered lines, numbered sections and paragraphs of a reply, each with its own
+ * text and no nested list. `markerEnd` is where a number written in the text ends; a list draws
+ * its markers beside the text, and a plain paragraph has its first word for one.
  */
 export function collectCitationItems(markdown: string) {
   const { root, textOf } = parseCitationDocument(markdown);
@@ -115,7 +115,13 @@ export function collectCitationItems(markdown: string) {
       const marked =
         first?.type === "text" && /^\p{Extended_Pictographic}\uFE0F?\s*$/u.test(first.value);
       const lead = marked ? second : first;
-      if (lead?.type === "strong" && findSectionNumber(textOf(lead))) addSection(node);
+      if (lead?.type === "strong" && findSectionNumber(textOf(lead))) {
+        addSection(node);
+      } else {
+        const text = textOf(node);
+        const word = /^\s*\S+/.exec(text)?.[0].length ?? 0;
+        if (word > 0) items.push({ text, label: "\u00b6", markerEnd: Math.max(word - 1, 2) });
+      }
     } else if (node.type === "root" || node.type === "blockquote") {
       for (const child of node.children) visit(child);
     }
