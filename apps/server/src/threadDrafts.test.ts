@@ -1,9 +1,11 @@
 import { assert, it } from "@effect/vitest";
 import { ComposerContextId, OrchestrationMessageContext, ThreadId } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -48,7 +50,10 @@ it.layer(layer)("ThreadDrafts", (it) => {
         edit: edit(),
         text: "one three",
       });
-      assert.deepStrictEqual(stale, { accepted: false, draft: second.draft });
+      const { history, startedAt, ...refusal } = stale;
+      assert.deepStrictEqual(refusal, { accepted: false, draft: second.draft });
+      assert.strictEqual(history?.newest, second.draft.revision);
+      assert.strictEqual(history?.starts.at(-1)?.startedAt, startedAt);
 
       // A put repeated after its answer was lost is no conflict and no change.
       const repeated = yield* drafts.put({
@@ -223,8 +228,82 @@ it.effect("goes on after a draft or a read that fails", () =>
       edit: edit(),
       text: "b",
     });
-    assert.deepStrictEqual(yield* Fiber.join(seen), [{ drafts: [] }, { drafts: [saved.draft] }]);
+    const items = yield* Fiber.join(seen);
+    assert.deepStrictEqual(items[0]?.drafts, []);
+    assert.deepStrictEqual(items[1], { drafts: [saved.draft] });
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("tells which revisions a database put back from a copy lacks", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("restored");
+    const start = Layer.build(ThreadDrafts.layer).pipe(
+      Effect.map((context) => Context.get(context, ThreadDrafts.ThreadDrafts)),
+    );
+    const historyOf = (drafts: ThreadDrafts.ThreadDrafts["Service"]) =>
+      drafts.changes(0).pipe(
+        Stream.runHead,
+        Effect.map((item) => Option.getOrThrow(item).history!),
+      );
+    const isLost = (
+      { newest, starts }: Effect.Success<ReturnType<typeof historyOf>>,
+      revision: number,
+    ) =>
+      revision > newest ||
+      starts.some((known) => known.newest < revision && revision < known.startedAt);
+
+    yield* TestClock.adjust("1 hour");
+    const before = yield* start;
+    const kept = yield* before.put({ threadId, baseRevision: 0, edit: edit(), text: "kept" });
+    const [copy] = yield* sql<{ readonly revision: number }>`SELECT * FROM fork_thread_drafts`;
+    yield* TestClock.adjust("1 hour");
+    const lost = yield* before.put({
+      threadId,
+      baseRevision: kept.draft.revision,
+      edit: edit(),
+      text: "kept and lost",
+    });
+    assert.isFalse(isLost(yield* historyOf(before), lost.draft.revision));
+
+    yield* sql`UPDATE fork_thread_drafts SET text = 'kept', revision = ${copy!.revision}`;
+    yield* TestClock.adjust("1 hour");
+    const after = yield* start;
+    const next = yield* after.put({
+      threadId,
+      baseRevision: kept.draft.revision,
+      edit: edit(),
+      text: "kept and new",
+    });
+    assert.isTrue(next.accepted);
+    const stale = yield* after.put({
+      threadId,
+      baseRevision: lost.draft.revision,
+      edit: edit(),
+      text: "kept and lost!",
+    });
+    // Two more starts, one with nothing saved since: what was lost stays named.
+    yield* start;
+    const last = yield* start;
+    for (const history of [yield* historyOf(after), stale.history!, yield* historyOf(last)]) {
+      assert.isFalse(isLost(history, kept.draft.revision));
+      assert.isTrue(isLost(history, lost.draft.revision));
+      assert.isFalse(isLost(history, next.draft.revision));
+    }
+    assert.lengthOf((yield* historyOf(last)).starts, 3);
+
+    // As when the thread with the newest draft is deleted.
+    yield* sql`DELETE FROM fork_thread_drafts`;
+    const emptied = yield* start;
+    const { starts } = yield* historyOf(emptied);
+    const { startedAt } = yield* emptied.put({
+      threadId,
+      baseRevision: 0,
+      edit: edit(),
+      text: "after",
+    });
+    assert.strictEqual(starts.at(-1)?.startedAt, startedAt);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("drops drafts of deleted threads and long empty ones when the server starts", () =>
