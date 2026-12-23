@@ -6,6 +6,7 @@ import {
   type ServerConfig,
   type ThreadDraft,
   ThreadDraftEdit,
+  type ThreadDraftHistory,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -48,7 +49,14 @@ const RETRY_MAX_MS = 60_000;
 /** Every draft the server sent since the subscription began, newest revision per thread. */
 interface LiveThreadDrafts {
   readonly drafts: ReadonlyMap<string, ThreadDraft>;
+  /** A new object after each reconnect. */
+  readonly history?: ThreadDraftHistory;
 }
+
+/** True for a revision the server lost when its database was put back from an older copy. */
+const isLost = ({ newest, starts }: ThreadDraftHistory, revision: number): boolean =>
+  revision > newest ||
+  starts.some((start) => start.newest < revision && revision < start.startedAt);
 
 export function createThreadDraftAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
@@ -63,10 +71,15 @@ export function createThreadDraftAtoms<R, E>(
         stream.pipe(
           Stream.scan(
             (): LiveThreadDrafts => ({ drafts: new Map() }),
-            (previous, { drafts }) => {
-              const next = new Map(previous.drafts);
+            (previous, { drafts, history }) => {
+              const next = new Map(
+                [...previous.drafts].filter(
+                  ([, { revision }]) => history === undefined || !isLost(history, revision),
+                ),
+              );
               for (const draft of drafts) next.set(draft.threadId, draft);
-              return { drafts: next };
+              const known = history ?? previous.history;
+              return { drafts: next, ...(known === undefined ? {} : { history: known }) };
             },
           ),
           // The scan's own first value says nothing about the server.
@@ -122,6 +135,8 @@ const SavedState = Schema.Struct({
   version: Schema.Literal(1),
   cursors: Schema.Record(Schema.String, Schema.Int),
   ...SavedKnown,
+  /** The texts here that differ from their base, so a later change made without this sync shows. */
+  edited: Schema.Record(Schema.String, Schema.String),
   released: Schema.Struct(SavedKnown),
 });
 const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(SavedState));
@@ -169,6 +184,10 @@ interface Known {
 interface Environment {
   /** Null until the server's first answer, before which nothing is pushed. */
   drafts: ReadonlyMap<string, ThreadDraft> | null;
+  /** The newest revision in an answer to an edit; a history read before it lacks that one. */
+  answered: { readonly startedAt: number; readonly revision: number };
+  /** Whether the server was asked for the drafts after a cursor only. */
+  isPartial: boolean;
   readonly sending: Set<string>;
   /** Drafts whose last edit did not reach the server; `retry` sends them again. */
   readonly failed: Set<string>;
@@ -215,6 +234,8 @@ export function startThreadDraftSync<R, E>(
   const releasedKnown: Known = { bases: new Map(), unanswered: new Map() };
   const lastShown = new Map<string, Shown>();
   const cursors = new Map<string, number>();
+  /** Drafts whose length was reported already. */
+  const tooLong = new Set<string>();
   let editCount = 0;
   let editedAt = Number.NEGATIVE_INFINITY;
   let loaded = false;
@@ -251,10 +272,16 @@ export function startThreadDraftSync<R, E>(
       bases: Object.fromEntries([...part.bases].filter(([, base]) => !isEmptyDraftContent(base))),
       unanswered: Object.fromEntries(part.unanswered),
     });
+    const edited: Record<string, string> = {};
+    for (const [key, base] of bases) {
+      const local = isEmptyDraftContent(base) ? null : readShared(key);
+      if (local !== null && !sameDraftContent(local, base.local ?? base)) edited[key] = local.text;
+    }
     const state = encodeState({
       version: 1,
       cursors: Object.fromEntries(cursors),
       ...savedKnown(known),
+      edited,
       released: savedKnown(releasedKnown),
     });
     const isSaved = await storage.save(state);
@@ -293,6 +320,46 @@ export function startThreadDraftSync<R, E>(
       }
     }
     scheduleSave();
+  };
+
+  /**
+   * Drops what was agreed on at revisions the server lost. What it has now does not follow from
+   * them, so a text that differs is joined with it instead of being taken for older or newer.
+   * True when this device's drafts must be looked at again.
+   */
+  const dropLost = (
+    environmentId: EnvironmentId,
+    environment: Environment,
+    history: ThreadDraftHistory,
+  ): boolean => {
+    const { startedAt, revision: answered } = environment.answered;
+    const isSameStart = history.starts.at(-1)?.startedAt === startedAt;
+    const newest = isSameStart ? Math.max(history.newest, answered) : history.newest;
+    const known = { ...history, newest };
+    let isBehind = isLost(known, cursors.get(environmentId) ?? 0);
+    for (const [key, base] of bases) {
+      if (!key.startsWith(`${environmentId}:`) || !isLost(known, base.revision)) continue;
+      bases.delete(key);
+      lastShown.delete(key);
+      isBehind = true;
+    }
+    if (environment.drafts !== null) {
+      environment.drafts = new Map(
+        [...environment.drafts].filter(([, { revision }]) => !isLost(known, revision)),
+      );
+    }
+    if (!isBehind) return false;
+    cursors.delete(environmentId);
+    scheduleSave();
+    if (!environment.isPartial) return true;
+    environment.isPartial = false;
+    // A draft that is older again than the cursor was not sent, so all are asked for.
+    void Promise.resolve().then(() => {
+      if (disposed || environments.get(environmentId) !== environment) return;
+      stopEnvironment(environmentId);
+      startEnvironment(environmentId);
+    });
+    return true;
   };
 
   /** Moves what is known about these servers' drafts, where `isKept` holds, and drops the rest. */
@@ -354,7 +421,8 @@ export function startThreadDraftSync<R, E>(
     const fromShown = changedLetters(local.text, shown.content.text);
     // Cutting the new text short is an edit of it, however little of it stays.
     const isCut = fromShown === shown.content.text.length - local.text.length;
-    const isNearBefore = !isEmptyDraftContent(shown.before) && fromBefore <= LATE_EDIT_LETTERS;
+    // In a composer that was empty, only a single letter is more likely a key than such a cut.
+    const isNearBefore = fromBefore <= (isEmptyDraftContent(shown.before) ? 1 : LATE_EDIT_LETTERS);
     return fromBefore < fromShown && (isNearBefore || !isCut) ? shown.base : undefined;
   };
 
@@ -377,7 +445,13 @@ export function startThreadDraftSync<R, E>(
     base: Base,
   ) => {
     const ref = parseScopedThreadKey(key);
-    if (!ref || local.text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) return;
+    if (!ref) return;
+    if (local.text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+      if (!tooLong.has(key)) console.warn("[thread-drafts] too long to be shared", ref.threadId);
+      tooLong.add(key);
+      return;
+    }
+    tooLong.delete(key);
     // A chip this app cannot hold keeps the record the server already has for it.
     const content = isEmptyDraftContent(local)
       ? EMPTY_DRAFT_CONTENT
@@ -393,6 +467,8 @@ export function startThreadDraftSync<R, E>(
     else if (earlier.length >= MAX_UNANSWERED) earlier.splice(1, 1);
     const edit = { client: clientId, edit: isRepeat ? last.edit : (editCount += 1) };
     setUnanswered(key, [...earlier, { ...saved, ...edit }]);
+    // Saved at once: an app killed before it would take the empty composer for a lost draft.
+    if (isEmptyDraftContent(local)) void save();
 
     environment.sending.add(key);
     const result = await runAtomCommand(
@@ -416,24 +492,33 @@ export function startThreadDraftSync<R, E>(
     // An answer to a stopped environment counts as lost; the draft's `edits` settle it.
     if (disposed || environments.get(environmentId) !== environment) return;
     if (AsyncResult.isFailure(result)) {
+      if (environment.retryDelay === RETRY_MIN_MS) {
+        console.warn("[thread-drafts] could not send a draft, trying again", result.cause);
+      }
       // Also after a refusal: a failed lookup of the session's permissions looks the same.
       retryLater(environmentId, environment, key);
       return;
     }
     environment.retryDelay = RETRY_MIN_MS;
-    const { accepted, draft } = result.value;
+    const { accepted, draft, startedAt, history } = result.value;
+    const { answered } = environment;
+    if (startedAt !== answered.startedAt || draft.revision > answered.revision) {
+      environment.answered = { startedAt, revision: draft.revision };
+    }
     if (accepted) {
       setUnanswered(key, []);
       setBase(key, { ...saved, revision: draft.revision });
     } else {
       if (!isSavedIn(draft, edit)) setUnanswered(key, earlier);
+      if (history !== undefined) dropLost(environmentId, environment, history);
       const known = environment.drafts?.get(draft.threadId);
       const isRestored = draft.revision <= base.revision;
       if (isRestored || !known || known.revision < draft.revision) {
         environment.drafts = new Map(environment.drafts).set(draft.threadId, draft);
       }
       // The server went back to an older copy of its data, so this device's draft is newer.
-      if (isRestored) setBase(key, { ...contentOf(draft), revision: draft.revision });
+      if (isRestored && bases.has(key))
+        setBase(key, { ...contentOf(draft), revision: draft.revision });
     }
     syncDraft(environmentId, environment, key);
   };
@@ -528,6 +613,8 @@ export function startThreadDraftSync<R, E>(
   const startEnvironment = (environmentId: EnvironmentId) => {
     const environment: Environment = {
       drafts: null,
+      answered: { startedAt: 0, revision: 0 },
+      isPartial: cursors.has(environmentId),
       sending: new Set(),
       failed: new Set(),
       retry: undefined,
@@ -546,6 +633,10 @@ export function startThreadDraftSync<R, E>(
       (result) => {
         const live = Option.getOrUndefined(AsyncResult.value(result));
         if (live === undefined || live === last) return;
+        const hasLost =
+          live.history !== undefined &&
+          live.history !== last?.history &&
+          dropLost(environmentId, environment, live.history);
         last = live;
         const previous = environment.drafts;
         // A refused push can have brought a newer revision than the stream has so far.
@@ -554,7 +645,7 @@ export function startThreadDraftSync<R, E>(
           if (draft.revision > (drafts.get(threadId)?.revision ?? 0)) drafts.set(threadId, draft);
         }
         environment.drafts = drafts;
-        const isFirst = previous === null || environment.failed.size > 0;
+        const isFirst = previous === null || hasLost || environment.failed.size > 0;
         // The server also answers after a reconnect, so edits made meanwhile go now.
         clearTimeout(environment.retry);
         environment.retry = undefined;
@@ -614,6 +705,18 @@ export function startThreadDraftSync<R, E>(
         for (const [key, edits] of Object.entries(saved.unanswered)) {
           part.unanswered.set(key, edits);
         }
+      }
+      for (const [key, base] of bases) {
+        const local = readShared(key);
+        const { text } = base.local ?? base;
+        if (local === null || local.text === state.value.edited[key]) continue;
+        const isAddition = changedLetters(text, local.text) === local.text.length - text.length;
+        if (isAddition) continue;
+        // Emptied or replaced while a version of the app without this sync ran, or the saved
+        // draft is gone: this says nothing about the draft the other devices still show.
+        bases.delete(key);
+        unanswered.delete(key);
+        cursors.delete(parseScopedThreadKey(key)?.environmentId ?? "");
       }
     }
     loaded = true;
