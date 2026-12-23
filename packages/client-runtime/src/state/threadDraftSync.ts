@@ -184,8 +184,8 @@ interface Known {
 interface Environment {
   /** Null until the server's first answer, before which nothing is pushed. */
   drafts: ReadonlyMap<string, ThreadDraft> | null;
-  /** The newest revision in an answer to an edit; a history read before it lacks that one. */
-  answered: { readonly startedAt: number; readonly revision: number };
+  /** The newest revision received from a server start; a history read before it lacks that one. */
+  received: { readonly startedAt: number; readonly revision: number };
   /** Whether the server was asked for the drafts after a cursor only. */
   isPartial: boolean;
   readonly sending: Set<string>;
@@ -322,6 +322,13 @@ export function startThreadDraftSync<R, E>(
     scheduleSave();
   };
 
+  const noteRevision = (environment: Environment, startedAt: number, revision: number) => {
+    const { received } = environment;
+    if (startedAt !== received.startedAt || revision > received.revision) {
+      environment.received = { startedAt, revision };
+    }
+  };
+
   /**
    * Drops what was agreed on at revisions the server lost. What it has now does not follow from
    * them, so a text that differs is joined with it instead of being taken for older or newer.
@@ -332,9 +339,9 @@ export function startThreadDraftSync<R, E>(
     environment: Environment,
     history: ThreadDraftHistory,
   ): boolean => {
-    const { startedAt, revision: answered } = environment.answered;
+    const { startedAt, revision: received } = environment.received;
     const isSameStart = history.starts.at(-1)?.startedAt === startedAt;
-    const newest = isSameStart ? Math.max(history.newest, answered) : history.newest;
+    const newest = isSameStart ? Math.max(history.newest, received) : history.newest;
     const known = { ...history, newest };
     let isBehind = isLost(known, cursors.get(environmentId) ?? 0);
     for (const [key, base] of bases) {
@@ -501,10 +508,7 @@ export function startThreadDraftSync<R, E>(
     }
     environment.retryDelay = RETRY_MIN_MS;
     const { accepted, draft, startedAt, history } = result.value;
-    const { answered } = environment;
-    if (startedAt !== answered.startedAt || draft.revision > answered.revision) {
-      environment.answered = { startedAt, revision: draft.revision };
-    }
+    noteRevision(environment, startedAt, draft.revision);
     if (accepted) {
       setUnanswered(key, []);
       setBase(key, { ...saved, revision: draft.revision });
@@ -613,7 +617,7 @@ export function startThreadDraftSync<R, E>(
   const startEnvironment = (environmentId: EnvironmentId) => {
     const environment: Environment = {
       drafts: null,
-      answered: { startedAt: 0, revision: 0 },
+      received: { startedAt: 0, revision: 0 },
       isPartial: cursors.has(environmentId),
       sending: new Set(),
       failed: new Set(),
@@ -638,6 +642,12 @@ export function startThreadDraftSync<R, E>(
           live.history !== last?.history &&
           dropLost(environmentId, environment, live.history);
         last = live;
+        const startedAt = live.history?.starts.at(-1)?.startedAt;
+        if (startedAt !== undefined) {
+          for (const { revision } of live.drafts.values()) {
+            noteRevision(environment, startedAt, revision);
+          }
+        }
         const previous = environment.drafts;
         // A refused push can have brought a newer revision than the stream has so far.
         const drafts = new Map(live.drafts);
@@ -745,6 +755,8 @@ export function startThreadDraftSync<R, E>(
       store.subscribe(() => {
         if (applying) return;
         editedAt = Date.now();
+        // Also while the server is away: a later start must know this edit as its own.
+        scheduleSave();
         // Not restarted by later edits, so long typing still reaches the other device.
         pushTimer ??= setTimeout(pushEdits, PUSH_INTERVAL_MS);
       }),
@@ -768,7 +780,8 @@ export function startThreadDraftSync<R, E>(
       editedAt = Number.NEGATIVE_INFINITY;
       if (holdTimer !== undefined) syncAll();
       if (pushTimer !== undefined) pushEdits();
-      void save();
+      // With nothing new here, another tab's newer state must stay.
+      if (saveTimer !== undefined) void save();
     },
     release: async (environmentIds) => {
       for (const environmentId of environmentIds) {

@@ -125,7 +125,7 @@ const make = Effect.gen(function* () {
   `;
   yield* sql`DELETE FROM fork_thread_draft_starts WHERE started_at < ${startedAt - KEPT_MS}`;
   const starts = yield* sql<ThreadDraftHistory["starts"][number]>`
-    SELECT newest, started_at AS "startedAt" FROM fork_thread_draft_starts ORDER BY newest
+    SELECT newest, started_at AS "startedAt" FROM fork_thread_draft_starts ORDER BY started_at
   `;
   // A revision is the time of its edit in milliseconds, unless the clock went back.
   yield* sql`

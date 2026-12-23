@@ -53,7 +53,7 @@ it.layer(layer)("ThreadDrafts", (it) => {
       const { history, startedAt, ...refusal } = stale;
       assert.deepStrictEqual(refusal, { accepted: false, draft: second.draft });
       assert.strictEqual(history?.newest, second.draft.revision);
-      assert.strictEqual(history.starts.at(-1)?.startedAt, startedAt);
+      assert.strictEqual(history?.starts.at(-1)?.startedAt, startedAt);
 
       // A put repeated after its answer was lost is no conflict and no change.
       const repeated = yield* drafts.put({
@@ -291,6 +291,18 @@ it.effect("tells which revisions a database put back from a copy lacks", () =>
       assert.isFalse(isLost(history, next.draft.revision));
     }
     assert.lengthOf((yield* historyOf(last)).starts, 3);
+
+    // As when the thread with the newest draft is deleted.
+    yield* sql`DELETE FROM fork_thread_drafts`;
+    const emptied = yield* start;
+    const { starts } = yield* historyOf(emptied);
+    const { startedAt } = yield* emptied.put({
+      threadId,
+      baseRevision: 0,
+      edit: edit(),
+      text: "after",
+    });
+    assert.strictEqual(starts.at(-1)?.startedAt, startedAt);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

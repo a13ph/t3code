@@ -611,6 +611,55 @@ describe("thread draft sync", () => {
     }
   });
 
+  it("remembers an edit made while the server was away, without a push", async () => {
+    for (const startsAway of [false, true]) {
+      for (const text of ["", "tidy the garage"]) {
+        const server = new FakeServer();
+        const desktop = startClient(server);
+        let phone = startClient(server);
+        await settle();
+        phone.type("clean the garage");
+        await settle();
+        server.setOnline(false);
+        if (startsAway) {
+          phone.close();
+          const draft = { text: phone.text, records: [] };
+          phone = startClient(server, { draft, saved: phone.saved });
+        } else {
+          phone.type("clean the garage now");
+        }
+        // Past the last save, with the next push still some time away.
+        await settle(17_000);
+        phone.type(text);
+        await settle(1_600);
+        phone.close();
+        server.setOnline(true);
+        const reopened = startClient(server, {
+          draft: { text, records: [] },
+          saved: phone.saved,
+        });
+        await settle();
+        expect(reopened.text).toBe(text);
+        expect(desktop.text).toBe(text);
+      }
+    }
+  });
+
+  it("saves nothing on a flush when nothing changed here", async () => {
+    const server = new FakeServer();
+    let saves = 0;
+    const phone = startClient(server, { saves: () => (saves += 1) > 0 });
+    await settle();
+    phone.type("typed");
+    phone.flush();
+    await settle();
+    const before = saves;
+    expect(before).toBeGreaterThan(0);
+    phone.flush();
+    await settle();
+    expect(saves).toBe(before);
+  });
+
   it("remembers a send when the app is killed right after it", async () => {
     const server = new FakeServer();
     const phone = startClient(server);
