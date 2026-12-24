@@ -282,7 +282,9 @@ export function FetchedToolOutput(props: {
     <>
       {showFallback ? props.fallbackBody : null}
       <div className={cn("mt-1.5 space-y-1.5", monoClassName)}>
-        <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
+        {props.fileRead && props.showsViewedImage && output.images.length === 1 ? null : (
+          <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
+        )}
         <ToolOutput
           {...output}
           empty={output.empty && !props.showsViewedImage}

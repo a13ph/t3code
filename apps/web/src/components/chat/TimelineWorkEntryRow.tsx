@@ -921,7 +921,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         </>
       }
     >
-      {expanded && viewedImage && threadRef ? (
+      {expanded &&
+      viewedImage &&
+      threadRef &&
+      !(fileRead && groupViewedImages?.some((image) => image.path === viewedImagePath)) ? (
         <WorkLogDetails kind="media">
           <ChatMarkdownAssetImage
             environmentId={threadRef.environmentId}
