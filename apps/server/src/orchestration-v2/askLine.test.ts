@@ -1,6 +1,34 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { hasAskLine } from "./askLine.ts";
+import { endsInQuestion, hasAskLine, replyAsks, replyMayAsk } from "./askLine.ts";
+
+describe("endsInQuestion", () => {
+  it("reads a closing question past blanks and emphasis marks", () => {
+    expect(endsInQuestion("Which one?")).toBe(true);
+    expect(endsInQuestion("Ship it **now?**\n\n")).toBe(true);
+    expect(endsInQuestion("_Ready?_ \t")).toBe(true);
+  });
+
+  it("ignores a question inside the reply or none at all", () => {
+    expect(endsInQuestion("Is it fine? I think so.")).toBe(false);
+    expect(endsInQuestion("See https://x.test/?a=1")).toBe(false);
+    expect(endsInQuestion("")).toBe(false);
+    expect(endsInQuestion("  **  ")).toBe(false);
+  });
+});
+
+describe("replyAsks", () => {
+  it("counts an ask line or a closing question", () => {
+    expect(replyAsks("Done.\n\n❓ **Ship it?**\n\nDetails follow.")).toBe(true);
+    expect(replyAsks("Which one do you want?")).toBe(true);
+    expect(replyAsks("Done.")).toBe(false);
+  });
+
+  it("is narrower than replyMayAsk, which the shell SQL applies first", () => {
+    expect(replyMayAsk("The ❓ emoji opens a question.")).toBe(true);
+    expect(replyAsks("The ❓ emoji opens a question.")).toBe(false);
+  });
+});
 
 describe("hasAskLine", () => {
   it("reads a line holding only the emoji as a question", () => {

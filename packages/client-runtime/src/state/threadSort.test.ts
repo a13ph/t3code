@@ -17,6 +17,7 @@ import {
   type ThreadSortInput,
 } from "./threadSort.ts";
 import {
+  isWorkThreadTitle,
   resolveThreadWaitingSinceMs,
   sortWaitingOnUserFirst,
   WAITING_FIRST_CACHE_WINDOW_MS,
@@ -464,5 +465,76 @@ describe("sortWaitingOnUserFirst", () => {
       thread({ id: "now", waiting: "input", requestAt: minutesBefore(0) }),
     ];
     expect(ids(waitingFirst(threads, NOW_MS))).toEqual(["fresh-10m", "ahead", "now"]);
+  });
+
+  it("lifts a finished thread whose reply asked, but not while it runs or after a failure", () => {
+    const asked = (
+      id: string,
+      status: "idle" | "running" | "preparing" | "failed" | null,
+      activityAt: string,
+    ) => ({
+      ...thread({ id, activityAt }),
+      latestReplyAsks: true,
+      runtime: status === null ? null : ({ status } as never),
+    });
+    const threads = [
+      thread({ id: "plain", activityAt: minutesBefore(5) }),
+      asked("running", "running", minutesBefore(5)),
+      asked("preparing", "preparing", minutesBefore(5)),
+      asked("failed", "failed", minutesBefore(5)),
+      asked("idle", "idle", minutesBefore(20)),
+      asked("no-runtime", null, minutesBefore(30)),
+    ];
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual([
+      "no-runtime",
+      "idle",
+      "plain",
+      "running",
+      "preparing",
+      "failed",
+    ]);
+  });
+
+  it("puts waiting work chats ahead of other waiting chats, cache hour first in each", () => {
+    const titled = (
+      id: string,
+      title: string,
+      requestAt: string | undefined,
+    ): { readonly id: string } & WaitingFirstSortInput => ({
+      ...thread(
+        requestAt === undefined
+          ? { id, activityAt: minutesBefore(1) }
+          : { id, waiting: "input", requestAt },
+      ),
+      title,
+    });
+    const threads = [
+      titled("other-fresh", "docs", minutesBefore(50)),
+      titled("work-stale", "123456 fix login", minutesBefore(120)),
+      titled("idle-work", "234567 notes", undefined),
+      titled("prefixed", "work-notes", minutesBefore(10)),
+      titled("seven-digits", "1234567 seven digits", minutesBefore(55)),
+      titled("other-stale", "groceries", minutesBefore(90)),
+    ];
+    expect(ids(waitingFirst(threads, NOW_MS))).toEqual([
+      "prefixed",
+      "work-stale",
+      "seven-digits",
+      "other-fresh",
+      "other-stale",
+      "idle-work",
+    ]);
+  });
+});
+
+describe("isWorkThreadTitle", () => {
+  it("reads six digits or a work- prefix at the start as a work chat", () => {
+    expect(isWorkThreadTitle("123456 fix login")).toBe(true);
+    expect(isWorkThreadTitle("  234567")).toBe(true);
+    expect(isWorkThreadTitle("Work-Notes")).toBe(true);
+    expect(isWorkThreadTitle("workspace map")).toBe(false);
+    expect(isWorkThreadTitle("1234567 deploy")).toBe(false);
+    expect(isWorkThreadTitle("item 123456")).toBe(false);
+    expect(isWorkThreadTitle(undefined)).toBe(false);
   });
 });

@@ -72,14 +72,29 @@ export function waitsOnlyOnUserAction(
 export type ThreadWaitingOnUserInput = Pick<
   EnvironmentThreadShell,
   "hasPendingApprovals" | "hasPendingUserInput" | "pendingSubagentRequest"
->;
+> &
+  Partial<Pick<EnvironmentThreadShell, "latestReplyAsks" | "runtime">>;
 
-/** Whether the agent holds an open request for the user. A guest's request does not count. */
+/**
+ * Whether the agent holds an open request for the user: a card, or a reply that asked since
+ * the user last wrote, under the runtime conditions of the Awaiting Input status (not while a
+ * turn runs, not after a runtime failure). A disconnected thread still counts, though its
+ * status shows the connection. A guest's request does not count.
+ */
 export function isThreadWaitingOnUser(thread: ThreadWaitingOnUserInput): boolean {
-  return (
+  if (
     thread.hasPendingApprovals ||
     thread.hasPendingUserInput ||
     (thread.pendingSubagentRequest ?? null) !== null
+  ) {
+    return true;
+  }
+  if (thread.latestReplyAsks !== true) return false;
+  const status = thread.runtime?.status;
+  return (
+    status !== "failed" &&
+    status !== "preparing" &&
+    !["queued", "starting", "running", "waiting"].includes(status ?? "")
   );
 }
 
