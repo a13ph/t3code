@@ -694,6 +694,11 @@ describe("deriveMessagesTimelineRows", () => {
     it.each([
       ["the same first line", brief, true],
       ["a fixed first line", brief.replace("ranked.", "ranked by cost."), true],
+      [
+        "a reworded text",
+        "Summary: three fixes.\n1. Tabs: the parser accepts them now\n2. Cache: it drops stale keys\n3. Suite: the tests run in parallel, checked twice",
+        true,
+      ],
       ["different text", "Picked the parser first, since it costs least.", false],
     ])(
       "after a Stop hook, a later reply with %s folds the final reply only when it restates it",
@@ -713,8 +718,12 @@ describe("deriveMessagesTimelineRows", () => {
             } as never,
           },
           work("stop-hook", "2026-01-01T00:00:03Z", {
+            runId: "turn-1" as never,
             itemType: "notification",
             label: "Stop hook asked Claude to continue",
+            projectedItem: {
+              item: { type: "notification", summary: "Stop hook asked Claude to continue" },
+            } as never,
           }),
           message("assistant-final", resent, "2026-01-01T00:00:04Z"),
         ];
@@ -740,6 +749,193 @@ describe("deriveMessagesTimelineRows", () => {
         expect(opened?.kind === "message" && opened.replacedReply !== undefined).toBe(folds);
       },
     );
+
+    describe("a final reply a Stop hook sent back", () => {
+      const resentText =
+        "Summary: three fixes.\n1. Tabs: the parser accepts them\n2. Cache: it drops stale keys\n3. The tests run in parallel";
+      const resent = message("assistant-resent", resentText, "2026-01-01T00:00:05Z");
+      const start: TimelineEntry[] = [
+        { ...user, message: { ...user.message, runId: "turn-1" as never } },
+        work("work-1", "2026-01-01T00:00:01Z"),
+        {
+          ...message("assistant-first", brief, "2026-01-01T00:00:02Z"),
+          projectedItem: {
+            item: {
+              type: "assistant_message",
+              phase: "final_answer",
+              status: "completed",
+              completedAt: DateTime.makeUnsafe("2026-01-01T00:00:02Z"),
+            },
+          } as never,
+        },
+        work("stop-hook", "2026-01-01T00:00:03Z", {
+          itemType: "notification",
+          label: "Stop hook asked Claude to continue",
+          projectedItem: {
+            item: {
+              type: "notification",
+              source: { kind: "system" },
+              summary: "Stop hook asked Claude to continue",
+            },
+          },
+        }),
+      ];
+      const showsFirst = (
+        after: ReadonlyArray<TimelineEntry>,
+        input: Partial<Parameters<typeof deriveMessagesTimelineRows>[0]> = {},
+      ) =>
+        deriveMessagesTimelineRows({
+          timelineEntries: [...start, ...after],
+          isWorking: false,
+          activeTurnStartedAt: null,
+          turnDiffSummaries: [],
+          supportsConversationRollback: false,
+          ...input,
+        }).some((row) => row.id === "assistant-first-entry");
+
+      it("folds when the resend is whole", () => {
+        expect(showsFirst([resent])).toBe(false);
+        expect(showsFirst([resent], { toolCallVisibility: "hideAll" })).toBe(false);
+      });
+
+      it("stays when the resend was cut off", () => {
+        const cutOff: TimelineEntry = {
+          ...resent,
+          projectedItem: { item: { type: "assistant_message", status: "interrupted" } } as never,
+        };
+        expect(showsFirst([cutOff])).toBe(true);
+      });
+
+      it("stays when the user answered a question before the similar reply", () => {
+        const between = work("work-2", "2026-01-01T00:00:03Z");
+        const answered = work("ask", "2026-01-01T00:00:04Z", {
+          label: "Answered questions",
+          itemType: "user_input_request",
+          questionAnswer: {
+            requestId: "ask",
+            questionTextById: { pick: "A or B?" },
+            answers: { pick: "A" },
+            attachmentsByQuestionId: {},
+          },
+        });
+        expect(showsFirst([between, answered, resent])).toBe(true);
+        expect(showsFirst([between, answered, resent], { toolCallVisibility: "hideAll" })).toBe(
+          true,
+        );
+      });
+
+      it("stays when the user wrote before the similar reply", () => {
+        const steer: TimelineEntry = {
+          ...user,
+          id: "steer-entry",
+          createdAt: "2026-01-01T00:00:04Z",
+          message: { ...user.message, id: "steer" as never, runId: "turn-1" as never },
+        };
+        expect(showsFirst([steer, resent])).toBe(true);
+      });
+
+      it("stays when a later subagent wake folds the resend", () => {
+        const wakeRun = RunId.make("wake");
+        const status = message("status", "The review passed.", "2026-01-01T00:00:08Z");
+        const after: TimelineEntry[] = [
+          {
+            kind: "event",
+            id: "child-review",
+            createdAt: "2026-01-01T00:00:04Z",
+            projectedItem: {
+              item: {
+                type: "subagent",
+                runId: "turn-1",
+                subagentId: "review",
+                status: "completed",
+              },
+            } as never,
+          },
+          resent,
+          work("review", "2026-01-01T00:00:06Z", {
+            runId: wakeRun,
+            itemType: "notification",
+            projectedItem: {
+              item: {
+                type: "notification",
+                source: { kind: "delegated_task", taskIds: ["review"] },
+                outcome: "completed",
+              },
+            },
+          }),
+          work("wake-work", "2026-01-01T00:00:07Z", { runId: wakeRun }),
+          { ...status, message: { ...status.message, runId: wakeRun } },
+        ];
+        const latestRun = {
+          runId: wakeRun,
+          status: "completed" as const,
+          startedAt: "2026-01-01T00:00:06Z",
+          completedAt: "2026-01-01T00:00:08Z",
+        };
+        expect(showsFirst(after, { latestRun })).toBe(true);
+      });
+
+      it("stays when a restart replaces the attempt that holds both copies", () => {
+        const runId = RunId.make("turn-1");
+        const attempt = {
+          id: "attempt-1" as never,
+          runId,
+          status: "superseded" as const,
+          attemptOrdinal: 1,
+          rootNodeId: "root-1" as never,
+          completedAt: DateTime.makeUnsafe("2026-01-01T00:00:07Z"),
+        };
+        const steer: TimelineEntry = {
+          ...user,
+          id: "restart-entry",
+          createdAt: "2026-01-01T00:00:07Z",
+          message: { ...user.message, id: "restart" as never, runId },
+        };
+        const replaced = [
+          ...start.slice(1),
+          {
+            ...resent,
+            projectedItem: { item: { type: "assistant_message", status: "completed" } } as never,
+          },
+          work("work-2", "2026-01-01T00:00:06Z"),
+        ].map((entry): TimelineEntry => ({ ...entry, attempt }));
+        expect(
+          showsFirst([], {
+            timelineEntries: [start[0]!, ...replaced, steer],
+            isWorking: true,
+            latestRun: {
+              runId,
+              status: "running",
+              startedAt: "2026-01-01T00:00:00Z",
+              completedAt: null,
+            },
+          }),
+        ).toBe(true);
+      });
+
+      it("stays when the resend folds apart from it, below a prompt of another run", () => {
+        const timelineEntries = [
+          user,
+          ...start.slice(1),
+          resent,
+          work("late", "2026-01-01T00:00:06Z"),
+        ];
+        expect(showsFirst([], { timelineEntries })).toBe(true);
+      });
+
+      it("stays in zen view until the resend shows", () => {
+        const runId = RunId.make("turn-1");
+        const running = {
+          runId,
+          status: "running" as const,
+          startedAt: "2026-01-01T00:00:00Z",
+          completedAt: null,
+        };
+        const zen = { toolCallVisibility: "zen" as const };
+        expect(showsFirst([resent], { ...zen, isWorking: true, latestRun: running })).toBe(true);
+        expect(showsFirst([resent], zen)).toBe(false);
+      });
+    });
 
     it("keeps the final reply when only a reply inside the fold restates it", () => {
       const timelineEntries: TimelineEntry[] = [

@@ -66,10 +66,11 @@ import {
   emptyRewrittenReplies,
   type RewrittenReplies,
 } from "@t3tools/client-runtime/work-log/fold-replies";
+import { showUncopiedAnswers } from "@t3tools/client-runtime/work-log/replaced-replies";
 import {
   replacedReplyEntryIds,
   replacedReplyFields,
-  restatedFinalReplyIds,
+  restatedFinalReplies,
   sameReplacedReply,
   selectRetainedReplyIds,
   turnSegments,
@@ -897,13 +898,13 @@ interface SupersededAttemptFold {
 // Only an explicit final phase proves a reply cut short by steering was an answer.
 function retainedAssistantReplyEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
+  restatedFinals: ReadonlyMap<string, string>,
 ): ReadonlySet<string> {
   const replyEntryIds = new Set<string>();
   const lastOutputByAttemptId = new Map<RunAttemptId, TimelineEntry>();
-  const restatedFinalIds = restatedFinalReplyIds(timelineEntries);
   for (const entry of timelineEntries) {
     if (
-      !restatedFinalIds.has(entry.id) &&
+      !restatedFinals.has(entry.id) &&
       entry.kind === "message" &&
       entry.projectedItem?.item.type === "assistant_message" &&
       entry.projectedItem.item.phase === "final_answer"
@@ -1368,6 +1369,7 @@ function turnGroupIsStreaming(group: TurnGroup): boolean {
  */
 function deriveFoldRetainedAssistantEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
+  restatedFinals: ReadonlyMap<string, string>,
   separateWakeRunIds?: ReadonlySet<RunId>,
   rewrittenReplies: RewrittenReplies = emptyRewrittenReplies(),
 ): ReadonlySet<string> {
@@ -1396,6 +1398,7 @@ function deriveFoldRetainedAssistantEntryIds(
       group.entries,
       replies,
       isBlankSettledReply,
+      restatedFinals,
       rewrittenReplies,
     )) {
       retained.add(id);
@@ -1456,6 +1459,7 @@ function deriveTurnFolds(input: {
   runlessWorkActive: boolean;
   liveSubagentEntryIds: ReadonlySet<string>;
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
+  restatedFinals: ReadonlyMap<string, string>;
   rewrittenReplies: RewrittenReplies;
   resolve: MessageResolver;
 }): ReadonlyMap<string, TurnFold> {
@@ -1545,6 +1549,7 @@ function deriveTurnFolds(input: {
       if (entry.kind === "work" && entry.entry.questionAnswer !== undefined) continue;
       hiddenEntryIds.add(entry.id);
     }
+    showUncopiedAnswers(hiddenEntryIds, group.entries, input.restatedFinals);
     if (hiddenEntryIds.size === 0) {
       continue;
     }
@@ -1927,9 +1932,10 @@ function timelineRowEntries(
     const answeringFrom = answering ? lastResponseBoundaryIndex(entries) + 1 : entries.length;
     const terminalIds = deriveTerminalAssistantMessageIds(entries);
     const steerAnswerIds = deriveInFlightSteerAnswerIds(entries);
-    const retainedReplyIds = retainedAssistantReplyEntryIds(entries);
-    const foldRetainedIds = deriveFoldRetainedAssistantEntryIds(entries);
-    shown = entries.filter((entry, index) => {
+    const restatedFinals = restatedFinalReplies(entries);
+    const retainedReplyIds = retainedAssistantReplyEntryIds(entries, restatedFinals);
+    const foldRetainedIds = deriveFoldRetainedAssistantEntryIds(entries, restatedFinals);
+    const shows = (entry: TimelineEntry, index: number) => {
       if (entry.kind !== "message") {
         return workShownAsFinalAnswerOnly(entry, input.pendingApprovalRequestIds);
       }
@@ -1943,7 +1949,12 @@ function timelineRowEntries(
           index < answeringFrom &&
           (answeringRunId === null || message.runId !== answeringRunId))
       );
-    });
+    };
+    const hiddenIds = new Set(
+      entries.flatMap((entry, index) => (shows(entry, index) ? [] : [entry.id])),
+    );
+    showUncopiedAnswers(hiddenIds, entries, restatedFinals);
+    shown = entries.filter((entry) => !hiddenIds.has(entry.id));
   } else if (visibility !== "showAll") {
     shown = entries.filter(
       (entry) =>
@@ -1977,6 +1988,7 @@ function deriveTimelineTurnFolds(
     unsettledRunId,
     isWorking: input.isWorking,
   });
+  const restatedFinals = restatedFinalReplies(input.timelineEntries);
   const rewrittenReplies = emptyRewrittenReplies();
   return deriveTurnFolds({
     timelineEntries,
@@ -1986,13 +1998,15 @@ function deriveTimelineTurnFolds(
     runlessWorkActive: input.isWorking && input.runlessWorkActive === true,
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
     retainedAssistantReplyEntryIds: new Set([
-      ...retainedAssistantReplyEntryIds(timelineEntries),
+      ...retainedAssistantReplyEntryIds(timelineEntries, restatedFinals),
       ...deriveFoldRetainedAssistantEntryIds(
         input.timelineEntries,
+        restatedFinals,
         separateSubagentWakeRunIds(input.latestRun ?? null, activeVisualResponseRunIds),
         rewrittenReplies,
       ),
     ]),
+    restatedFinals,
     rewrittenReplies,
     resolve: m,
   });
@@ -2069,7 +2083,8 @@ export function deriveMessagesTimelineRows(
   const terminalAssistantMessageIds = deriveTerminalAssistantMessageIds(timelineEntries);
   const failedRunIds = failedTimelineRunIds(timelineEntries, input.latestRun ?? null);
   const liveSubagentEntryIds = liveSubagentCardEntryIds(timelineEntries);
-  const retainedAssistantReplyIds = retainedAssistantReplyEntryIds(timelineEntries);
+  const restatedFinals = restatedFinalReplies(input.timelineEntries);
+  const retainedAssistantReplyIds = retainedAssistantReplyEntryIds(timelineEntries, restatedFinals);
   const supersededFoldsByAnchorEntryId = deriveSupersededAttemptFolds(
     timelineEntries,
     failedRunIds,
@@ -2109,10 +2124,12 @@ export function deriveMessagesTimelineRows(
             ...retainedAssistantReplyIds,
             ...deriveFoldRetainedAssistantEntryIds(
               input.timelineEntries,
+              restatedFinals,
               separateWakeRunIds,
               rewrittenReplies,
             ),
           ]),
+          restatedFinals,
           rewrittenReplies,
           resolve,
         });

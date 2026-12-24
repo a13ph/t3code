@@ -11,33 +11,53 @@ import {
   type ReplyTimelineStep,
 } from "@t3tools/client-runtime/work-log/question-lead-ins";
 import {
-  restatedFinalAnswerIds,
-  type FinalAnswerCandidate,
+  restatedFinalAnswers,
+  type FinalAnswerStep,
 } from "@t3tools/client-runtime/work-log/replaced-replies";
+import { isStopHookNotice } from "@t3tools/shared/turnFoldReplies";
 
 import type { TimelineEntry, WorkLogEntry } from "../../session-logic";
 import type { ChatMessage } from "../../types";
 import type { MessagesTimelineRow, TimelineLatestRun } from "./MessagesTimeline.logic";
 
-function finalAnswerCandidates(entry: TimelineEntry): FinalAnswerCandidate[] {
+function finalAnswerSteps(entry: TimelineEntry): FinalAnswerStep[] {
   if (entry.kind === "sent-message") {
-    return [{ id: entry.id, runId: entry.runId, text: entry.text, finalAnswer: false, sent: true }];
+    const { id, runId, text } = entry;
+    return [{ kind: "reply", id, runId, text, finalAnswer: false, sent: true, completed: true }];
   }
-  if (entry.kind !== "message" || entry.message.role !== "assistant") return [];
+  if (entry.kind === "work") {
+    const runId = entry.entry.runId ?? null;
+    if (isStopHookNotice(entry.entry.projectedItem?.item)) return [{ kind: "stop-hook", runId }];
+    return entry.entry.questionAnswer === undefined ? [] : [{ kind: "user", runId }];
+  }
+  if (entry.kind !== "message") return [];
+  if (entry.message.role === "user") return [{ kind: "user", runId: entry.message.runId ?? null }];
+  if (entry.message.role !== "assistant") return [];
   const item = entry.projectedItem?.item;
+  const finalAnswer = item?.type === "assistant_message" && item.phase === "final_answer";
+  // A replaced attempt folds whole unless it keeps a reply, so only its final answers stay in view.
+  const foldsWithAttempt = !finalAnswer && entry.attempt?.status === "superseded";
   return [
     {
+      kind: "reply",
       id: entry.id,
       runId: entry.message.runId ?? null,
       text: entry.message.text,
-      finalAnswer: item?.type === "assistant_message" && item.phase === "final_answer",
+      finalAnswer,
       sent: false,
+      completed:
+        !entry.message.streaming &&
+        (item === undefined || item.status === "completed") &&
+        !foldsWithAttempt,
     },
   ];
 }
 
-export function restatedFinalReplyIds(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<string> {
-  return restatedFinalAnswerIds(entries.flatMap(finalAnswerCandidates));
+/** Reads entries before tool visibility filters them, so a hidden answered question still counts. */
+export function restatedFinalReplies(
+  entries: ReadonlyArray<TimelineEntry>,
+): ReadonlyMap<string, string> {
+  return restatedFinalAnswers(entries.flatMap(finalAnswerSteps));
 }
 
 /** The entry as the question lead-in rules read it. */
@@ -57,17 +77,20 @@ function timelineEntryReplyStep(entry: TimelineEntry): ReplyTimelineStep {
 /**
  * Replies of one settled turn that stay in view when it folds. Adds the ones the agent wrote
  * again to `rewritten`. A blank reply says nothing, so the rules never see it.
+ * `restatedFinals` comes from the whole timeline, since a turn's entries leave out the
+ * Stop hook notice.
  */
 export function selectRetainedReplyIds(
   entries: ReadonlyArray<TimelineEntry>,
   replies: ReadonlyArray<TurnFoldReplyEntry>,
   isBlankReply: (message: ChatMessage) => boolean,
+  restatedFinals: ReadonlyMap<string, string>,
   rewritten: RewrittenReplies,
 ): ReadonlySet<string> {
   const steps = entries
     .filter((entry) => entry.kind !== "message" || !isBlankReply(entry.message))
     .map(timelineEntryReplyStep);
-  return collectTurnFoldReplies(replies, steps, restatedFinalReplyIds(entries), rewritten);
+  return collectTurnFoldReplies(replies, steps, restatedFinals, rewritten);
 }
 
 interface TurnSegment {

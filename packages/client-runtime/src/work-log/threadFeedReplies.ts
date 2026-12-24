@@ -1,7 +1,9 @@
+import { isStopHookNotice } from "@t3tools/shared/turnFoldReplies";
+
 import type { TurnFoldReplyEntry } from "../turnFoldReplies.ts";
 import { collectTurnFoldReplies, type RewrittenReplies } from "./foldReplies.ts";
 import { workEntryReplyStep, type ReplyTimelineStep } from "./questionLeadIns.ts";
-import { restatedFinalAnswerIds, type FinalAnswerCandidate } from "./replacedReplies.ts";
+import { restatedFinalAnswers, type FinalAnswerStep } from "./replacedReplies.ts";
 import type { ThreadFeedEntry } from "./threadFeed.ts";
 
 const replacedReplyRowsCache = new WeakMap<ThreadFeedEntry, ThreadFeedEntry>();
@@ -20,25 +22,39 @@ export function replacedReplyRow(
   return row;
 }
 
-function finalAnswerCandidates(entry: ThreadFeedEntry): FinalAnswerCandidate[] {
+function finalAnswerSteps(entry: ThreadFeedEntry): FinalAnswerStep[] {
   if (entry.type === "sent-message") {
-    return [{ id: entry.id, runId: entry.runId, text: entry.text, finalAnswer: false, sent: true }];
+    const { id, runId, text } = entry;
+    return [{ kind: "reply", id, runId, text, finalAnswer: false, sent: true, completed: true }];
   }
-  if (entry.type !== "message" || entry.message.role !== "assistant") return [];
+  if (entry.type === "activity-group") {
+    return entry.activities.flatMap(({ workEntry, projectedItem: { item } }): FinalAnswerStep[] => {
+      if (isStopHookNotice(item)) return [{ kind: "stop-hook", runId: item.runId }];
+      return workEntry.questionAnswer === undefined ? [] : [{ kind: "user", runId: item.runId }];
+    });
+  }
+  if (entry.type !== "message") return [];
+  if (entry.message.role === "user") return [{ kind: "user", runId: entry.message.runId }];
+  if (entry.message.role !== "assistant") return [];
   const item = entry.message.projectedItem?.item;
   return [
     {
+      kind: "reply",
       id: entry.id,
       runId: entry.message.runId,
       text: entry.message.text,
       finalAnswer: item?.type === "assistant_message" && item.phase === "final_answer",
       sent: false,
+      completed: !entry.message.streaming && (item === undefined || item.status === "completed"),
     },
   ];
 }
 
-export function restatedFeedAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<string> {
-  return restatedFinalAnswerIds(feed.flatMap(finalAnswerCandidates));
+/** Reads the feed before tool visibility filters it, so a hidden answered question still counts. */
+export function restatedFeedAnswers(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+): ReadonlyMap<string, string> {
+  return restatedFinalAnswers(feed.flatMap(finalAnswerSteps));
 }
 
 function feedEntryReplySteps(entry: ThreadFeedEntry): ReadonlyArray<ReplyTimelineStep> {
@@ -58,17 +74,19 @@ function feedEntryReplySteps(entry: ThreadFeedEntry): ReadonlyArray<ReplyTimelin
 
 /**
  * Replies of one settled run that stay in view when it folds. Adds the ones the agent wrote
- * again to `rewritten`.
+ * again to `rewritten`. `restatedFinals` comes from the whole feed, since a run's entries leave
+ * out the user's messages.
  */
 export function selectRetainedFeedReplyIds(
   entries: ReadonlyArray<ThreadFeedEntry>,
   replies: ReadonlyArray<TurnFoldReplyEntry>,
+  restatedFinals: ReadonlyMap<string, string>,
   rewritten: RewrittenReplies,
 ): ReadonlySet<string> {
   return collectTurnFoldReplies(
     replies,
     entries.flatMap(feedEntryReplySteps),
-    restatedFeedAnswerIds(entries),
+    restatedFinals,
     rewritten,
   );
 }
