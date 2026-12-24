@@ -18,13 +18,19 @@ const threadRef = {
   threadId: ThreadId.make("thread"),
 };
 
-function Timeline({ onCite }: { onCite: (citation: AssistantCitation) => boolean }) {
+function Timeline({
+  onCite,
+  clipsLabel = false,
+}: {
+  onCite: (citation: AssistantCitation) => boolean;
+  clipsLabel?: boolean;
+}) {
   const [viewport, setViewport] = useState<HTMLElement | null>(null);
   return (
     <>
       <div ref={setViewport} data-assistant-citation-viewport="" style={{ height: 200 }}>
         <p data-assistant-citation-source="message">
-          <span>hello</span> world
+          <span style={clipsLabel ? { overflowX: "clip" } : undefined}>hello</span> world
         </p>
       </div>
       <AssistantSelectionToolbar
@@ -64,4 +70,13 @@ it("offers the Cite button for a mouse selection while cite on selection is off"
 
   await expect.element(page.getByLabelText("Cite selection in composer")).toBeVisible();
   expect(onCite).not.toHaveBeenCalled();
+});
+
+it("offers the Cite button for words that sit in an inline box with clipping", async () => {
+  using _settings = citeOnSelectionSetting(false);
+  await using _screen = await render(<Timeline onCite={() => true} clipsLabel />);
+
+  await userEvent.dblClick(page.getByText("hello", { exact: true }));
+
+  await expect.element(page.getByLabelText("Cite selection in composer")).toBeVisible();
 });
