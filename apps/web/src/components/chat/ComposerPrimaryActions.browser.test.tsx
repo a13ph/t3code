@@ -39,6 +39,39 @@ function setup() {
   } satisfies ComponentProps<typeof ComposerPrimaryActions>;
 }
 
+it("keeps the send position clear of Stop when answering a question", async () => {
+  const props = setup();
+  const view = (question: boolean) => (
+    <form style={{ display: "flex", justifyContent: "flex-end", width: "400px" }}>
+      <ComposerPrimaryActions
+        {...props}
+        hasSendableContent
+        pendingAction={
+          question
+            ? {
+                questionIndex: 0,
+                isLastQuestion: true,
+                canAdvance: true,
+                isResponding: false,
+                isComplete: true,
+              }
+            : null
+        }
+      />
+    </form>
+  );
+  await using screen = await render(view(false));
+  const rect = screen
+    .getByRole("button", { name: /Steer message/ })
+    .element()
+    .getBoundingClientRect();
+  await screen.rerender(view(true));
+  const button = document
+    .elementFromPoint(rect.right - 8, rect.top + rect.height / 2)
+    ?.closest("button");
+  expect(button).toBe(screen.getByRole("button", { name: "Submit", exact: true }).element());
+});
+
 it.each(["resume", "draft", "question"] as const)(
   "keeps repeat Stop clicks from reaching the action that replaces it (%s)",
   async (mode) => {
@@ -91,17 +124,19 @@ it.each(["resume", "draft", "question"] as const)(
     );
     const action = { resume: "Resume thread", draft: "Submit message", question: "Submit" }[mode];
     expect(screen.getByRole("button", { name: "Stop generation" }).query()).toBeNull();
-    expect(target()).toBe(screen.getByRole("button", { name: action, exact: true }).element());
+    const replacement = screen.getByRole("button", { name: action, exact: true }).element();
+    if (mode !== "question") expect(target()).toBe(replacement);
+    const clickReplacement = () => (replacement as HTMLButtonElement).click();
     await act(() => {
-      for (let i = 0; i < 20; i++) target()?.click();
+      for (let i = 0; i < 20; i++) clickReplacement();
     });
     await act(() => vi.advanceTimersByTime(499));
-    await act(() => target()?.click());
+    await act(clickReplacement);
     expect(props.onResume).not.toHaveBeenCalled();
     expect(props.onSubmitMessage).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTime(1));
-    await act(() => target()?.click());
+    await act(clickReplacement);
     expect(
       { resume: props.onResume, draft: props.onSubmitMessage, question: submit }[mode],
     ).toHaveBeenCalledTimes(1);
