@@ -498,26 +498,36 @@ export async function pickComposerFiles(input: {
 
 const IMAGE_PICKER_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
 
-export async function pruneImagePickerCache(now: number, referencedUris: () => Iterable<string>) {
+export async function pruneImagePickerCache(
+  now: number,
+  loadReferences: () => Promise<Iterable<string> | null>,
+) {
   const { Directory, File, Paths } = await import("expo-file-system");
   const directory = new Directory(Paths.cache, IMAGE_PICKER_DIRECTORY);
   if (!directory.exists) return;
+  const expired = directory.list().flatMap((file) => {
+    if (!(file instanceof File)) return [];
+    const name = imagePickerCacheName(file.uri, Paths.cache.uri);
+    if (!name) return [];
+    const modified = file.modificationTime;
+    return modified !== null && modified > 0 && modified < now - IMAGE_PICKER_RETENTION_MS
+      ? [{ file, name }]
+      : [];
+  });
+  if (expired.length === 0) return;
+  const uris = await loadReferences();
+  if (uris === null) return;
   const referenced = new Set<string>();
-  for (const uri of referencedUris()) {
+  for (const uri of uris) {
     const name = imagePickerCacheName(uri, Paths.cache.uri);
     if (name) referenced.add(name);
   }
-  for (const file of directory.list()) {
-    if (!(file instanceof File)) continue;
-    const name = imagePickerCacheName(file.uri, Paths.cache.uri);
-    if (!name || referenced.has(name) || isComposerAttachmentFileRetained(file.uri)) continue;
-    const modified = file.modificationTime;
-    if (modified !== null && modified > 0 && modified < now - IMAGE_PICKER_RETENTION_MS) {
-      try {
-        file.delete();
-      } catch (error) {
-        console.warn("[composer-attachments] could not remove old picker copy", error);
-      }
+  for (const { file, name } of expired) {
+    if (referenced.has(name) || isComposerAttachmentFileRetained(file.uri)) continue;
+    try {
+      file.delete();
+    } catch (error) {
+      console.warn("[composer-attachments] could not remove old picker copy", error);
     }
   }
 }

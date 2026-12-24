@@ -1200,11 +1200,11 @@ export function schedulePersistComposerState(): void {
 }
 
 async function pruneUnusedPickerFiles() {
-  if (!(await threadOutboxManager.load())) return;
-  const { loadIncomingShareDrafts } = await import("../features/sharing/incoming-share-storage");
-  const incoming = await loadIncomingShareDrafts({ strict: true });
   const { pruneImagePickerCache } = await import("../lib/composerImages");
-  await pruneImagePickerCache(Date.now(), () => {
+  await pruneImagePickerCache(Date.now(), async () => {
+    if (!(await threadOutboxManager.load())) return null;
+    const { loadIncomingShareDrafts } = await import("../features/sharing/incoming-share-storage");
+    const incoming = await loadIncomingShareDrafts({ strict: true });
     const drafts = Object.values(appAtomRegistry.get(composerDraftsAtom));
     const queued = Object.values(
       appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),

@@ -336,7 +336,9 @@ describe("composer file attachments", () => {
       mocks.cacheEntries.set(`../${expired}`, 1);
       const root = `${mocks.cacheUri}/ImagePicker`;
 
-      await pruneImagePickerCache(now, () => [`${root}/${referenced}`]);
+      await pruneImagePickerCache(now, () => Promise.resolve(null));
+      expect(mocks.delete).not.toHaveBeenCalled();
+      await pruneImagePickerCache(now, () => Promise.resolve([`${root}/${referenced}`]));
 
       expect(mocks.delete.mock.calls).toEqual([[`${root}/${expired}`]]);
     });
