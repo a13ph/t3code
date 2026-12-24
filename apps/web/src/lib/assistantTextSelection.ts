@@ -75,7 +75,7 @@ export function readAssistantText(root: HTMLElement) {
     }
     if (node.nodeType !== 1) return;
     const element = node as Element;
-    if (element.matches(EXCLUDED_SELECTOR)) return;
+    if (element.matches(EXCLUDED_SELECTOR) && !element.matches(".chat-markdown-file-link")) return;
     const block = element.matches(BLOCK_SELECTOR);
     if (block || element.tagName === "BR") separator = true;
     if (element.matches("[data-markdown-math]")) {
@@ -92,7 +92,11 @@ export function readAssistantText(root: HTMLElement) {
 
 function excludedAncestor(node: Node): Element | null {
   const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
-  return element?.closest(EXCLUDED_SELECTOR) ?? null;
+  const excluded = element?.closest(EXCLUDED_SELECTOR);
+  // A file chip without a primary action opens a menu, but its label is still reply text.
+  return excluded?.matches(".chat-markdown-file-link")
+    ? (excluded.parentElement?.closest(EXCLUDED_SELECTOR) ?? null)
+    : (excluded ?? null);
 }
 
 function isUsableRange(root: HTMLElement, range: Range): boolean {

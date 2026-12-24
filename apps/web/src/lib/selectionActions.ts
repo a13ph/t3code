@@ -161,7 +161,8 @@ export function observeSelectionActions({
   const onSelectionStart = (event: PointerEvent) => {
     if (!event.isPrimary) return;
     const target = event.target as Element | null;
-    if (target?.closest("button, [role=button]")) return;
+    const button = target?.closest("button, [role=button]");
+    if (button && !button.matches(".chat-markdown-file-link")) return;
     gestureActive = event.button === 0 && !event.defaultPrevented;
     dismissed = !gestureActive;
     touch = event.pointerType === "touch";

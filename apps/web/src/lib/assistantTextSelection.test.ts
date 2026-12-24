@@ -238,6 +238,18 @@ describe("captureAssistantTextSelection", () => {
     expect(capture(viewport, nativeSelection([first, 0], [second, 1], backwards))).toBeNull();
   });
 
+  it("captures a list item containing only a file chip with a menu", () => {
+    const label = textNode("notes.txt");
+    const chip = new SelectionNode("BUTTON", "", { class: "chat-markdown-file-link" }).append(
+      new SelectionNode("SPAN").append(label),
+    );
+    const item = new SelectionNode("LI").append(chip);
+    const source = assistantSource(new SelectionNode("UL").append(item));
+    expect(capture(source, nativeSelection([item, 0], [item, 1]))?.selector).toEqual(
+      selector(label.data),
+    );
+  });
+
   it("accepts a control endpoint only when none of its text is selected", () => {
     const quote = textNode("A paragraph.");
     const control = textNode("Copy");
