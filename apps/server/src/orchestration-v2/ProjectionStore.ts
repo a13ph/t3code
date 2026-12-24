@@ -1856,8 +1856,8 @@ type ShellThreadRow = {
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
-  readonly latest_reply_at: string | null;
-  readonly latest_reply_ask_text: string | null;
+  readonly latest_reply_id: string | null;
+  readonly latest_reply_asks_json: string | null;
   readonly latest_answered_input_at: string | null;
 };
 
@@ -12924,7 +12924,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
               ) AS has_actionable_proposed_plan,
-              ${latestReplyColumns(sql, awarenessOnly)}
+              ${latestReplyColumns(sql, awarenessOnly, latestUserAuthoredMessageAt)}
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id

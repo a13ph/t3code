@@ -54,3 +54,23 @@ export const hasAskLine = (text: string): boolean => {
   }
   return false;
 };
+
+/** Characters a reply may end with after its question mark: blanks and emphasis marks. */
+const REPLY_TAIL_CHARS = " \t\r\n*_";
+
+/** Whether a reply's text ends in a question mark, past trailing blanks and emphasis marks. */
+export const endsInQuestion = (text: string): boolean => {
+  let end = text.length;
+  while (end > 0 && REPLY_TAIL_CHARS.includes(text.charAt(end - 1))) end -= 1;
+  return end > 0 && text.charAt(end - 1) === "?";
+};
+
+/**
+ * The shell SQL's test for a reply that may ask: it holds the emoji anywhere, or ends in a
+ * question. The newest such reply is the one checked with `replyAsks`.
+ */
+export const replyMayAsk = (text: string): boolean =>
+  text.includes(ASK_MARKER) || endsInQuestion(text);
+
+/** Whether a reply asks the user something: a question mark emoji line, or a closing question. */
+export const replyAsks = (text: string): boolean => hasAskLine(text) || endsInQuestion(text);
