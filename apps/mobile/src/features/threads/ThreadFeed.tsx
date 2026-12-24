@@ -240,6 +240,7 @@ import {
   type NativeMarkdownTextStyle,
   type SelectableMarkdownSkill,
 } from "../../native/SelectableMarkdownText";
+import { NoteLinkScopeContext } from "../notes/noteLinkScope";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Toast } from "../../components/ui/Toast";
@@ -3755,6 +3756,22 @@ function PerfContentMark(props: { readonly probe: PerfProbe; readonly thread: st
 }
 
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
+  const noteLinkScope = useMemo(
+    () => ({
+      environmentId: props.environmentId,
+      directory: props.workspaceRoot ?? null,
+      notePath: null,
+    }),
+    [props.environmentId, props.workspaceRoot],
+  );
+  return (
+    <NoteLinkScopeContext value={noteLinkScope}>
+      <ThreadFeedContent {...props} />
+    </NoteLinkScopeContext>
+  );
+});
+
+const ThreadFeedContent = memo(function ThreadFeedContent(props: ThreadFeedProps) {
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();

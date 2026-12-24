@@ -1,4 +1,4 @@
-import { resolvedLinkTooltipLines } from "@t3tools/client-runtime/resolved-links";
+import { noteSelfLookup, resolvedLinkTooltipLines } from "@t3tools/client-runtime/resolved-links";
 import {
   type EnvironmentId,
   type ResolvedLink,
@@ -12,7 +12,6 @@ import { resolvedLinkLookup } from "../../state/resolvedLinkLookup";
 import { useNoteServer } from "../files/noteLinks";
 import { useKeptAnswer } from "../files/useNoteLinkLookups";
 import { MarkdownFileLink, type MarkdownFileLinkProps } from "./MarkdownFileLink";
-import { noteSelfLookup } from "./noteSelfLookup";
 
 // Theme colours only, so the mark follows light, dark and custom themes.
 const TONE_CLASS_NAMES: Readonly<Record<ResolvedLinkTone, string>> = {

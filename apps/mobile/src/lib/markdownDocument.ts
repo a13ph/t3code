@@ -1,6 +1,7 @@
 import type { Root, RootContent } from "mdast";
 import { unified, type Processor } from "unified";
 import remarkParse from "remark-parse";
+import { findMarkdownWikilinks, wikilinkHref, wikilinkLabel } from "@t3tools/shared/wikilinks";
 import remarkGfm from "remark-gfm";
 import { remarkKeepWindowsProsePaths } from "@t3tools/shared/markdownWindowsPaths";
 import {
@@ -944,4 +945,87 @@ export function markdownWithTextDirection(markdown: string, math = false): strin
     mark(block);
   }
   return applyMarkdownEdits(markdown, edits);
+}
+
+const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp)$/i;
+// Where `[[...]]` is not a wikilink: code, math, raw HTML, and the text of a link.
+const WIKILINK_FREE_NODES = new Set([
+  "code",
+  "inlineCode",
+  "math",
+  "inlineMath",
+  "html",
+  "link",
+  "linkReference",
+  "definition",
+]);
+
+/** What a link written by `markdownWithWikilinkLinks` came from. */
+export interface RewrittenWikilink {
+  /** The target as written. */
+  readonly target: string;
+  /** The text to keep over the note's title, when the wikilink has an alias or a heading. */
+  readonly written: string | null;
+  /** What the link shows without a resolver's answer. */
+  readonly label: string;
+}
+
+/**
+ * The markdown with each wikilink written as a markdown link to the target's file, relative to the
+ * note, and what each such destination came from. Links that read differently get destinations of
+ * their own, since the native renderer labels a link by its destination. An embed of an image
+ * stays an image.
+ */
+export function markdownWithWikilinkLinks(markdown: string): {
+  readonly markdown: string;
+  readonly wikilinks: ReadonlyMap<string, RewrittenWikilink>;
+} {
+  const wikilinks = new Map<string, RewrittenWikilink>();
+  if (!markdown.includes("[[")) return { markdown, wikilinks };
+  const [, source] = splitLeadingBom(markdown);
+  const skipped: Array<readonly [number, number]> = [];
+  const visit = (node: MarkdownNode) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (WIKILINK_FREE_NODES.has(node.type) && start !== undefined && end !== undefined) {
+      skipped.push([start, end]);
+    } else if ("children" in node) {
+      for (const child of node.children) visit(child);
+    }
+  };
+  visit(mayContainMath(source) ? parseMarkdownWithMath(source) : parse(source));
+
+  const hrefs = new Map<string, string>();
+  const edits: MarkdownEdit[] = [];
+  for (const { start, end, link } of findMarkdownWikilinks(source)) {
+    if (source[start - 1] === "\\") continue;
+    // `[[1]](url)` and `[[1]][ref]` are links whose text is in brackets.
+    if (source[end] === "(" || source[end] === "[") continue;
+    if (skipped.some(([from, to]) => start < to && end > from)) continue;
+    const label = wikilinkLabel(link);
+    const written = link.alias !== null || link.heading !== null ? label : null;
+    const reads = JSON.stringify([link.target, written]);
+    let href = hrefs.get(reads);
+    if (href === undefined) {
+      let plain: string;
+      try {
+        plain = wikilinkHref(link);
+      } catch {
+        // Half a surrogate pair cannot be encoded.
+        continue;
+      }
+      // A leading `./` names the same file, and no hand-written link starts with two.
+      href = `./${plain}`;
+      while (wikilinks.has(href)) href = `./${href}`;
+      hrefs.set(reads, href);
+      wikilinks.set(href, { target: link.target, written, label });
+    }
+    const bang = link.embed && IMAGE_EXTENSION.test(link.target) ? "!" : "";
+    edits.push({
+      start,
+      end,
+      content: `${bang}[${label.replace(/[\\[\]`*_~|&<>$]/g, "\\$&")}](<${href}>)`,
+    });
+  }
+  return { markdown: applyMarkdownEdits(source, edits), wikilinks };
 }

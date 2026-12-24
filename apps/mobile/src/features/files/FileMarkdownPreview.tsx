@@ -2,9 +2,13 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { resolveMobileMarkdownMediaSource } from "../../lib/markdownMediaSource";
 import { getBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
-import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
+import {
+  maskMarkdownFrontmatter,
+  readFrontmatterProperties,
+} from "@t3tools/shared/markdownFrontmatter";
+import { NoteLinkScopeContext, type NoteLinkScope } from "../notes/noteLinkScope";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { View } from "react-native";
 import { LegendList } from "@legendapp/list/react-native";
@@ -45,6 +49,8 @@ import {
   resolveMarkdownFileLinkPath,
   resolveWorkspaceFilePath,
 } from "./filePath";
+import { markdownWithWikilinkLinks } from "../../lib/markdownDocument";
+import { NoteProperties } from "./NoteProperties";
 import { SourceFileSurface } from "./SourceFileSurface";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
@@ -247,7 +253,15 @@ export function FileMarkdownPreview(props: {
   const refreshControl = props.onRefresh ? (
     <RefreshControl refreshing={isPullRefreshing} onRefresh={() => void handlePullToRefresh()} />
   ) : undefined;
-  const renderMarkdown = (markdown: string) => (
+  // An attachment is a copy with no place among the notes, so its links stay as written.
+  const noteScope = props.captured
+    ? null
+    : {
+        environmentId: props.environmentId,
+        directory: markdownDirectory,
+        notePath: resolveWorkspaceFilePath(props.cwd, props.relativePath),
+      };
+  const renderText = (markdown: string) => (
     <SelectableMarkdownText
       markdown={markdown}
       fileEmbedLabel={(href) =>
@@ -269,6 +283,12 @@ export function FileMarkdownPreview(props: {
       textStyle={styles.nativeTextStyle}
     />
   );
+  const renderMarkdown = (markdown: string) =>
+    noteScope === null ? (
+      renderText(markdown)
+    ) : (
+      <NoteMarkdown markdown={markdown} scope={noteScope} render={renderText} />
+    );
   const modals = (
     <>
       <FilePreviewModal source={expandedFile} onRequestClose={() => setExpandedFile(null)} />
@@ -276,6 +296,8 @@ export function FileMarkdownPreview(props: {
     </>
   );
   const markdown = maskMarkdownFrontmatter(props.markdown);
+  // Attachments only hide the block, as on web.
+  const properties = props.captured ? null : readFrontmatterProperties(props.markdown);
 
   // Only chunks near the viewport mount, so only they pay for the JS rewrites and native parse.
   const { chunks, definitions } = splitMarkdown(markdown);
@@ -299,7 +321,14 @@ export function FileMarkdownPreview(props: {
         estimatedItemSize={
           (styles.nativeTextStyle.lineHeight *
             chunks.reduce((lines, chunk) => lines + chunk.lines, 0)) /
-          chunks.length
+          Math.max(chunks.length, 1)
+        }
+        ListHeaderComponent={
+          properties === null ? null : (
+            <View className="mx-auto w-full max-w-[760px]">
+              <NoteProperties properties={properties} renderValue={renderMarkdown} />
+            </View>
+          )
         }
         recycleItems={false}
         contentContainerStyle={{ paddingHorizontal: 18, paddingVertical: 18 }}
@@ -312,6 +341,20 @@ export function FileMarkdownPreview(props: {
       />
       {modals}
     </View>
+  );
+}
+
+/** A piece of a note: its wikilinks written as links, under the scope that resolves them. */
+function NoteMarkdown(props: {
+  readonly markdown: string;
+  readonly scope: Omit<NoteLinkScope, "wikilinks">;
+  readonly render: (markdown: string) => ReactNode;
+}) {
+  const { markdown, wikilinks } = markdownWithWikilinkLinks(props.markdown);
+  return (
+    <NoteLinkScopeContext value={{ ...props.scope, wikilinks }}>
+      {props.render(markdown)}
+    </NoteLinkScopeContext>
   );
 }
 

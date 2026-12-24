@@ -1,3 +1,5 @@
+import { findWikilinks } from "./wikilinks.ts";
+
 const LEADING_FRONTMATTER =
   /^\uFEFF?---[ \t]*(?:\r\n|\r|\n)(?:[\s\S]*?(?:\r\n|\r|\n))??(?:---|\.\.\.)[ \t]*(?=\r\n|\r|\n|$)/;
 
@@ -149,4 +151,48 @@ function splitFlowSequence(inner: string): string[] {
   }
   items.push(inner.slice(start));
   return items.map(unquoteYamlScalar).filter((item) => item !== "");
+}
+
+// A web address, left as written so the renderer links it.
+const URL_PATTERN = /https?:\/\/[^\s<>]+/g;
+
+/** A property's values as markdown: a list for a list, its wikilinks and URLs kept as written. */
+export function propertyMarkdown(property: FrontmatterProperty): string {
+  const values = property.values.map(valueMarkdown);
+  return property.list ? values.map((value) => `- ${value}`).join("\n") : (values[0] ?? "");
+}
+
+function valueMarkdown(value: string): string {
+  const kept: Array<readonly [number, number]> = [
+    ...findWikilinks(value).map((match) => [match.start, match.end] as const),
+    ...[...value.matchAll(URL_PATTERN)].map(
+      (match) => [match.index, match.index + match[0].length] as const,
+    ),
+  ].sort((left, right) => left[0] - right[0]);
+  let text = "";
+  let at = 0;
+  for (const [start, end] of kept) {
+    if (start < at) continue;
+    text += escapeMarkdown(value.slice(at, start)) + value.slice(start, end);
+    at = end;
+  }
+  return (text + escapeMarkdown(value.slice(at))).replace(/\n/g, "  \n");
+}
+
+function escapeMarkdown(text: string): string {
+  return text.replace(/[\\`*_{}[\]()#+\-.!|<>~&]/g, "\\$&");
+}
+
+/** The properties that have a value, each with a row id. A block can repeat a name. */
+export function shownProperties(
+  properties: ReadonlyArray<FrontmatterProperty>,
+): ReadonlyArray<readonly [string, FrontmatterProperty]> {
+  const seen = new Map<string, number>();
+  return properties
+    .filter((property) => property.values.length > 0)
+    .map((property) => {
+      const count = seen.get(property.key) ?? 0;
+      seen.set(property.key, count + 1);
+      return [`${property.key}#${count}`, property] as const;
+    });
 }

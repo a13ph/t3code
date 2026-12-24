@@ -1,4 +1,4 @@
-import type { FrontmatterProperty } from "@t3tools/shared/markdownFrontmatter";
+import { type FrontmatterProperty, propertyMarkdown } from "@t3tools/shared/markdownFrontmatter";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { ChevronRight } from "lucide-react";
@@ -8,7 +8,6 @@ import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useTheme } from "~/hooks/useTheme";
 
 import { type NoteLinks, ResolvedTargetChip } from "./noteLinks";
-import { propertyMarkdown } from "./notePropertiesMarkdown";
 import { useNoteBacklinks } from "./useNoteLinkLookups";
 
 const PROPERTIES_OPEN_STORAGE_KEY = "t3code.noteProperties.open";
