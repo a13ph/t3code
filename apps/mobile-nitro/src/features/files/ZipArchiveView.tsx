@@ -13,6 +13,7 @@ import {
   zipFolderLabel,
   type ZipEntry,
 } from "@t3tools/client-runtime/zip/tree";
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { filePreviewDelimiter, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import {
   decodeFilePreviewText,
@@ -614,7 +615,7 @@ function ZipEntryPreview(props: {
         ) : kind === "markdown" && rendered ? (
           <ScrollView layout={{ flex: 1 }}>
             <ScrollViewContent layout={{ padding: 16 }}>
-              <Markdown text={decoded.text} />
+              <Markdown text={maskMarkdownFrontmatter(decoded.text)} />
             </ScrollViewContent>
           </ScrollView>
         ) : (

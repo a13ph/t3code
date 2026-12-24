@@ -4,6 +4,10 @@ import { ProjectReadFileError, type AssetResource, type ScopedThreadRef } from "
 import { filePreviewDelimiter, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import { filePreviewKind, isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import {
+  maskMarkdownFrontmatter,
+  readFrontmatterProperties,
+} from "@t3tools/shared/markdownFrontmatter";
+import {
   fileBasename,
   isAbsolutePath,
   isWindowsAbsolutePath,
@@ -47,6 +51,7 @@ import { useFloatingBottom } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { useTheme } from "../../ui/theme.ts";
+import { NoteProperties } from "./NoteProperties.tsx";
 import { alert } from "../../ui/uikit.ts";
 import { ListMessage } from "../forge/ForgeUI.tsx";
 import {
@@ -498,6 +503,7 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
       return <DelimitedFilePreview table={table} />;
     }
     if (props.kind === "markdown" && rendered) {
+      const properties = readFrontmatterProperties(file.contents);
       return (
         <ScrollView>
           <ScrollViewContent
@@ -508,7 +514,19 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
               paddingRight: insets.right + 16,
             }}
           >
-            <MessageMarkdown threadRef={threadRef} text={file.contents} directory={fileDirectory} />
+            {properties === null ? null : (
+              <NoteProperties
+                properties={properties}
+                renderValue={(text) => (
+                  <MessageMarkdown threadRef={threadRef} text={text} directory={fileDirectory} />
+                )}
+              />
+            )}
+            <MessageMarkdown
+              threadRef={threadRef}
+              text={maskMarkdownFrontmatter(file.contents)}
+              directory={fileDirectory}
+            />
           </ScrollViewContent>
         </ScrollView>
       );

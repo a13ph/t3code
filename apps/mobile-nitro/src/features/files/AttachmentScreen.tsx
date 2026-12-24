@@ -2,6 +2,7 @@ import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { filePreviewDelimiter, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import {
@@ -374,7 +375,7 @@ function AttachmentText(props: {
               paddingRight: insets.right + 16,
             }}
           >
-            <Markdown text={content.text} />
+            <Markdown text={maskMarkdownFrontmatter(content.text)} />
           </ScrollViewContent>
         </ScrollView>
       ) : (

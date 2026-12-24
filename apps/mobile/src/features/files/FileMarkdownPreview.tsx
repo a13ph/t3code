@@ -2,7 +2,10 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { resolveMobileMarkdownMediaSource } from "../../lib/markdownMediaSource";
 import { getBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
-import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
+import {
+  maskMarkdownFrontmatter,
+  readFrontmatterProperties,
+} from "@t3tools/shared/markdownFrontmatter";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -45,6 +48,7 @@ import {
   resolveMarkdownFileLinkPath,
   resolveWorkspaceFilePath,
 } from "./filePath";
+import { NoteProperties } from "./NoteProperties";
 import { SourceFileSurface } from "./SourceFileSurface";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
@@ -276,6 +280,8 @@ export function FileMarkdownPreview(props: {
     </>
   );
   const markdown = maskMarkdownFrontmatter(props.markdown);
+  // Attachments only hide the block, as on web.
+  const properties = props.captured ? null : readFrontmatterProperties(props.markdown);
 
   // Only chunks near the viewport mount, so only they pay for the JS rewrites and native parse.
   const { chunks, definitions } = splitMarkdown(markdown);
@@ -299,7 +305,14 @@ export function FileMarkdownPreview(props: {
         estimatedItemSize={
           (styles.nativeTextStyle.lineHeight *
             chunks.reduce((lines, chunk) => lines + chunk.lines, 0)) /
-          chunks.length
+          Math.max(chunks.length, 1)
+        }
+        ListHeaderComponent={
+          properties === null ? null : (
+            <View className="mx-auto w-full max-w-[760px]">
+              <NoteProperties properties={properties} renderValue={renderMarkdown} />
+            </View>
+          )
         }
         recycleItems={false}
         contentContainerStyle={{ paddingHorizontal: 18, paddingVertical: 18 }}

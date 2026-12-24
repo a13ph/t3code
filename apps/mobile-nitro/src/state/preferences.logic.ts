@@ -312,6 +312,7 @@ const Preferences = Schema.Struct({
   openThreadsAtLastUserMessage: Schema.Boolean,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
+  notePropertiesOpen: Schema.Boolean,
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -369,6 +370,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
   usageLimitsShowUsed: false,
+  notePropertiesOpen: false,
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -619,6 +621,7 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.openThreadsAtLastUserMessage,
       DEFAULT_PREFERENCES.openThreadsAtLastUserMessage,
     ),
+    notePropertiesOpen: boolOr(record.notePropertiesOpen, DEFAULT_PREFERENCES.notePropertiesOpen),
     usageLimitsShowUsed: boolOr(
       record.usageLimitsShowUsed,
       DEFAULT_PREFERENCES.usageLimitsShowUsed,
