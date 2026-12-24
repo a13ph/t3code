@@ -4,7 +4,9 @@ name: Fork Android APK
 # arm64 APK, the production variant with over-the-air updates off, signs it
 # with the self-build key from the ANDROID_KEYSTORE_* secrets and attaches it
 # to the GitHub Release of the branch's commit. The same key as earlier
-# self-builds lets the APK install as an update over them.
+# self-builds lets the APK install as an update over them. The preview
+# variant has a package name of its own, so it is built too and installs
+# beside the production app.
 
 on:
   push:
@@ -20,13 +22,21 @@ permissions:
 
 jobs:
   apk:
-    name: Build APK
+    name: Build APK (${{ matrix.variant }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: production
+            prefix: t3code
+          - variant: preview
+            prefix: t3code-second
     permissions:
       contents: write
     env:
-      APP_VARIANT: production
+      APP_VARIANT: ${{ matrix.variant }}
       T3CODE_MOBILE_UPDATES_ENABLED: "0"
       EXPO_NO_GIT_STATUS: "1"
       CI: "1"
@@ -87,7 +97,7 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
           printf '%s\n' "$ANDROID_KEYSTORE_PASSWORD" > "$pass"
           build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)"
-          out="t3code-${{ steps.meta.outputs.version }}-arm64-v8a.apk"
+          out="${{ matrix.prefix }}-${{ steps.meta.outputs.version }}-arm64-v8a.apk"
           "$build_tools/apksigner" sign --ks "$keystore" --ks-key-alias t3code \
             --ks-pass "file:$pass" --out "$out" \
             apps/mobile/android/app/build/outputs/apk/release/app-release.apk
