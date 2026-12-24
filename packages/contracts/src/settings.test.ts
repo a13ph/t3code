@@ -38,6 +38,15 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
+it("preserves the default thread gap and round-trips custom gaps", () => {
+  expect(decodeClientSettings({}).sidebarThreadRowGap).toBe(1);
+  for (const gap of [0, 6]) {
+    const settings = decodeClientSettings({ sidebarThreadRowGap: gap });
+    expect(encodeClientSettings(settings).sidebarThreadRowGap).toBe(gap);
+  }
+  expect(() => decodeClientSettings({ sidebarThreadRowGap: -1 })).toThrow();
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();

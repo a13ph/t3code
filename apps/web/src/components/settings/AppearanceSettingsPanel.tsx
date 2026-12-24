@@ -26,6 +26,8 @@ import { useTheme } from "../../hooks/useTheme";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
+import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
+import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 import { ThemeLibrary } from "./ThemeSettings";
 import {
   SettingResetButton,
@@ -366,6 +368,47 @@ export function AppearanceSettingsPanel() {
         />
         <ThreadDetailsItemsRow />
         <SidebarRowLayoutRow />
+        <SettingsRow
+          {...searchableSetting("sidebar-thread-row-gap")}
+          devicePreference
+          description={gt`Space in pixels between single-line thread rows.`}
+          resetAction={
+            settings.sidebarThreadRowGap !== DEFAULT_UNIFIED_SETTINGS.sidebarThreadRowGap ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset thread row gap to default`}
+                onClick={() =>
+                  updateSettings({
+                    sidebarThreadRowGap: DEFAULT_UNIFIED_SETTINGS.sidebarThreadRowGap,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <div className="w-24">
+              <NumberField
+                value={settings.sidebarThreadRowGap}
+                min={0}
+                size="sm"
+                onValueCommitted={(value) => {
+                  if (
+                    value !== null &&
+                    Number.isInteger(value) &&
+                    value !== settings.sidebarThreadRowGap
+                  )
+                    updateSettings({ sidebarThreadRowGap: value });
+                }}
+              >
+                <NumberFieldGroup>
+                  <NumberFieldInput
+                    aria-label={gt`Thread row gap`}
+                    onKeyDown={commitNumberFieldOnEnter}
+                  />
+                </NumberFieldGroup>
+              </NumberField>
+            </div>
+          }
+        />
         <SettingsRow
           {...searchableSetting("effort-display")}
           description={gt`Show reasoning effort in the composer as its name, such as High, or as bars.`}

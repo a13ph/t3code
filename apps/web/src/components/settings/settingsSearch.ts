@@ -443,6 +443,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "sidebar-thread-row-gap",
+    title: msg("Thread row gap"),
+    to: "/settings/appearance",
+    searchTerms: [msg("sidebar spacing")],
+  },
+  {
     id: "effort-display",
     title: msg("Effort display"),
     to: "/settings/appearance",
