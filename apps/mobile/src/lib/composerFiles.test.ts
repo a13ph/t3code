@@ -331,6 +331,7 @@ describe("composer file attachments", () => {
       mocks.cacheEntries.set(recent, now - 1);
       mocks.cacheEntries.set(unknown, null);
       mocks.cacheEntries.set("photo.png", 1);
+      mocks.cacheEntries.set("55555555-5555-4555-8555-555555555555.mp4", 1);
       mocks.cacheEntries.set(`nested/${expired}`, 1);
       mocks.cacheEntries.set(`../${expired}`, 1);
       const root = `${mocks.cacheUri}/ImagePicker`;

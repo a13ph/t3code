@@ -2,7 +2,7 @@ export const COMPOSER_ATTACHMENT_DIRECTORY = "t3-composer-attachments";
 
 const UUID_PATTERN = "[a-f\\d]{8}-[a-f\\d]{4}-[a-f\\d]{4}-[a-f\\d]{4}-[a-f\\d]{12}";
 export const IMAGE_PICKER_DIRECTORY = "ImagePicker";
-const IMAGE_PICKER_FILE_NAME = new RegExp(`^${UUID_PATTERN}\\.[a-z0-9]+$`, "i");
+const IMAGE_PICKER_FILE_NAME = new RegExp(`^${UUID_PATTERN}\\.(?:jpe?g|png|gif|bmp|webp)$`, "i");
 const GENERATED_FILE_NAME = new RegExp(`^${UUID_PATTERN}-`, "i");
 const DOCUMENT_PICKER_DIRECTORY = "DocumentPicker";
 // Expo stages picks as `<uuid>.<ext>`, or `<uuid>.` without an extension, on iOS and Android.
