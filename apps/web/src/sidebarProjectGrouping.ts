@@ -1,3 +1,4 @@
+import { repositoryGroupingDisplayNameOf } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   ScopedProjectRef,
@@ -211,6 +212,31 @@ export function buildPhysicalToLogicalProjectKeyMap(input: {
     mapping,
   });
   return mapping;
+}
+
+/** Shorten only repository-derived labels. Folder names and explicit titles are literal. */
+export function sidebarProjectLabels(
+  groups: readonly Pick<
+    SidebarProjectSnapshot,
+    "hasCustomTitle" | "title" | "displayName" | "repositoryIdentity"
+  >[],
+) {
+  const shortNames = groups.map((group) => {
+    if (group.hasCustomTitle) return group.title;
+    const remote =
+      group.repositoryIdentity && repositoryGroupingDisplayNameOf(group.repositoryIdentity);
+    return remote && remote === group.displayName ? remote.split("/").at(-1)! : group.displayName;
+  });
+  const counts = new Map<string, number>();
+  for (const name of shortNames) {
+    const key = name.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return shortNames.map((name, index) =>
+    counts.get(name.toLowerCase()) === 1 || groups[index]!.hasCustomTitle
+      ? name
+      : groups[index]!.displayName,
+  );
 }
 
 export function buildSidebarProjectSnapshots(

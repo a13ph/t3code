@@ -14,7 +14,7 @@ import { Atom } from "effect/reactivity";
 import { useMessages } from "gt-react";
 
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
-import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+import { buildSidebarProjectSnapshots, sidebarProjectLabels } from "../sidebarProjectGrouping";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import { useProjects } from "../state/entities";
 import { environmentProjects } from "../state/projects";
@@ -197,5 +197,9 @@ export function useSidebarProjectGroups(excludedEnvironmentIds?: ReadonlySet<Env
     },
     resolve,
   );
-  return sortLogicalProjectsByRanks(unsortedGroups, ranks);
+  const projectLabels = sidebarProjectLabels(unsortedGroups);
+  return sortLogicalProjectsByRanks(
+    unsortedGroups.map((group, index) => ({ ...group, displayName: projectLabels[index]! })),
+    ranks,
+  );
 }

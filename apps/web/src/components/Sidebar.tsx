@@ -995,7 +995,8 @@ function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
         const project = projectByKey.get(key);
         return [
           key,
-          project && isSubfolderOfRepositoryGroup(group.projectKey, project)
+          project &&
+          (project.hasCustomTitle || isSubfolderOfRepositoryGroup(group.projectKey, project))
             ? project.title
             : group.displayName,
         ] as const;
