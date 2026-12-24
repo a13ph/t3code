@@ -307,6 +307,59 @@ function deepActiveElement() {
 }
 
 describe("source file focus", () => {
+  it.each(["shortcut", "menu"])("copies offscreen editor rows via %s", async (method) => {
+    using _settings = setup();
+    localStorage.setItem("t3code.renderMarkdown", "false");
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["markdown"] });
+    const contents = Array.from({ length: 400 }, (_, i) => "line " + i).join("\n");
+    state.file = {
+      relativePath: "notes.md",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+    await using screen = await render(
+      <div style={{ width: 560, height: 400, display: "flex", flexDirection: "column" }}>
+        {filePreview("notes.md", null, null, { environmentId, threadId: ThreadId.make(method) })}
+      </div>,
+    );
+    const root = () => screen.container.querySelector("diffs-container")?.shadowRoot;
+    const editor = await vi.waitFor(() => {
+      const area = root()?.querySelector<HTMLElement>('[data-content][contenteditable="true"]');
+      expect(area).toBeTruthy();
+      return area!;
+    });
+    expect(editor.querySelectorAll("[data-line]").length).toBeLessThan(400);
+    const line = editor.querySelector("[data-line]")!;
+    await userEvent.click(line);
+    if (method === "shortcut") {
+      await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+    } else {
+      line.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, composed: true, button: 2 }),
+      );
+      document.execCommand("selectAll");
+    }
+    await vi.waitFor(() => {
+      const clipboardData = new DataTransfer();
+      editor.dispatchEvent(
+        new ClipboardEvent("copy", {
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+          clipboardData,
+        }),
+      );
+      const copied = clipboardData.getData("text/plain");
+      expect(copied.length).toBe(contents.length);
+      expect(copied).toBe(contents);
+    });
+  });
+
   it("hands panel focus to the file's editor, which owns mod+f", async () => {
     using _settings = setup();
     const style = document.createElement("style");

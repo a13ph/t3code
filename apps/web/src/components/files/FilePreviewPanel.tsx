@@ -1278,6 +1278,19 @@ function EditableFileSurface({
     return installFileEditorDismissal({
       root,
       editor: { setSelections: (selections) => editorRef.current?.setSelections(selections) },
+      onSelectAll: () => {
+        const editor = editorRef.current;
+        const doc = editor?.getEditState()?.document;
+        if (!editor || !doc) return;
+        const line = doc.lineCount - 1;
+        editor.setSelections([
+          {
+            start: { line: 0, character: 0 },
+            end: { line, character: doc.getLineLength(line) },
+            direction: "forward",
+          },
+        ]);
+      },
       isBlocked: () => hasOpenCommentForm,
       isIgnoredTarget: (event) =>
         toolbarElementRef.current !== null &&

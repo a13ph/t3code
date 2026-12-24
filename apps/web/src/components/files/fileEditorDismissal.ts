@@ -6,6 +6,7 @@ interface FileEditorDismissalOptions {
   isBlocked: () => boolean;
   isIgnoredTarget?: (event: PointerEvent) => boolean;
   onDismiss: () => void;
+  onSelectAll: () => void;
 }
 
 export function clearFileEditorNativeSelection(root: HTMLElement | null): void {
@@ -51,12 +52,32 @@ export function installFileEditorDismissal({
   isBlocked,
   isIgnoredTarget,
   onDismiss,
+  onSelectAll,
 }: FileEditorDismissalOptions): () => void {
+  let menuOpen = false;
+  const handleContextMenu = () => {
+    menuOpen = isFileEditorFocused(root);
+  };
+  // Chromium starts native Select All on the shadow host. The mounted rows cover
+  // only the viewport, so let the editor select its document instead.
+  const handleSelectStart = (event: Event) => {
+    if (
+      !menuOpen ||
+      event.target !== root.querySelector("diffs-container") ||
+      !isFileEditorFocused(root)
+    )
+      return;
+    menuOpen = false;
+    event.preventDefault();
+    onSelectAll();
+  };
   const handlePointerDown = (event: PointerEvent) => {
+    menuOpen = false;
     if (isBlocked() || event.composedPath().includes(root) || isIgnoredTarget?.(event)) return;
     dismissFileEditorInteraction({ root, editor, onDismiss });
   };
   const handleKeyDown = (event: KeyboardEvent) => {
+    menuOpen = false;
     if (event.key !== "Escape" || isBlocked() || !isFileEditorFocused(root)) return;
     event.stopImmediatePropagation();
     if (event.isComposing || event.keyCode === 229) return;
@@ -66,9 +87,13 @@ export function installFileEditorDismissal({
 
   // The editor's own document: a thread pop-out is another one.
   const doc = root.ownerDocument;
+  root.addEventListener("contextmenu", handleContextMenu, true);
+  root.addEventListener("selectstart", handleSelectStart, true);
   doc.addEventListener("pointerdown", handlePointerDown, true);
   doc.addEventListener("keydown", handleKeyDown, true);
   return () => {
+    root.removeEventListener("contextmenu", handleContextMenu, true);
+    root.removeEventListener("selectstart", handleSelectStart, true);
     doc.removeEventListener("pointerdown", handlePointerDown, true);
     doc.removeEventListener("keydown", handleKeyDown, true);
   };
