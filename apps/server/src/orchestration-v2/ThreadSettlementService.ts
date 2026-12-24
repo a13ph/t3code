@@ -30,6 +30,7 @@ import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as GitManager from "../git/GitManager.ts";
@@ -41,6 +42,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { askReaderConfigured, awaitsAskReader } from "./AskReader.ts";
 import { makeForegroundWorkTracker } from "./foregroundWork.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -246,6 +248,20 @@ export function isAutoSettlementCandidate(
   return !threadHasQueuedTurnStart(thread, nowMs);
 }
 
+/**
+ * The thread's latest replies still ask the user something, so only the user settles it. Checked
+ * just before a settle, since it reads the thread's shell. A delegated task asks its parent.
+ */
+export const awaitsUserAnswer = (
+  projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadShell">,
+  thread: Pick<ProjectionStore.ProjectionSettlementCandidate, "id" | "lineage">,
+) =>
+  isDelegatedAppThread(thread)
+    ? Effect.succeed(false)
+    : projections
+        .getThreadShell(thread.id)
+        .pipe(Effect.map((shell) => shell?.latestReplyAsks === true));
+
 export const isSnoozed = ProjectionStore.isSnoozed;
 
 /**
@@ -362,6 +378,27 @@ function autoSettlementSettingsKey(settings: import("@t3tools/contracts").Server
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const sql = yield* SqlClient.SqlClient;
+  const askReaderOn = yield* askReaderConfigured;
+  // An ask the reader has yet to find holds the thread too. That check comes first: a verdict
+  // stored between the two is then seen by the second. A failed check holds its thread.
+  const mayAskUser = Effect.fnUntraced(
+    function* (thread: ProjectionStore.ProjectionSettlementCandidate) {
+      if (askReaderOn && (yield* awaitsAskReader(sql, thread.id))) return true;
+      return yield* awaitsUserAnswer(projections, thread);
+    },
+    (effect, thread) =>
+      effect.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logWarning("automatic thread settlement could not check for an ask", {
+              threadId: thread.id,
+              cause: Cause.pretty(cause),
+            }).pipe(Effect.as(true)),
+        ),
+      ),
+  );
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const git = yield* GitManager.GitManager;
@@ -436,6 +473,8 @@ export const make = Effect.gen(function* () {
         if (settlesWithoutTimer(thread)) {
           if (isSnoozed(thread, nowMs)) return null;
           if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+          // Not held for the ask reader: a quiet check settles now or never.
+          if (yield* awaitsUserAnswer(projections, thread)) return null;
           // The store returns a subagent once its parent is done, or once its own run ended and
           // the parent holds its result. A task delegated from a linked environment has no parent
           // here, so it settles once its own work is done. Neither runs its own lookup.
@@ -465,6 +504,7 @@ export const make = Effect.gen(function* () {
         if (settledAt === null) return thread;
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        if (yield* mayAskUser(thread)) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
@@ -510,8 +550,13 @@ export const make = Effect.gen(function* () {
           visibleThreadPullRequests(thread.pullRequests ?? []).length === 0
         ) {
           // Retention needs the branch lookup to see whether an open PR keeps this thread.
-          deferred.add(thread.id);
-          return Effect.succeed(thread);
+          return mayAskUser(thread).pipe(
+            Effect.map((held) => {
+              if (held) return null;
+              deferred.add(thread.id);
+              return thread;
+            }),
+          );
         }
         return settleThread(thread, null);
       },
@@ -608,7 +653,7 @@ export const make = Effect.gen(function* () {
     ) {
       const currentSettings = yield* settingsService.getSettings;
       const decisionNow = yield* DateTime.now;
-      return group.some((thread) => {
+      const settling = group.filter((thread) => {
         const { settings } = resolveProjectSettings(currentSettings, thread.projectId);
         return (
           resolveAutoSettlementAt({
@@ -621,6 +666,11 @@ export const make = Effect.gen(function* () {
           }) !== null
         );
       });
+      // Threads held for an ask need no fresh host lookup on every sweep.
+      for (const thread of settling) {
+        if (!(yield* mayAskUser(thread))) return true;
+      }
+      return false;
     });
 
     const pullRequestFor = Effect.fnUntraced(function* (
