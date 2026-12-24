@@ -3729,6 +3729,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (targetDraftId === undefined && !targetThread) return false;
         event.preventDefault();
         event.stopPropagation();
+        routeReveal.keyboardKey = targetRowKey;
         if (targetDraftId !== undefined) navigateToDraft(targetDraftId);
         else if (targetThread)
           navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
@@ -3772,6 +3773,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     navigateToThread,
     orderedRowKeys,
     queueJumpKeys,
+    routeReveal,
     routeRowKey,
     routeThreadRef,
     threadByKey,
