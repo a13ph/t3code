@@ -571,7 +571,7 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     cancelBoundaryScroll();
     const scroll = visitScroll();
     // The first scroll of a visit is measured from where the thread opened.
-    scroll.lastMeasure ??= measureList();
+    if (scroll.lastMeasure === null) scroll.lastMeasure = measureList();
     const awayFromEnd = () => isListAtEnd() === false;
     // At the end the gesture moves nothing, and a short reply must stay above a growing composer.
     if (questionRevealRef.current !== null && awayFromEnd()) questionRevealRef.current = "moved";
