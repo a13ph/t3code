@@ -1166,6 +1166,61 @@ describe("deriveMessagesTimelineRows", () => {
       },
     );
 
+    it.each(
+      replyKinds.flatMap(([kind, reply]) =>
+        [false, true].map((streaming) => [kind, streaming, reply] as const),
+      ),
+    )(
+      "keeps a resent reply folded after the answer while the run goes on, as %s, streaming %s",
+      (_, streaming, reply) => {
+        const runId = RunId.make("turn-1");
+        const next = message("assistant-next", "Deleting it now.", "2026-01-01T00:00:06Z");
+        const rows = deriveMessagesTimelineRows({
+          timelineEntries: [
+            user,
+            reply("assistant-report", report, "2026-01-01T00:00:01Z"),
+            askTool("ask-refused", "2026-01-01T00:00:02Z", "failed"),
+            reply("assistant-resent", `${report} Pick one.`, "2026-01-01T00:00:03Z"),
+            askTool("ask-retry", "2026-01-01T00:00:04Z"),
+            work("ask-1", "2026-01-01T00:00:05Z", {
+              label: "Answered questions",
+              itemType: "user_input_request",
+              questionAnswer: {
+                requestId: "ask-1",
+                questionTextById: { pick: "A or B?" },
+                answers: { pick: "A" },
+                attachmentsByQuestionId: {},
+              },
+            }),
+            { ...next, message: { ...next.message, streaming } },
+          ],
+          latestRun: {
+            runId,
+            status: "running",
+            startedAt: "2026-01-01T00:00:00Z",
+            completedAt: null,
+          },
+          runningRunId: runId,
+          isWorking: true,
+          activeTurnStartedAt: "2026-01-01T00:00:00Z",
+          turnDiffSummaries: [],
+          supportsConversationRollback: false,
+        });
+        expect(
+          rows.flatMap((row) =>
+            (row.kind === "message" && row.message.role === "assistant") ||
+            row.kind === "sent-message"
+              ? [[row.id, row.replacedReply?.expanded ?? "shown"]]
+              : [],
+          ),
+        ).toEqual([
+          ["assistant-report-entry", false],
+          ["assistant-resent-entry", "shown"],
+          ["assistant-next-entry", "shown"],
+        ]);
+      },
+    );
+
     it("keeps a final answer of an interrupted run that a steered reply repeats", () => {
       const runId = RunId.make("turn-1");
       const finalAnswer = {

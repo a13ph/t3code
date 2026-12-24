@@ -165,7 +165,7 @@ function interruptedRunIds(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<R
 
 /**
  * Replies that render collapsed because the agent wrote them again: those inside a fold, and
- * those of a run left open while it waits on a question or after a stop.
+ * those of a run left open while it is still going or after a stop.
  */
 export function replacedReplyEntryIds(input: {
   readonly rewrittenReplies: RewrittenReplies;
@@ -186,13 +186,7 @@ export function replacedReplyEntryIds(input: {
     // A stopped run stays itemized only until a newer run starts.
     const staysOpen =
       (stoppedRunIds.has(runId) && (input.latestRun === null || input.latestRun.runId === runId)) ||
-      (runId === input.unsettledRunId &&
-        entries.some(
-          (entry) =>
-            entry.kind === "work" &&
-            entry.entry.itemType === "user_input_request" &&
-            entry.entry.questionAnswer === undefined,
-        ));
+      runId === input.unsettledRunId;
     if (!staysOpen) continue;
     for (const { id } of entries) {
       if (restatedIds.has(id) && !input.retainedReplyEntryIds.has(id)) ids.add(id);

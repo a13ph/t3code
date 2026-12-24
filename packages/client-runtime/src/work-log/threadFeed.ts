@@ -1724,7 +1724,11 @@ function deriveFeedFoldRetainedAssistantIds(
 ): ReadonlySet<string> {
   const retained = new Set<string>();
   for (const group of groupsByRunId.values()) {
-    if (feedRunGroupIsStreaming(group)) continue;
+    // A reply still being written keeps nothing in view yet, but the ones
+    // already written again stay folded meanwhile.
+    const streaming = feedRunGroupIsStreaming(group);
+    const isStreamingEntry = (entry: ThreadFeedEntry) =>
+      entry.type === "message" && entry.message.streaming;
     const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
     const wakeIndexes = new Set(group.wakeSegments.map((segment) => segment.startIndex));
     const replies: TurnFoldReplyEntry[] = [];
@@ -1732,14 +1736,18 @@ function deriveFeedFoldRetainedAssistantIds(
       if (steerIndexes.has(index)) replies.push({ kind: "steer" });
       if (wakeIndexes.has(index)) replies.push({ kind: "wake" });
       const entry = group.entries[index];
-      if (entry !== undefined) replies.push(...feedEntryToTurnFoldReplyEntries(entry));
+      if (entry !== undefined && !isStreamingEntry(entry)) {
+        replies.push(...feedEntryToTurnFoldReplyEntries(entry));
+      }
     }
-    for (const id of selectRetainedFeedReplyIds(
-      group.entries,
+    const kept = selectRetainedFeedReplyIds(
+      streaming ? group.entries.filter((entry) => !isStreamingEntry(entry)) : group.entries,
       replies,
       restatedFinals,
       rewrittenReplies,
-    )) {
+    );
+    if (streaming) continue;
+    for (const id of kept) {
       retained.add(id);
     }
   }
@@ -2594,6 +2602,26 @@ export function deriveThreadFeedPresentation(
         display.hasSubagents === true,
       );
   const replacedReplyIds = foldedReplacedReplyIds(foldsByAnchorId.values(), rewrittenReplies);
+  // A run still going or just stopped has no fold, so its rewritten replies
+  // collapse here.
+  for (const [runId, group] of groupsByRunId) {
+    const open =
+      runId === activeRunId ||
+      ((latestRun === null || latestRun.runId === runId) &&
+        group.entries.some(
+          (entry) =>
+            entry.type === "activity-group" &&
+            entry.activities.some(
+              ({ projectedItem }) => projectedItem.item.type === "run_interrupt_result",
+            ),
+        ));
+    if (!open) continue;
+    for (const { id } of group.entries) {
+      if (rewrittenReplies.restatedIds.has(id) && !foldRetainedAssistantIds.has(id)) {
+        replacedReplyIds.add(id);
+      }
+    }
+  }
   const collapsedEntryIds = new Set<string>();
   for (const fold of foldsByAnchorId.values()) {
     if (!expandedRunIds.has(fold.runId)) {
