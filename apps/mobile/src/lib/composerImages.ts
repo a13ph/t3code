@@ -20,6 +20,8 @@ import { getMessages, msg } from "gt-react-native";
 import { estimateBase64ByteSize } from "./base64";
 import {
   COMPOSER_ATTACHMENT_DIRECTORY,
+  IMAGE_PICKER_DIRECTORY,
+  imagePickerCacheName,
   isComposerAttachmentFileRetained,
   resolveOwnedComposerAttachmentFileUri,
   isDocumentPickerCacheFile,
@@ -494,6 +496,32 @@ export async function pickComposerFiles(input: {
   }
 }
 
+const IMAGE_PICKER_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
+
+export async function pruneImagePickerCache(now: number, referencedUris: () => Iterable<string>) {
+  const { Directory, File, Paths } = await import("expo-file-system");
+  const directory = new Directory(Paths.cache, IMAGE_PICKER_DIRECTORY);
+  if (!directory.exists) return;
+  const referenced = new Set<string>();
+  for (const uri of referencedUris()) {
+    const name = imagePickerCacheName(uri, Paths.cache.uri);
+    if (name) referenced.add(name);
+  }
+  for (const file of directory.list()) {
+    if (!(file instanceof File)) continue;
+    const name = imagePickerCacheName(file.uri, Paths.cache.uri);
+    if (!name || referenced.has(name) || isComposerAttachmentFileRetained(file.uri)) continue;
+    const modified = file.modificationTime;
+    if (modified !== null && modified > 0 && modified < now - IMAGE_PICKER_RETENTION_MS) {
+      try {
+        file.delete();
+      } catch (error) {
+        console.warn("[composer-attachments] could not remove old picker copy", error);
+      }
+    }
+  }
+}
+
 async function loadImagePicker() {
   try {
     return await import("expo-image-picker");
@@ -597,6 +625,15 @@ export async function pickComposerMedia(input: {
   } finally {
     if (source !== "library") {
       for (const asset of result.assets) await removeTemporaryCapture(asset.uri);
+    } else {
+      const { Directory, File, Paths } = await import("expo-file-system");
+      const directory = new Directory(Paths.cache, IMAGE_PICKER_DIRECTORY);
+      for (const asset of result.assets) {
+        const name = imagePickerCacheName(asset.uri, Paths.cache.uri);
+        if (name) {
+          await removeTemporaryCapture(new File(directory, name).uri);
+        }
+      }
     }
   }
 }
