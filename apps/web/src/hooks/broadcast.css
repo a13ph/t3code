@@ -1,6 +1,6 @@
 /* Setting only the selection background keeps the underlying highlight foreground. */
 ::selection {
-  background-color: rgb(75 130 255 / 40%);
+  background-color: rgb(120 142 168 / 36%);
 }
 
 /* In forced colors, Chromium needs the highlight rule on the originating element. */
