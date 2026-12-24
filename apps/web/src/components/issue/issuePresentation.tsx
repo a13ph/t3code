@@ -15,6 +15,8 @@ export const IssueGlyph = { issue: CircleDotIcon } as const;
 const STANDALONE_TRACKERS: Partial<Record<string, { providerName: string; Icon: Icon }>> = {
   linear: { providerName: "Linear", Icon: LinearIcon },
   jira: { providerName: "Jira", Icon: JiraIcon },
+  redmine: { providerName: "Redmine", Icon: TicketIcon },
+  trac: { providerName: "Trac", Icon: TicketIcon },
 };
 
 /** A git host's tracker wears the host's own icon and name; a standalone tracker wears its kind. */
