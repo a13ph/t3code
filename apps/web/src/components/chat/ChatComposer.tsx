@@ -2284,7 +2284,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       citationComment?: {
         start: number;
         sourceAnchor: AssistantCitationSourceAnchor;
-        insertedSpaces: ComposerCitationCommentRequest["insertedSpaces"];
+        insertedSpaces: NonNullable<ComposerCitationCommentRequest["insertedSpaces"]>;
       };
     },
   ): boolean => {

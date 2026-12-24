@@ -91,7 +91,7 @@ describe("observeCitedSpans", () => {
     document.body.append(root);
     onTestFinished(() => root.remove());
     const spans = collectCitedAssistantSpans([
-      `${cite("Plan the deploy first.", " OK ")} ${cite("Then run the tests.", "which tests?")}`,
+      `${cite("Plan the deploy first.", " OK ")} ${cite("Then run the tests.", "all of them")}`,
       cite("Ask before the restart.", "later"),
     ]).get("response")!;
 
@@ -111,7 +111,7 @@ describe("observeCitedSpans", () => {
     );
     await vi.waitFor(() =>
       expect(onHover).toHaveBeenLastCalledWith(
-        expect.objectContaining({ comments: "which tests?" }),
+        expect.objectContaining({ comments: "all of them" }),
       ),
     );
     root.dispatchEvent(new PointerEvent("pointerleave"));

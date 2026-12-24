@@ -292,6 +292,15 @@ type ComposerCitationVoiceDraft = {
 
 type CitationInsertedSpaces = { before: boolean; after: boolean };
 
+function hasCitation(doc: ProseMirrorNode, citeKey: string): boolean {
+  let found = false;
+  doc.descendants((node) => {
+    if (node.attrs.citeKey === citeKey) found = true;
+    return !found;
+  });
+  return found;
+}
+
 type OpenCitationComment = {
   key: string;
   sourceAnchor?: AssistantCitationSourceAnchor;
@@ -2652,18 +2661,12 @@ function ComposerPromptEditorTiptapInner(
             removeOnCancel: request.insertedSpaces,
             voiceIdentity: resolveCitationVoiceIdentityAtRun(map, target, citation),
           };
-          const isCited = (key: string) => {
-            let found = false;
-            editor.state.doc.descendants((child) => {
-              found ||= child.attrs.citeKey === key;
-              return !found;
-            });
-            return found;
-          };
           // A comment the press outside left open holds dictation or text that is too long. A
           // cancelled new citation is gone, but still named here.
           setOpenCitation((current) =>
-            current && !request.insertedSpaces && isCited(current.key) ? current : next,
+            current && !request.insertedSpaces && hasCitation(editor.state.doc, current.key)
+              ? current
+              : next,
           );
         }
       },
