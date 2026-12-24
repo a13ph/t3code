@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   prepared: new Map<string, unknown>(),
   primaryEnvironmentId: "primary-env",
   statusRequests: [] as string[],
+  onStatus: undefined as ((status: never) => void) | undefined,
   statusUnavailable: false,
   statusTier: "accelerated" as "cpu" | "accelerated",
   modelState: "ready" as "ready" | "missing-model",
@@ -227,6 +228,7 @@ function mockPlatform(
     transcriber: {
       prepare: async () => {
         mocks.recordingOptions.push(input.getTranscriptionOptions());
+        mocks.onStatus = input.getStatusListener?.() as typeof mocks.onStatus;
         return {
           locale: "en",
           transcribe: async () => {
@@ -772,6 +774,21 @@ it("retries a dictation by itself while its destination is offline", async () =>
   await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce(), 5_000);
   expect(mocks.committed).toHaveBeenCalledWith("recovered", expect.anything());
   expect(mocks.microphoneRequests).toHaveLength(1);
+});
+
+it("goes on recording when the model turns out to be missing", async () => {
+  setup({ destination: "env-a" });
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  await act(async () => {
+    mocks.onStatus?.({
+      supported: true,
+      state: "missing-model",
+      modelId: "test-model",
+      benchmarkTier: "accelerated",
+    } as never);
+  });
+  expect(mocks.voice.state.phase).toBe("recording");
 });
 
 it("keeps a failed take when another draft asks for the microphone", async () => {

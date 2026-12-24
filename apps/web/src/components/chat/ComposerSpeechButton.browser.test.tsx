@@ -37,9 +37,9 @@ it.each([
 );
 
 it.each([
-  [true, "Retry transcription"],
-  [false, "Record again"],
-] as const)("offers what the next press does when the audio is kept: %s", async (kept, name) => {
+  [true, "Retry transcription", "Discard recording"],
+  [false, "Record again", "Dismiss voice input error"],
+] as const)("names what each button does when the audio is kept: %s", async (kept, name, close) => {
   const on = actions();
   const state: VoiceInputState = {
     phase: "error",
@@ -53,4 +53,6 @@ it.each([
   );
   await page.getByRole("button", { name }).click();
   expect(on.onStart).toHaveBeenCalledOnce();
+  await page.getByRole("button", { name: close }).click();
+  expect(on.onCancel).toHaveBeenCalledOnce();
 });

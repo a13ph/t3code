@@ -282,6 +282,30 @@ describe("a take whose transcription fails", () => {
     expect(take.text()).toBe("every word");
   });
 
+  it("transcribes a kept take when raw audio was switched on since", async () => {
+    let attach: ReturnType<NonNullable<VoiceInputControllerDependencies["getRecordingHandler"]>> =
+      null;
+    const take = setup(
+      {
+        transcribe: vi
+          .fn<PreparedVoiceTranscription["transcribe"]>()
+          .mockRejectedValueOnce(failed("No model.", false))
+          .mockResolvedValueOnce("every word"),
+      },
+      { getRecordingHandler: () => attach },
+    );
+    await take.controller.start();
+    await take.controller.stop();
+    expect(take.controller.currentState.recordingKept).toBe(true);
+    const attached = vi.fn(async () => undefined);
+    attach = attached;
+    await take.controller.start();
+    expect(take.text()).toBe("every word");
+    expect(attached).not.toHaveBeenCalled();
+    expect(take.recorder.record).toHaveBeenCalledOnce();
+    expect(take.deleted).toEqual([TAKE]);
+  });
+
   it("does not offer a take again once its text is in the draft", async () => {
     const take = setup(
       { transcribe: async () => "every word" },

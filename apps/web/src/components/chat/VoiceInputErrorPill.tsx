@@ -60,7 +60,7 @@ export function VoiceInputErrorPill(props: {
             type="button"
             size={compact ? "icon-xs-pill" : "icon-sm-pill"}
             variant="ghost"
-            aria-label={gt`Dismiss voice input error`}
+            aria-label={props.recordingKept ? gt`Discard recording` : gt`Dismiss voice input error`}
             onPointerDown={(event) => event.preventDefault()}
             onClick={props.onDismiss}
             className="shrink-0"
@@ -69,9 +69,11 @@ export function VoiceInputErrorPill(props: {
           </Button>
         }
         label={
-          props.cancelShortcutLabel
-            ? gt`Dismiss (${{ shortcut: props.cancelShortcutLabel }})`
-            : gt`Dismiss`
+          props.recordingKept
+            ? gt`Discard recording`
+            : props.cancelShortcutLabel
+              ? gt`Dismiss (${{ shortcut: props.cancelShortcutLabel }})`
+              : gt`Dismiss`
         }
       />
       <SharedTooltipTrigger

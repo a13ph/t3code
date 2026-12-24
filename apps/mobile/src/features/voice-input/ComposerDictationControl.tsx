@@ -225,6 +225,8 @@ export function ComposerDictationError(props: {
   readonly error: string | null;
   readonly code?: VoiceInputErrorCode | undefined;
   readonly retrying?: VoiceInputState["retrying"];
+  /** The audio is still here, so the X throws it away. */
+  readonly recordingKept?: VoiceInputState["recordingKept"];
   readonly floating?: boolean;
   readonly onDismiss: () => void;
 }) {
@@ -262,7 +264,9 @@ export function ComposerDictationError(props: {
       {heardNothing ? null : (
         <Pressable
           accessibilityLabel={
-            props.retrying ? gt`Discard recording` : gt`Dismiss voice input error`
+            props.retrying || props.recordingKept
+              ? gt`Discard recording`
+              : gt`Dismiss voice input error`
           }
           accessibilityRole="button"
           className="size-7 items-center justify-center active:opacity-70"

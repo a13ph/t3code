@@ -67,6 +67,7 @@ function EdgeDictationPill() {
           floating
           error={voice.state.error}
           code={voice.state.errorCode}
+          recordingKept={voice.state.recordingKept}
           onDismiss={voice.cancel}
         />
       </View>
@@ -88,7 +89,13 @@ function EdgeDictationPill() {
         }}
       >
         <Pressable
-          accessibilityLabel={isError ? gt`Dismiss voice input error` : gt`Cancel dictation`}
+          accessibilityLabel={
+            voice.state.recordingKept
+              ? gt`Discard recording`
+              : isError
+                ? gt`Dismiss voice input error`
+                : gt`Cancel dictation`
+          }
           accessibilityRole="button"
           className="size-[30px] items-center justify-center active:opacity-70"
           onPress={voice.cancel}

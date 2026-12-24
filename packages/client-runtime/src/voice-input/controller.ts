@@ -476,14 +476,13 @@ export class VoiceInputController {
       this.transcriptionAbortController = abortController;
 
       this.recordingHandler = this.dependencies.getRecordingHandler?.() ?? null;
-      if (
-        this.retryRecording &&
-        (this.recordingHandler || this.retryRecording.ownerKey !== initiatingDraft.ownerKey)
-      ) {
+      if (this.retryRecording && this.retryRecording.ownerKey !== initiatingDraft.ownerKey) {
         this.retryRecording = null;
         this.deleteOwnedRecordings();
       }
       if (this.retryRecording) {
+        // A kept take is transcribed, whatever a new recording would be used for.
+        this.recordingHandler = null;
         this.recordingUri = this.retryRecording.uri;
         this.capturedDraft = initiatingDraft;
         this.transcription = this.retryRecording.transcription;

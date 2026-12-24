@@ -230,10 +230,14 @@ class GlobalVoiceSession {
   }
 
   start(target: VoiceInputTarget): Promise<void> {
-    const rawAudio = target.recordingHandler !== null;
-    if (!canStartVoice(rawAudio)) return Promise.resolve();
     const controller = this.ensureController();
     const { currentState } = controller;
+    // A kept take is transcribed again, also after raw audio was switched on.
+    if (currentState.recordingKept && this.target?.ownerKey === target.ownerKey) {
+      target = { ...target, recordingHandler: null };
+    }
+    const rawAudio = target.recordingHandler !== null;
+    if (!canStartVoice(rawAudio)) return Promise.resolve();
     if (voiceInputBlocksSubmission(currentState)) return Promise.resolve();
     if (voiceInputHoldsMicrophone(currentState) && this.target?.ownerKey !== target.ownerKey)
       return Promise.resolve();

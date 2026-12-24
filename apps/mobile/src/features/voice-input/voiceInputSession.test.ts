@@ -438,6 +438,37 @@ describe("global voice input", () => {
     expect(drafts).toEqual({ first: "spoken text", second: "" });
   });
 
+  it("transcribes a kept take when raw audio was switched on since", async () => {
+    const { session, recorder, prepare } = createSession();
+    const transcribe = vi
+      .fn(async () => "spoken text")
+      .mockRejectedValueOnce(
+        new VoiceTranscriptionError({
+          code: "transcription-failed",
+          message: "No model",
+          retryable: false,
+        }),
+      );
+    prepare.mockResolvedValueOnce({ locale: "en-US", transcribe });
+    let draft = "";
+    const target = createVoiceInputTarget(
+      "first",
+      () => draft,
+      (text) => {
+        draft = text;
+      },
+      { start: 0, end: 0 },
+    );
+    await session.start(target);
+    await session.controller.stop();
+    expect(session.getSnapshot().state.recordingKept).toBe(true);
+    const attach = vi.fn(async () => undefined);
+    await session.start({ ...target, recordingHandler: attach });
+    expect(draft).toBe("spoken text");
+    expect(attach).not.toHaveBeenCalled();
+    expect(recorder.record).toHaveBeenCalledOnce();
+  });
+
   it("finishes the original draft at the recording limit while it is off screen", async () => {
     const { session, recorder } = createSession();
     const commit = vi.fn();

@@ -263,9 +263,13 @@ export class VoiceInputSession {
   }
 
   start(target: VoiceInputTarget): Promise<void> {
+    const { currentState } = this.controller;
+    // A kept take is transcribed again, also after raw audio was switched on.
+    if (currentState.recordingKept && this.ownerKey === target.ownerKey) {
+      target = { ...target, recordingHandler: null };
+    }
     const rawAudio = Boolean(target.recordingHandler);
     if (!this.dependencies.canStart(rawAudio)) return Promise.resolve();
-    const { currentState } = this.controller;
     if (voiceInputBlocksSubmission(currentState)) return Promise.resolve();
     if (voiceInputHoldsMicrophone(currentState) && this.ownerKey !== target.ownerKey)
       return Promise.resolve();
