@@ -19,8 +19,15 @@ export function getQuestionAnswerText(
   if (typeof value === "string") {
     // Options with an explicit value were submitted as that value, not their label.
     const option = question?.options.find((candidate) => candidate.value === value);
+    if (option) return option.label;
+    // A note typed beside a single choice follows the choice on its own line.
+    const end = value.indexOf("\n");
+    const choice = end < 0 ? undefined : value.slice(0, end);
+    const noted = question?.options.find((candidate) => candidate.value === choice);
     // Answers holding context chips are stored in provider form.
-    return option ? option.label : composerContextProviderTextForDisplay(value);
+    return choice !== undefined && noted?.value !== undefined
+      ? `${noted.label}\n${composerContextProviderTextForDisplay(value.slice(end + 1))}`
+      : composerContextProviderTextForDisplay(value);
   }
   if (Array.isArray(value)) {
     return value
