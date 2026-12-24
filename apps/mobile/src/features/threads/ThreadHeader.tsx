@@ -1,7 +1,7 @@
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   threadTitleSnoozes,
@@ -39,6 +39,7 @@ import {
   useThreadGitMenuDefinition,
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
+import { ThreadNoteMark } from "./ThreadNoteMark";
 
 export function ThreadHeader(props: {
   readonly thread?: EnvironmentThreadShell;
@@ -181,6 +182,11 @@ export function ThreadHeader(props: {
       }
       actions={actions}
       menus={menus}
+      trailing={
+        Platform.OS === "android" && props.thread ? (
+          <ThreadNoteMark environmentId={environmentId} threadId={props.thread.id} />
+        ) : undefined
+      }
       hideBottomBorder
     />
   );
