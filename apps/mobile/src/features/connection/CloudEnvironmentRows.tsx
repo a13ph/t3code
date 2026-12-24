@@ -1,6 +1,7 @@
 import { T, useGT, useMessages } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { CopyConnectionError } from "./CopyConnectionError";
 import { ConnectionTraceId } from "./ConnectionTraceId";
 import { useAuth } from "@clerk/expo";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -427,6 +428,7 @@ function CloudEnvironmentRowShell(props: {
           ) : null}
         </StatusContainer>
       </ContentContainer>
+      {props.connectionError ? <CopyConnectionError text={statusText} /> : null}
       {props.onTogglePinned ? (
         <Pressable
           accessibilityRole="button"

@@ -1,6 +1,7 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
+import { CopyConnectionError } from "./CopyConnectionError";
 import { ConnectionTraceId } from "./ConnectionTraceId";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { hasSavedBearerRoute, hostFreezeNotice } from "@t3tools/client-runtime/connection";
@@ -84,6 +85,7 @@ export function ConnectionEnvironmentRow(props: {
   const statusLabel = connectionStatusLabel(props.environment, m);
   const statusTraceId = enabled ? props.environment.connectionErrorTraceId : null;
   const hasConnectionFailure = enabled && props.environment.connectionError !== null;
+  const errorText = diagnosis?.headline ?? (hasConnectionFailure || unsupported ? statusLabel : null);
   const freeze = enabled
     ? hostFreezeNotice(props.environment.environmentLabel, serverConfig?.lastEventLoopStall, m)
     : null;
@@ -186,6 +188,8 @@ export function ConnectionEnvironmentRow(props: {
             </Text>
           ) : null}
         </Pressable>
+
+        {errorText ? <CopyConnectionError text={errorText} /> : null}
 
         {props.onSetPinned ? (
           <Pressable

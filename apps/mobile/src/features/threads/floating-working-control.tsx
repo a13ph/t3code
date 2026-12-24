@@ -20,6 +20,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { BrowserPreviewButton } from "../browser/browser-preview-button";
 import { DevicePreviewButton } from "../devices/device-preview-button";
@@ -84,12 +85,22 @@ export function FloatingWorkingControl(props: {
   const extensionStatus = props.extensionStatus ?? null;
   const extensionOnly = props.status?.kind === "extension";
   const useGlass = NATIVE_LIQUID_GLASS_SUPPORTED && !extensionOnly;
+  const connectionLabel = props.status?.kind === "connection" ? props.status.label : null;
   const actions: ReadonlyArray<FloatingStatusAction> =
-    props.status?.kind === "goal"
-      ? props.status.actions
-      : props.status?.kind === "stop" && props.status.action !== null
-        ? [props.status.action]
-        : [];
+    connectionLabel !== null
+      ? [
+          {
+            label: gt`Copy`,
+            accessibilityLabel: gt`Copy details`,
+            disabled: false,
+            onPress: () => copyTextWithHaptic(connectionLabel, { target: "connection-error" }),
+          },
+        ]
+      : props.status?.kind === "goal"
+        ? props.status.actions
+        : props.status?.kind === "stop" && props.status.action !== null
+          ? [props.status.action]
+          : [];
   const [agentsWidth, setAgentsWidth] = useState(0);
   const hasQueue = props.queuedCount > 0;
   const hasPreview = props.devicePreview !== null || props.browserPreview !== null;
