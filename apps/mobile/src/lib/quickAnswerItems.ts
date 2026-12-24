@@ -2,8 +2,11 @@ import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts";
 import {
   findAssistantCitationText,
   type AssistantTextSelector,
+  type CitedAssistantSpan,
+  type QuickAnswer,
 } from "@t3tools/shared/assistantCitations";
 import type { M } from "gt-react-native";
+import type { RenderedTextChangeEvent, TextHighlight } from "react-native-enriched-markdown";
 import {
   collectCitationItems,
   collectMobileAssistantTextSelectors,
@@ -111,4 +114,50 @@ export function findShownCitation(
     if (offset === match.end) return start === -1 ? null : { start, end: index + 1 };
   }
   return null;
+}
+
+/**
+ * The cited passages a view shows, each in its answer's color, or the plain one without one.
+ * Overlapping plain passages are painted once. A table or code block is tinted whole and over its
+ * text, so it gets one tint however many passages of it are cited.
+ */
+export function citedSpanHighlights(
+  shown: Pick<RenderedTextChangeEvent, "text" | "blocks">,
+  spans: ReadonlyArray<CitedAssistantSpan>,
+  colors: Readonly<Record<QuickAnswer | "plain" | "plainBlock", string>>,
+): TextHighlight[] {
+  const cited = spans.flatMap(({ citation, answer }) => {
+    const range = findShownCitation(shown.text, citation);
+    return range ? [{ ...range, answer }] : [];
+  });
+  return shown.blocks.flatMap((block) => {
+    const inBlock = cited
+      .map(({ start, end, answer }) => ({
+        start: Math.max(start, block.start),
+        end: Math.min(end, block.end),
+        answer,
+      }))
+      .filter(({ start, end }) => start < end);
+    if (block.kind !== "text") {
+      const [first] = inBlock;
+      if (!first) return [];
+      const answer = inBlock.every((range) => range.answer === first.answer) ? first.answer : null;
+      const color = colors[answer ?? "plainBlock"];
+      return [{ start: block.start, end: block.end, color, borderRadius: 4 }];
+    }
+    const plain: Array<{ start: number; end: number }> = [];
+    for (const { start, end } of inBlock
+      .filter((range) => range.answer === null)
+      .sort((a, b) => a.start - b.start)) {
+      const last = plain.at(-1);
+      if (last && start < last.end) last.end = Math.max(last.end, end);
+      else plain.push({ start, end });
+    }
+    return [
+      ...plain.map((range) => ({ ...range, color: colors.plain, borderRadius: 4 })),
+      ...inBlock.flatMap(({ start, end, answer }) =>
+        answer ? [{ start, end, color: colors[answer], borderRadius: 4 }] : [],
+      ),
+    ];
+  });
 }
