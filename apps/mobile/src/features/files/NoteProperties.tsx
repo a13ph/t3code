@@ -13,7 +13,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 
-/** The note's frontmatter, folded under one line. */
+/** The note's frontmatter, under one line that folds it. */
 export function NoteProperties(props: {
   readonly properties: ReadonlyArray<FrontmatterProperty>;
   readonly renderValue: (markdown: string) => ReactNode;
@@ -21,7 +21,8 @@ export function NoteProperties(props: {
   const gt = useGT();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const updatePreferences = useAtomCommand(saveMobilePreferences);
-  const open = AsyncResult.isSuccess(preferences) && preferences.value.notePropertiesOpen === true;
+  const open =
+    !AsyncResult.isSuccess(preferences) || preferences.value.notePropertiesOpen !== false;
   const shown = shownProperties(props.properties);
   const count = shown.length;
   return (

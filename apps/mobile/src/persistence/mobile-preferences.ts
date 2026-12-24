@@ -158,7 +158,10 @@ export interface Preferences {
   readonly markdownFontSize?: number;
   readonly codeFontSize?: number | null;
   readonly codeWordBreak?: boolean;
+  /** Unset means open. */
   readonly notePropertiesOpen?: boolean;
+  /** The last view picked for a Markdown file. */
+  readonly markdownViewMode?: "preview" | "source";
   readonly usageLimitsShowUsed?: boolean;
   readonly mathRenderingEnabled?: boolean;
   /** Unset means on: crash reports are sent unless the user turns them off. */
@@ -292,6 +295,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     codeFontSize?: number | null;
     codeWordBreak?: boolean;
     notePropertiesOpen?: boolean;
+    markdownViewMode?: "preview" | "source";
     usageLimitsShowUsed?: boolean;
     mathRenderingEnabled?: boolean;
     crashReportsEnabled?: boolean;
@@ -425,6 +429,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.codeWordBreak === "boolean") preferences.codeWordBreak = parsed.codeWordBreak;
   if (typeof parsed.notePropertiesOpen === "boolean") {
     preferences.notePropertiesOpen = parsed.notePropertiesOpen;
+  }
+  if (parsed.markdownViewMode === "preview" || parsed.markdownViewMode === "source") {
+    preferences.markdownViewMode = parsed.markdownViewMode;
   }
   if (typeof parsed.usageLimitsShowUsed === "boolean")
     preferences.usageLimitsShowUsed = parsed.usageLimitsShowUsed;

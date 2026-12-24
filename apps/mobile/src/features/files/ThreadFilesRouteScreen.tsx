@@ -14,6 +14,8 @@ import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type AssetResource,
@@ -93,6 +95,7 @@ import {
   isSvgImagePreviewFile,
   isVideoPreviewFile,
   needsWorkspaceFileContents,
+  savedMarkdownViewMode,
 } from "./filePath";
 import { useWorkspaceFileAssetUrlState } from "./workspaceFileAssetUrl";
 import { MOBILE_FULL_FILE_MAX_BYTES, useFullFileText } from "./useFullFileText";
@@ -695,8 +698,15 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   });
   const [modeOverride, setModeOverride] = useState<{
     readonly path: string;
+    readonly line: number | null;
     readonly mode: FileViewMode;
   } | null>(null);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const updatePreferences = useAtomCommand(saveMobilePreferences);
+  const pickViewMode = (path: string, mode: FileViewMode) => {
+    setModeOverride({ path, line: targetLine, mode });
+    if (isMarkdownPreviewFile(path)) void updatePreferences({ markdownViewMode: mode });
+  };
   const [textSelectionPath, setTextSelectionPath] = useState<string | null>(null);
   const [previewRevision, setPreviewRevision] = useState(0);
   const previewKey = JSON.stringify([environmentId, cwd, relativePath, previewRevision]);
@@ -718,11 +728,17 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       isEpubFile ||
       filePreviewDelimiter({ name: relativePath }) !== null);
   const activeMode =
-    relativePath !== null && modeOverride?.path === relativePath
+    relativePath !== null && modeOverride?.path === relativePath && modeOverride.line === targetLine
       ? modeOverride.mode
       : targetLine !== null && filePreviewDelimiter({ name: relativePath ?? "" }) !== null
         ? "source"
-        : defaultViewMode(relativePath);
+        : (savedMarkdownViewMode({
+            relativePath,
+            targetLine,
+            saved: AsyncResult.isSuccess(preferences)
+              ? preferences.value.markdownViewMode
+              : undefined,
+          }) ?? defaultViewMode(relativePath));
   const resolvedActiveMode =
     isVideoFile || isAudioFile || isEpubFile ? "preview" : canPreview ? activeMode : "source";
   // Metadata is needed only to distinguish directories; file contents can load concurrently.
@@ -979,7 +995,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
               : gt({ context: "file view mode" })`Preview`,
             icon: filePreviewDelimiter({ name: relativePath }) ? "tablecells" : "eye",
             inline: true,
-            onPress: () => setModeOverride({ path: relativePath, mode: "preview" }),
+            onPress: () => pickViewMode(relativePath, "preview"),
           } as const)
         : null,
       canToggleMode
@@ -988,7 +1004,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             title: gt({ context: "file view mode, raw source text" })`Source`,
             icon: "doc.text",
             inline: true,
-            onPress: () => setModeOverride({ path: relativePath, mode: "source" }),
+            onPress: () => pickViewMode(relativePath, "source"),
           } as const)
         : null,
       resolvedActiveMode === "source"
