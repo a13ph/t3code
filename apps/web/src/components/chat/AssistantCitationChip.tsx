@@ -228,6 +228,7 @@ export function AssistantCitationChip({
     open: boolean;
     sourceAnchor?: AssistantCitationSourceAnchor | undefined;
     speechTarget?: AssistantCitationSpeechTarget | undefined;
+    onImagePaste?: React.ClipboardEventHandler<HTMLElement> | undefined;
     onOpenChange: (open: boolean) => void;
     onCancel?: () => void;
     /** Drops the citation when a press on assistant text closes it without a comment. */
@@ -425,6 +426,15 @@ export function AssistantCitationChip({
               }
               ref={commentPopupRef}
               aria-label={gt`Edit citation comment`}
+              onPaste={(event) => {
+                if (
+                  !event.defaultPrevented &&
+                  Array.from(event.clipboardData.files).some((file) =>
+                    file.type.startsWith("image/"),
+                  )
+                )
+                  commentEditor.onImagePaste?.(event);
+              }}
               width="md"
               padding="compact"
               onPointerDown={(event) => event.stopPropagation()}

@@ -60,6 +60,10 @@ describe("projectPendingUserInputAnswer", () => {
       )
       .join(" ")}`;
     const projected = projectPendingUserInputAnswer(answer, records);
+    expect(projectPendingUserInputAnswer(["Keep", answer], records, answer)).toEqual([
+      "Keep",
+      projected,
+    ]);
     expect(projected).toContain("Rename this to line two updated");
     expect(projected).toContain("+line two changed");
     expect(projected).toContain(`comment: ${annotation.comment}`);

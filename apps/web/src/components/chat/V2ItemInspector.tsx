@@ -2,6 +2,7 @@ import { T, Var, useGT, useMessages } from "gt-react";
 import { providerErrorPresentation } from "@t3tools/client-runtime/work-log/presentation";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type {
+  AssetResource,
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2TurnItem,
@@ -22,6 +23,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
 
+import { useAssetUrls } from "../../assets/assetUrls";
 import { canOpenLinksInApp, resolveLinkTarget } from "../../browser/browserLinkTarget";
 import { useOpenLink } from "../../browser/useOpenLink";
 import { isElectron } from "../../env";
@@ -259,15 +261,23 @@ export function FetchedToolOutput(props: {
   readonly fallbackBody: ReactNode;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
-  readonly showsViewedImage?: boolean;
+  /** The read picture, which the row shows from its file. */
+  readonly viewedImage?: AssetResource | undefined;
+  readonly viewedImageInStrip?: boolean;
 }) {
   const { item, output } = useFetchedTurnItem(
     props.projectedItem,
     props.environmentId,
     props.source,
   );
+  const viewedImageUrls = useAssetUrls(
+    props.environmentId,
+    props.fileRead && props.viewedImage && !props.viewedImageInStrip ? [props.viewedImage] : [],
+  );
+  // Once the file is gone, the tool output holds the only copy of the picture.
+  const viewedImageLoads = props.viewedImageInStrip || Boolean(viewedImageUrls[0]);
   const excerpt =
-    props.fileRead && !props.showsViewedImage && output.images.length === 0
+    props.fileRead && !props.viewedImage && output.images.length === 0
       ? fileReadExcerpt(item)
       : null;
   if (excerpt) return <FileReadResult excerpt={excerpt} workspaceRoot={props.workspaceRoot} />;
@@ -282,10 +292,12 @@ export function FetchedToolOutput(props: {
     <>
       {showFallback ? props.fallbackBody : null}
       <div className={cn("mt-1.5 space-y-1.5", monoClassName)}>
-        <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
+        {viewedImageLoads && output.images.length === 1 ? null : (
+          <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
+        )}
         <ToolOutput
           {...output}
-          empty={output.empty && !props.showsViewedImage}
+          empty={output.empty && !props.viewedImage}
           onImageExpand={props.onImageExpand}
         />
       </div>

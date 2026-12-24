@@ -14,6 +14,7 @@ import {
 export interface SidebarRouteReveal {
   observedKey: string | null;
   pendingKey: string | null;
+  keyboardKey?: string | null;
   // A draft's first send names its thread without navigating; the user is not looking for it.
   pendingInPlace?: boolean;
 }
@@ -25,6 +26,7 @@ function pendingSidebarRouteReveal(
 ): string | null {
   if (routeKey === null) return null;
   if (reveal.observedKey !== routeKey) {
+    if (reveal.keyboardKey !== routeKey) reveal.keyboardKey = null;
     reveal.observedKey = routeKey;
     reveal.pendingKey = routeKey;
     reveal.pendingInPlace = inPlace;
@@ -34,6 +36,7 @@ function pendingSidebarRouteReveal(
 
 function completeSidebarRouteReveal(reveal: SidebarRouteReveal): void {
   reveal.pendingKey = null;
+  reveal.keyboardKey = null;
 }
 
 // Each route change and each mount scroll to the open thread once. Render records
@@ -51,9 +54,9 @@ export function useActiveRowReveal(
     if (row === null) return undefined;
     if (reveal.pendingKey !== rowKey && !mountRevealOwed.current) return undefined;
     const revealInPlace = reveal.pendingKey === rowKey && reveal.pendingInPlace === true;
-    // A row under the pointer was just clicked, so it is in view. Both cases skip the scroll,
-    // so settle them before measuring: this runs mid-commit, where a measure forces layout.
-    if (revealInPlace || row.matches(":hover")) {
+    // A shortcut can land under a stationary pointer. Only skip hover for a mouse reveal.
+    const center = reveal.keyboardKey === rowKey;
+    if (revealInPlace || (!center && row.matches(":hover"))) {
       completeSidebarRouteReveal(reveal);
       mountRevealOwed.current = false;
       return undefined;
@@ -72,7 +75,7 @@ export function useActiveRowReveal(
       frameId = null;
       if (!row.isConnected) return;
       if (reveal.pendingKey !== rowKey && !mountRevealOwed.current) return;
-      if (row.matches(":hover")) {
+      if (!center && row.matches(":hover")) {
         completeSidebarRouteReveal(reveal);
         mountRevealOwed.current = false;
         return;
@@ -95,7 +98,7 @@ export function useActiveRowReveal(
       completeSidebarRouteReveal(reveal);
       mountRevealOwed.current = false;
       // Keyboard activation can come from a focused row scrolled out of view.
-      row.scrollIntoView({ block: "nearest" });
+      row.scrollIntoView({ block: center ? "center" : "nearest" });
     };
     // Defer out of React's commit phase so layout runs once before paint rather than forcing
     // a synchronous reflow mid-commit, while still revealing content-visibility:auto rows.

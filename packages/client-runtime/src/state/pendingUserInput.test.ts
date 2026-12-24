@@ -32,13 +32,20 @@ const nativeChoiceQuestion = {
 } as const;
 
 describe("resolvePendingUserInputAnswer", () => {
-  it("prefers a custom answer over selected options", () => {
-    expect(
-      resolvePendingUserInputAnswer(singleSelectQuestion, {
-        selectedOptionValues: ["Orchestration-first"],
-        customAnswer: "Keep the existing envelope for one release",
-      }),
-    ).toBe("Keep the existing envelope for one release");
+  it("keeps notes and choices in either editing order", () => {
+    const single = singleSelectQuestion;
+    const multi = { ...single, multiSelect: true, required: true, minSelections: 2 };
+    const picked = togglePendingUserInputOptionSelection(single, undefined, "Node.js");
+    const noted = setPendingUserInputCustomAnswer(single, picked, "Only for tests");
+    expect(isPendingUserInputOptionSelected(single, noted, "Node.js")).toBe(true);
+    expect(resolvePendingUserInputAnswer(single, noted)).toBe("Node.js\nOnly for tests");
+    expect(resolvePendingUserInputAnswer(multi, noted)).toBeNull();
+    const both = togglePendingUserInputOptionSelection(multi, noted, "Orchestration-first");
+    expect(resolvePendingUserInputAnswer(multi, both)).toEqual([
+      "Node.js",
+      "Orchestration-first",
+      "Only for tests",
+    ]);
   });
 
   it("lets an optional text question stay blank", () => {

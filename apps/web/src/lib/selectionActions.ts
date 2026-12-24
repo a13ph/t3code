@@ -95,7 +95,7 @@ export function observeSelectionActions({
   immediateMultiClick?: boolean;
   /**
    * `release` is where a single-click mouse or pen drag let go; null for every other selection.
-   * `released` is true whenever a mouse or pen made the selection, multi-clicks included.
+   * `released` allows automatic actions on mouse or pen release unless Alt is held.
    */
   onSelection: (release: SelectionPoint | null, released: boolean) => void;
   onDismiss: (reason: "interaction" | "cancel") => void;
@@ -161,7 +161,8 @@ export function observeSelectionActions({
   const onSelectionStart = (event: PointerEvent) => {
     if (!event.isPrimary) return;
     const target = event.target as Element | null;
-    if (target?.closest("button, [role=button]")) return;
+    const button = target?.closest("button, [role=button]");
+    if (button && !button.matches(".chat-markdown-file-link")) return;
     gestureActive = event.button === 0 && !event.defaultPrevented;
     dismissed = !gestureActive;
     touch = event.pointerType === "touch";
@@ -175,11 +176,12 @@ export function observeSelectionActions({
     pointerDown = false;
     if (!gestureActive) return;
     gestureActive = false;
+    const released = !touch && !event.altKey;
     if (event.detail >= 2) {
-      schedule(immediateMultiClick ? 0 : SELECTION_MULTI_CLICK_INTERVAL_MS, null, !touch);
+      schedule(immediateMultiClick ? 0 : SELECTION_MULTI_CLICK_INTERVAL_MS, null, released);
     } else {
       // Under a finger the actions would be hidden.
-      schedule(0, touch ? null : { x: event.clientX, y: event.clientY }, !touch);
+      schedule(0, touch ? null : { x: event.clientX, y: event.clientY }, released);
     }
   };
   const onKeyDown = (event: KeyboardEvent) => {

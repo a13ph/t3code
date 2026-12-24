@@ -104,6 +104,8 @@ const formatPendingPrimaryActionLabel = (
 const STOP_PENDING_MAX_MS = 10_000;
 // The action that takes Stop's place ignores clicks this long, so repeat Stop clicks can't resume.
 const STOP_LANDED_CLICK_GUARD_MS = 500;
+// Send takes Submit's place once the question closes; a double click on Submit must not send.
+const ANSWERED_CLICK_GUARD_MS = 500;
 
 const messageActionPillClassName =
   "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-message-action font-medium text-base text-message-action-foreground shadow-xs shadow-message-action/24 outline-none hover:bg-message-action-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-64 disabled:shadow-none sm:text-sm";
@@ -159,6 +161,23 @@ function useStopPhase(input: {
   };
   useImperativeHandle(stopRef, () => ({ requestStop: () => requestStop(false) }));
   return [stopPhase, requestStop] as const;
+}
+
+/** True for a moment after a question closed. */
+function useJustAnswered(hasQuestion: boolean) {
+  const [hadQuestion, setHadQuestion] = useState(hasQuestion);
+  const [justAnswered, setJustAnswered] = useState(false);
+  if (hadQuestion !== hasQuestion) {
+    setHadQuestion(hasQuestion);
+    setJustAnswered(hadQuestion);
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- timer that ends the click guard
+  useEffect(() => {
+    if (!justAnswered) return;
+    const timeout = setTimeout(() => setJustAnswered(false), ANSWERED_CLICK_GUARD_MS);
+    return () => clearTimeout(timeout);
+  }, [justAnswered]);
+  return justAnswered;
 }
 
 function StopGenerationButton({
@@ -311,6 +330,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     onInterrupt,
     stopRef,
   });
+  const justAnswered = useJustAnswered(pendingAction !== null);
   const pointerFocusProps = preserveComposerFocusOnPointerDown
     ? { onPointerDown: preventPointerFocus }
     : undefined;
@@ -369,13 +389,14 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     />
   );
 
-  // Keep the clicked target at the right edge even if typing changes the primary action.
+  const isStopping = stopPhase === "pending" || stopPhase === "timedOut";
+  // Stop sits left of a disabled Send, so a second click on Send cannot stop the turn.
+  const offersStop =
+    (canInterrupt || isStopping) && !hasSendableContent && !isEditingQueuedMessage && !isSendHeld;
   const withStopButton = (action: ReactNode) => (
     <>
+      {isStopping || offersStop ? renderStopGenerationButton(false) : null}
       {action}
-      {stopPhase === "pending" || stopPhase === "timedOut"
-        ? renderStopGenerationButton(false)
-        : null}
     </>
   );
 
@@ -407,6 +428,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           )
         ) : null}
         {children}
+        {canInterrupt || isStopping ? renderStopGenerationButton(true) : null}
         <button
           type="submit"
           className={cn(messageActionPillClassName, "h-8 sm:h-7", compact ? "px-3" : "px-4")}
@@ -435,31 +457,14 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
             m,
           )}
         </button>
-        {canInterrupt || stopPhase === "pending" || stopPhase === "timedOut"
-          ? renderStopGenerationButton(true)
-          : null}
       </div>
     );
   }
 
-  if (
-    (canInterrupt || stopPhase === "pending" || stopPhase === "timedOut") &&
-    !hasSendableContent &&
-    !isEditingQueuedMessage &&
-    !isSendHeld
-  ) {
-    return (
-      <>
-        {children}
-        {renderStopGenerationButton(false)}
-      </>
-    );
-  }
-
-  const showResume = canResume && !hasSendableContent && !isEditingQueuedMessage;
+  const showResume = canResume && !offersStop && !hasSendableContent && !isEditingQueuedMessage;
 
   const compactTokens =
-    compactBeforeSendTokens !== null && !showResume && !isEditingQueuedMessage
+    compactBeforeSendTokens !== null && !showResume && !offersStop && !isEditingQueuedMessage
       ? formatContextWindowTokens(compactBeforeSendTokens, formattingLocale)
       : null;
   const compactsBeforeSend = compactTokens !== null && !keepFullHistory;
@@ -521,7 +526,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       onPointerDownCapture={syncPointer}
       onPointerLeave={() => setPointer(null)}
       onClick={(event) => {
-        if (stopPhase === "landed") {
+        if (stopPhase === "landed" || justAnswered) {
           event.preventDefault();
           return;
         }

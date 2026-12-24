@@ -190,6 +190,8 @@ export function AssistantSelectionToolbar({
           element = element.parentElement
         ) {
           const style = getComputedStyle(element);
+          // An inline box, such as a file chip's label, clips nothing and measures 0 px wide.
+          if (style.display === "inline") continue;
           const clipX = style.overflowX !== "visible";
           const clipY = style.overflowY !== "visible";
           if (!clipX && !clipY) continue;

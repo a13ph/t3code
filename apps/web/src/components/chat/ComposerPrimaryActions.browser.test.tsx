@@ -39,6 +39,82 @@ function setup() {
   } satisfies ComponentProps<typeof ComposerPrimaryActions>;
 }
 
+it("keeps the send position clear of Stop when answering a question", async () => {
+  const props = setup();
+  const view = (question: boolean) => (
+    <form style={{ display: "flex", justifyContent: "flex-end", width: "400px" }}>
+      <ComposerPrimaryActions
+        {...props}
+        hasSendableContent
+        pendingAction={
+          question
+            ? {
+                questionIndex: 0,
+                isLastQuestion: true,
+                canAdvance: true,
+                isResponding: false,
+                isComplete: true,
+              }
+            : null
+        }
+      />
+    </form>
+  );
+  await using screen = await render(view(false));
+  const rect = screen
+    .getByRole("button", { name: /Steer message/ })
+    .element()
+    .getBoundingClientRect();
+  await screen.rerender(view(true));
+  const button = document
+    .elementFromPoint(rect.right - 8, rect.top + rect.height / 2)
+    ?.closest("button");
+  expect(button).toBe(screen.getByRole("button", { name: "Submit", exact: true }).element());
+});
+
+it("keeps a double click on Submit from sending the draft that waits in the composer", async () => {
+  const props = setup();
+  const question = {
+    questionIndex: 0,
+    isLastQuestion: true,
+    canAdvance: true,
+    isResponding: true,
+    isComplete: true,
+  };
+  const view = (pendingAction: typeof question | null) => (
+    <ComposerPrimaryActions {...props} hasSendableContent pendingAction={pendingAction} />
+  );
+  await using screen = await render(view(question));
+  using _timers = fakeTimers();
+  await screen.rerender(view(null));
+  const send = screen.getByRole("button", { name: "Steer message" }).element();
+  await act(() => vi.advanceTimersByTime(499));
+  await act(() => (send as HTMLButtonElement).click());
+  expect(props.onSubmitMessage).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTime(1));
+  await act(() => (send as HTMLButtonElement).click());
+  expect(props.onSubmitMessage).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the send position clear of Stop once the message is sent", async () => {
+  const props = setup();
+  const view = (hasSendableContent: boolean) => (
+    <form style={{ display: "flex", justifyContent: "flex-end", width: "400px" }}>
+      <ComposerPrimaryActions {...props} hasSendableContent={hasSendableContent} />
+    </form>
+  );
+  await using screen = await render(view(true));
+  const send = screen.getByRole("button", { name: "Steer message" }).element();
+  const { x, y, width, height } = send.getBoundingClientRect();
+  await screen.rerender(view(false));
+  const stop = screen.getByRole("button", { name: "Stop generation" }).element();
+  expect(stop.getBoundingClientRect().right).toBeLessThanOrEqual(x);
+  expect(document.elementFromPoint(x + width / 2, y + height / 2)?.closest("button")).not.toBe(
+    stop,
+  );
+  expect(screen.getByRole("button", { name: "Steer message" }).element()).toBeDisabled();
+});
+
 it.each(["resume", "draft", "question"] as const)(
   "keeps repeat Stop clicks from reaching the action that replaces it (%s)",
   async (mode) => {
@@ -70,9 +146,6 @@ it.each(["resume", "draft", "question"] as const)(
     const stop = screen
       .getByRole("button", { name: "Stop generation" })
       .element() as HTMLButtonElement;
-    const { x, y, width, height } = stop.getBoundingClientRect();
-    const target = () =>
-      document.elementFromPoint(x + width / 2, y + height / 2)?.closest("button");
     await act(() => stop.click());
     await act(() =>
       (
@@ -91,17 +164,18 @@ it.each(["resume", "draft", "question"] as const)(
     );
     const action = { resume: "Resume thread", draft: "Submit message", question: "Submit" }[mode];
     expect(screen.getByRole("button", { name: "Stop generation" }).query()).toBeNull();
-    expect(target()).toBe(screen.getByRole("button", { name: action, exact: true }).element());
+    const replacement = screen.getByRole("button", { name: action, exact: true }).element();
+    const clickReplacement = () => (replacement as HTMLButtonElement).click();
     await act(() => {
-      for (let i = 0; i < 20; i++) target()?.click();
+      for (let i = 0; i < 20; i++) clickReplacement();
     });
     await act(() => vi.advanceTimersByTime(499));
-    await act(() => target()?.click());
+    await act(clickReplacement);
     expect(props.onResume).not.toHaveBeenCalled();
     expect(props.onSubmitMessage).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTime(1));
-    await act(() => target()?.click());
+    await act(clickReplacement);
     expect(
       { resume: props.onResume, draft: props.onSubmitMessage, question: submit }[mode],
     ).toHaveBeenCalledTimes(1);

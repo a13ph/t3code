@@ -25,7 +25,22 @@ import {
   type SettledThreadTimestampInput,
 } from "./threadSort.ts";
 import { resolveThreadActivityTimestamp } from "./threadSort.ts";
-import { sortWaitingOnUserFirst } from "./threadWaitingFirst.ts";
+import {
+  resolveThreadWaitingSinceMs,
+  sortWaitingOnUserFirst,
+  WAITING_FIRST_CACHE_WINDOW_MS,
+  type WaitingFirstSortInput,
+} from "./threadWaitingFirst.ts";
+import { isThreadWaitingOnUser } from "./threadStatus.ts";
+
+export function waitingCacheTone(thread: WaitingFirstSortInput, nowMs: number) {
+  if (!isThreadWaitingOnUser(thread)) return null;
+  const since = resolveThreadWaitingSinceMs(thread, resolveThreadActivityTimestamp);
+  if (since === null) return null;
+  const remaining = WAITING_FIRST_CACHE_WINDOW_MS - (nowMs - since);
+  if (remaining <= 0) return "stale";
+  return remaining <= WAITING_FIRST_CACHE_WINDOW_MS / 6 ? "expiring" : "fresh";
+}
 
 export const THREAD_LIST_SETTLED_INITIAL_COUNT = 10;
 export const THREAD_LIST_SETTLED_PAGE_COUNT = 25;

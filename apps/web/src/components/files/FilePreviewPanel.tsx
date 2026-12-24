@@ -131,6 +131,7 @@ import {
   nextFileCommentId,
   normalizeFileCommentRange,
   remapFileCommentAnnotations,
+  restoreFileComments,
   promptFileCommentEntries,
 } from "./fileCommentAnnotations";
 import { clearFileEditorNativeSelection, installFileEditorDismissal } from "./fileEditorDismissal";
@@ -1050,13 +1051,13 @@ function EditableFileSurface({
   const messages = useMessages();
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
-  const promptCommentIds = new Set(
-    useComposerDraftStore(
-      (store) =>
-        store.getComposerDraft(composerDraftTarget)?.reviewComments ?? EMPTY_REVIEW_COMMENTS,
-    ).map((comment) => comment.id),
+  const promptComments = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.reviewComments ?? EMPTY_REVIEW_COMMENTS,
   );
-  const [lineAnnotations, setLineAnnotations] = useState<FileCommentLineAnnotation[]>([]);
+  const promptCommentIds = new Set(promptComments.map((comment) => comment.id));
+  const [annotations, setLineAnnotations] = useState<FileCommentLineAnnotation[]>([]);
+  const lineAnnotations = restoreFileComments(annotations, promptComments, relativePath, contents);
+  if (lineAnnotations !== annotations) setLineAnnotations(lineAnnotations);
   const [selectionOverride, setSelectionOverride] = useState<FileSelectionOverride | null>(null);
   const selectedRange =
     selectionOverride?.revealRequestId === revealRequestId ? selectionOverride.range : null;
@@ -1278,6 +1279,19 @@ function EditableFileSurface({
     return installFileEditorDismissal({
       root,
       editor: { setSelections: (selections) => editorRef.current?.setSelections(selections) },
+      onSelectAll: () => {
+        const editor = editorRef.current;
+        const doc = editor?.getEditState()?.document;
+        if (!editor || !doc) return;
+        const line = doc.lineCount - 1;
+        editor.setSelections([
+          {
+            start: { line: 0, character: 0 },
+            end: { line, character: doc.getLineLength(line) },
+            direction: "forward",
+          },
+        ]);
+      },
       isBlocked: () => hasOpenCommentForm,
       isIgnoredTarget: (event) =>
         toolbarElementRef.current !== null &&

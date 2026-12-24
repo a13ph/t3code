@@ -394,6 +394,26 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("finds reports by turn item id without indexing unrelated tool output", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      const report = {
+        ...item("report", 1, ""),
+        type: "dynamic_tool" as const,
+        toolName: "mcp__t3-code__send_to_user",
+        input: {},
+        output: { sentMessage: "Inspect **this change**" },
+      };
+      yield* putItems([
+        report,
+        { ...report, id: TurnItemId.make("other"), ordinal: 2, toolName: "other" },
+      ]);
+      const result = yield* projection.searchThread({ threadId, query: "inspect this change" });
+      assert.equal(result.totalMatches, 1);
+      assert.deepEqual(result.match, { entryId: "report", runId, occurrence: 0 });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("searches visible rendered messages and plans in canonical item order", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

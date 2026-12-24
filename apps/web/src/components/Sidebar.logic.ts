@@ -500,6 +500,27 @@ export function sidebarThreadKeyAtY(list: HTMLElement, y: number): string | null
   return key;
 }
 
+/** A folded section keeps the open thread and every thread that is at work or waits on the user. */
+export function visibleSidebarSections<
+  T extends ThreadListStatusInput & Pick<SidebarThreadSummary, "environmentId" | "id">,
+>(
+  pinned: readonly T[],
+  active: readonly T[],
+  pinsExpanded: boolean,
+  idleExpanded: boolean,
+  routeThreadKey: string | null,
+) {
+  const isIdle = (thread: T) => resolveThreadListStatus(thread) === "ready";
+  const staysListed = (thread: T) =>
+    !isIdle(thread) ||
+    scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === routeThreadKey;
+  return {
+    pinnedThreads: pinsExpanded ? pinned : pinned.filter(staysListed),
+    activeThreads: idleExpanded ? active : active.filter(staysListed),
+    idleCount: active.filter(isIdle).length,
+  };
+}
+
 export function resolveSidebarReorderableThreadKeys(input: {
   readonly threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;

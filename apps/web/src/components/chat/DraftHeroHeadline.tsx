@@ -14,10 +14,16 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { T, useGT, Var } from "gt-react";
 import { FolderPlusIcon, ListTreeIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { matchesKeybindingShortcut } from "@t3tools/shared/keybindings";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 
 import { openCommandPalette } from "~/commandPaletteBus";
-import { shortcutLabelForCommand } from "~/keybindings";
+import {
+  draftProjectShortcut,
+  resolveShortcutCommand,
+  shortcutLabelForCommand,
+} from "~/keybindings";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
@@ -319,6 +325,33 @@ function DraftHeroProjectPicker({
   const [popupMounted, setPopupMounted] = useState(false);
   const hasPopupContent = pickerOpen || popupMounted;
   const [pickerQuery, setPickerQuery] = useState("");
+  const view = useOwnerWindow();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- route the draft shortcut to its visible combobox trigger
+  useEffect(() => {
+    const openPicker = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        pickerOpen ||
+        !matchesKeybindingShortcut(event, draftProjectShortcut, view.navigator.platform) ||
+        resolveShortcutCommand(event, keybindings) !== null
+      )
+        return;
+      const trigger = triggerRef.current;
+      if (
+        !trigger?.getClientRects().length ||
+        trigger.closest("[inert]") ||
+        (event.target as Element | null)?.closest?.(".xterm, [role=dialog]")
+      )
+        return;
+      event.preventDefault();
+      trigger.click();
+    };
+    view.addEventListener("keydown", openPicker);
+    return () => view.removeEventListener("keydown", openPicker);
+  }, [keybindings, pickerOpen, view]);
   const baseFilter = ComboboxPrimitive.useFilter();
   const combobox = useVirtualizedCombobox();
   const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
@@ -429,6 +462,7 @@ function DraftHeroProjectPicker({
               render={<InlineButton tone="picker" />}
               // A combobox is named only by attributes, never by the project name inside it.
               aria-label={triggerLabel}
+              ref={triggerRef}
               data-draft-project-trigger=""
               className="pointer-events-auto min-w-0 max-w-full align-baseline"
             />

@@ -10,6 +10,7 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
+import { derivePendingUserInputProgress } from "../../pendingUserInput";
 import { isMacPlatform } from "../../lib/utils";
 import {
   PROMPT_STASH_STORAGE_KEY,
@@ -77,6 +78,39 @@ function pressStashShortcut() {
     new KeyboardEvent("keydown", { key: "s", ...mod, bubbles: true, cancelable: true }),
   );
 }
+
+it("stashes the open answer and leaves the thread draft intact", async () => {
+  const target = DraftId.make("background-draft");
+  const answer = DraftId.make("question-draft");
+  const promptRef = { current: "Reply later" };
+  const clearAnswer = vi.fn();
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(target, "Unrelated");
+  using _cleanup = {
+    [Symbol.dispose]: () => {
+      store.clearComposerContent(target);
+      writePromptStashStorageForTest("");
+      removeLocalStorageItem(PROMPT_STASH_STORAGE_KEY);
+    },
+  };
+  const input = {
+    ...queuedEditInput(target, promptRef),
+    questionDraft: { target: answer, clearAnswer },
+    activePendingProgress: derivePendingUserInputProgress(
+      [{ id: "q", question: "Which?", header: "Plan", options: [], multiSelect: false }],
+      { q: { customAnswer: promptRef.current } },
+      0,
+    ),
+    attachmentTargetKey: answer,
+  };
+  await using _screen = await render(<Harness input={input} />);
+  await act(pressStashShortcut);
+  expect(usePromptStashStore.getState().entries.map((entry) => entry.prompt)).toEqual([
+    "Reply later",
+  ]);
+  expect(store.getComposerDraft(target)?.prompt).toBe("Unrelated");
+  expect(clearAnswer).toHaveBeenCalledOnce();
+});
 
 it("moves an edited queued message to the stash and ends the edit", async () => {
   const target = DraftId.make("stash-queued-edit");

@@ -1,6 +1,7 @@
 import { useMessages, msg, plural, part } from "gt-react";
 
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ChatComposerProps } from "./ChatComposer";
 import {
   type ComposerContextRecord,
@@ -33,6 +34,7 @@ import { type PendingUserInput } from "../../session-logic";
 import { type ReviewCommentContext } from "../../reviewCommentContext";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import { restoreTrailingTokenSpace } from "@t3tools/shared/composerInlineTokens";
+import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { collectComposerPromptInlineTokens } from "@t3tools/client-runtime/composer-editor/mentions";
 import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
 import { compressImageForStash } from "../../lib/imageCompression";
@@ -110,6 +112,10 @@ export function useComposerStash(input: {
   readonly projectSelectionRequired: boolean;
   readonly pendingUserInputs: ReadonlyArray<PendingUserInput>;
   readonly activePendingProgress: PendingUserInputProgress | null;
+  readonly questionDraft?: {
+    readonly target: ChatComposerProps["composerDraftTarget"];
+    readonly clearAnswer: () => void;
+  } | null;
   readonly prompt: string;
   readonly composerMenuOpen: boolean;
   readonly isComposerCollapsedMobile: boolean;
@@ -661,7 +667,9 @@ export function useComposerStash(input: {
       });
       return;
     }
-    const replyTo = getComposerDraft(composerDraftTarget)?.replyTo;
+    const question = input.questionDraft;
+    const stashTarget = question?.target ?? composerDraftTarget;
+    const replyTo = getComposerDraft(stashTarget)?.replyTo;
     // Leading whitespace can be code indentation, so only trailing whitespace is dropped.
     const trimmedPrompt = promptRef.current.trimEnd();
     // A trailing chip only parses with whitespace after it, so keep one space to restore it.
@@ -669,10 +677,11 @@ export function useComposerStash(input: {
     const attachmentDraft = readAttachmentDraft();
     const images = [...attachmentDraft.images];
     const files = [...attachmentDraft.files];
+    const referenced = question ? new Set(collectInlineContextIds(prompt)) : null;
     const stashedRecords: ComposerContextRecord[] = [
       ...(replyTo ? [replyTo] : []),
       ...composerThreadContexts,
-      ...(getComposerDraft(composerDraftTarget)?.environmentContexts ?? []),
+      ...(getComposerDraft(stashTarget)?.environmentContexts ?? []),
       ...readTerminalContexts().map(terminalContextRecord),
       ...composerReviewComments.map(reviewCommentContextRecord),
       ...composerPreviewAnnotations.map((annotation) =>
@@ -682,7 +691,7 @@ export function useComposerStash(input: {
             : undefined,
         }),
       ),
-    ];
+    ].filter((record) => !referenced || referenced.has(record.contextId));
     // The snapshot only holds compressed images; a still-compressing one would land in the
     // emptied composer instead of travelling with this entry.
     if (countPreparingComposerImages(attachmentTargetKey) > 0) {
@@ -696,7 +705,7 @@ export function useComposerStash(input: {
     if (prompt.length === 0 && images.length === 0 && files.length === 0) {
       const entries = usePromptStashStore.getState().entries;
       const entry = entries.length === 1 ? entries[0] : undefined;
-      if (entry && !entry.pendingImageCount) {
+      if (!question && entry && !entry.pendingImageCount) {
         await restoreStashEntry(entry);
       } else {
         toggleOpen();
@@ -748,11 +757,10 @@ export function useComposerStash(input: {
       .map((image) => `image:${image.id}`)
       .concat(files.map((file) => `file:${file.id}`))
       .join(",");
-    const snapshotKey = [String(composerDraftTarget), prompt, attachmentKey].join("\n");
+    const snapshotKey = [composerTargetKey(stashTarget), prompt, attachmentKey].join("\n");
     if (stashInFlightRef.current.has(snapshotKey)) return;
     stashInFlightRef.current.add(snapshotKey);
 
-    const stashTarget = composerDraftTarget;
     const movedQueuedMessage = editingQueuedMessage ?? null;
     const entryId = randomUUID();
     const stashAndEncode = async () => {
@@ -763,6 +771,7 @@ export function useComposerStash(input: {
       const { full, written, durable } = stashEntryToQueue({
         id: entryId,
         createdAt: new Date().toISOString(),
+        sourceThreadKey: scopedThreadKey(routeThreadRef),
         prompt,
         ...(pastedSecretReferenceFiles(prompt).length
           ? { secretEnvironmentId: environmentId }
@@ -816,17 +825,18 @@ export function useComposerStash(input: {
       // A queued edit's cancel can settle after the user switched threads; the live refs then
       // belong to the thread on screen.
       const clearComposer = () => {
-        const targetOpen = isComposerDraftTargetOpen(composerTargetKey(stashTarget));
+        const targetOpen = isComposerDraftTargetOpen(composerTargetKey(composerDraftTarget));
+        question?.clearAnswer();
         if (targetOpen) promptRef.current = "";
         clearComposerDraftPromptAndImages(stashTarget);
         clearComposerDraftTerminalContexts(stashTarget);
         setComposerDraftThreadContexts(stashTarget, []);
         setComposerDraftEnvironmentContexts(stashTarget, []);
         setComposerDraftReplyTo(stashTarget, null);
-        for (const comment of composerReviewComments) {
+        for (const comment of question ? [] : composerReviewComments) {
           removeComposerDraftReviewComment(stashTarget, comment.id);
         }
-        for (const annotation of composerPreviewAnnotations) {
+        for (const annotation of question ? [] : composerPreviewAnnotations) {
           releaseAttachmentUpload(annotation.id);
           removeComposerDraftPreviewAnnotation(stashTarget, annotation.id);
         }
@@ -954,11 +964,11 @@ export function useComposerStash(input: {
     ) {
       return;
     }
-    if (pendingUserInputs.length > 0) {
+    if ((pendingUserInputs.length > 0 || activePendingProgress) && !input.questionDraft) {
       toggleOpen();
       return;
     }
-    if (projectSelectionRequired || activePendingProgress !== null) return;
+    if (projectSelectionRequired) return;
     if (editingQueuedMessage && !editingQueuedMessage.canMoveToStash) return;
     void stashCurrentPromptStable();
   });

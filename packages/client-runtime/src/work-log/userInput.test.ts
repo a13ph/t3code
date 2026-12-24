@@ -33,6 +33,9 @@ describe("answers to questions whose option values differ from their labels", ()
     expect(getQuestionAnswerText(["1", "2"], numberedQuestion)).toBe(
       "Add focused tests, Refactor the module",
     );
+    expect(getQuestionAnswerText("2\nKeep the API", numberedQuestion)).toBe(
+      "Refactor the module\nKeep the API",
+    );
     expect(
       getQuestionAnswerHistory(
         {

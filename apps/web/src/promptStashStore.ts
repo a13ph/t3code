@@ -25,6 +25,7 @@ export const MAX_STASH_ENTRY_ATTACHMENT_CHARS = 2_700_000;
 const StashEntrySchema = Schema.Struct({
   id: Schema.String,
   createdAt: Schema.String,
+  sourceThreadKey: Schema.optionalKey(Schema.String),
   prompt: Schema.String,
   secretEnvironmentId: Schema.optionalKey(EnvironmentId),
   attachments: Schema.Array(PersistedComposerImageAttachment),

@@ -3383,6 +3383,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectSelectionRequired,
     pendingUserInputs,
     activePendingProgress,
+    questionDraft:
+      questionAttachmentTarget &&
+      activePendingProgress?.activeQuestion &&
+      !isChoiceOnlyPendingQuestion &&
+      !activePendingIsResponding &&
+      !speechInput.freezesEditor
+        ? {
+            target: questionAttachmentTarget,
+            clearAnswer: () =>
+              onChangeActivePendingUserInputCustomAnswer(
+                activePendingProgress.activeQuestion!.id,
+                "",
+                0,
+                0,
+                false,
+              ),
+          }
+        : null,
     prompt,
     composerMenuOpen,
     isComposerCollapsedMobile,
@@ -3755,11 +3773,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       runtimeMode: compatibleRuntimeMode,
       runtimeModeCeilingDenial,
       runtimeModeLimits,
-      // Writing to customAnswer clears selected options and is ignored when selections are required.
-      canInsertComposerText:
-        acceptsComposerText &&
-        (activePendingProgress?.selectedOptionValues.length ?? 0) === 0 &&
-        !requiresSelections,
+      canInsertComposerText: acceptsComposerText,
       target,
     });
 
@@ -5282,6 +5296,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               {isStashMenuOpen && !composerMenuOpen && (
                 <ComposerCommandMenuLayer anchor={composerMenuAnchor} canOverflowTop>
                   <ComposerStashMenu
+                    threadKey={scopedThreadKey(routeThreadRef)}
                     environmentId={environmentId}
                     composerFormRef={composerFormRef}
                     entries={stashQueue}
