@@ -21,6 +21,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import {
   askReaderBackends,
   askReaderConfig,
+  askReaderConfigured,
   AskReaderError,
   type AskReaderBackend,
   type AskReaderProviderInstance,
@@ -206,6 +207,20 @@ describe("askReaderBackends", () => {
         }),
       );
       expect(askReaderBackends(none, make)).toEqual([]);
+    }),
+  );
+
+  it.effect("counts as configured only when on with something to read with", () =>
+    Effect.gen(function* () {
+      const configured = (env: Record<string, string>) =>
+        askReaderConfigured.pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+        );
+      expect(yield* configured({})).toBe(false);
+      expect(yield* configured({ T3CODE_ASK_READER: "true" })).toBe(true);
+      const noFallback = { T3CODE_ASK_READER: "true", T3CODE_ASK_READER_FALLBACK: "false" };
+      expect(yield* configured(noFallback)).toBe(false);
+      expect(yield* configured({ ...noFallback, T3CODE_ASK_READER_FALLBACK: "maybe" })).toBe(false);
     }),
   );
 });

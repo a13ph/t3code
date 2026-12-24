@@ -78,6 +78,12 @@ export const askReaderConfig = Config.all({
   ),
 });
 
+/** The settings turn the reader on and give it something to read with. */
+export const askReaderConfigured = askReaderConfig.pipe(
+  Effect.map((config) => config.enabled && (config.fallback || config.localBaseUrl.trim() !== "")),
+  Effect.orElseSucceed(() => false),
+);
+
 type AskReaderConfig = typeof askReaderConfig extends Config.Config<infer A> ? A : never;
 
 const DISABLED: AskReaderConfig = {

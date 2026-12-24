@@ -7,6 +7,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 
 import type * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
@@ -158,6 +159,27 @@ describe("isAutoSettlementCandidate", () => {
       ThreadSettlementService.isSnoozed(shell({ ...snoozed, snoozedUntil: at(-1) }), NOW_MS),
     ).toBe(false);
   });
+});
+
+describe("awaitsUserAnswer", () => {
+  const awaits = (thread: SettlementShell) =>
+    ThreadSettlementService.awaitsUserAnswer(
+      { getThreadShell: () => Effect.succeed(thread) },
+      thread,
+    );
+
+  it.effect("holds a thread whose reply still asks the user", () =>
+    Effect.gen(function* () {
+      expect(yield* awaits(shell({ latestReplyAsks: true }))).toBe(true);
+      expect(yield* awaits(shell())).toBe(false);
+      const delegated = {
+        rootThreadId: ThreadId.make("parent"),
+        parentThreadId: ThreadId.make("parent"),
+        relationshipToParent: "subagent" as const,
+      };
+      expect(yield* awaits(shell({ latestReplyAsks: true, lineage: delegated }))).toBe(false);
+    }),
+  );
 });
 
 describe("resolveAutoSettlementAt", () => {
