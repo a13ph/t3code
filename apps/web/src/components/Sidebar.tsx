@@ -227,6 +227,7 @@ import {
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
   resolveSidebarReorderableThreadKeys,
+  visibleSidebarSections,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   shouldNavigateAfterThreadPark,
@@ -314,6 +315,7 @@ import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
+import { CollapsibleSectionHeader } from "./ui/collapsible-section-header";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
@@ -626,8 +628,23 @@ function useSidebarThreads(input: {
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}:${waitingFirstMinute}`,
   });
 
-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
-    partition;
+  const [pinsExpanded, setPinsExpanded] = useLocalStorage(
+    "t3code:sidebar:pins-expanded",
+    true,
+    Schema.Boolean,
+  );
+  const [idleExpanded, setIdleExpanded] = useLocalStorage(
+    "t3code:sidebar:idle-expanded",
+    true,
+    Schema.Boolean,
+  );
+  const { workingThreads, snoozedThreads, settledThreads } = partition;
+  const { pinnedThreads, activeThreads, idleCount } = visibleSidebarSections(
+    partition.pinnedThreads,
+    partition.activeThreads,
+    pinsExpanded,
+    idleExpanded,
+  );
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -709,14 +726,22 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
+    pinnedThreads,
+    activeThreads,
+    idleCount,
+    pinCount: partition.pinnedThreads.length,
+    pinsExpanded,
+    setPinsExpanded,
+    idleExpanded,
+    setIdleExpanded,
     workingShelfEnabled,
     threads,
     searchableThreads:
       optimisticDrop === null
         ? partition.searchableThreads
         : [
-            ...pinnedThreads,
-            ...activeThreads,
+            ...partition.pinnedThreads,
+            ...partition.activeThreads,
             ...workingThreads,
             ...snoozedThreads,
             ...settledThreads,
@@ -1479,6 +1504,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [waitingFirst, setWaitingFirst] = useLocalStorage(WAITING_FIRST_KEY, false, Schema.Boolean);
   const {
     pinnedThreads,
+    pinCount,
+    idleCount,
+    pinsExpanded,
+    setPinsExpanded,
+    idleExpanded,
+    setIdleExpanded,
     usualPinnedKeys,
     usualActiveKeys,
     draggableThreadKeys,
@@ -1678,7 +1709,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   // Draft rows sit above the threads, so jumps and traversal reach them first.
   // Search hides them, so they drop out while it is open.
-  const listedDraftIds = showThreadList ? draftIds : EMPTY_DRAFT_IDS;
+  const [draftsExpanded, setDraftsExpanded] = useLocalStorage(
+    "t3code:sidebar:drafts-expanded",
+    true,
+    Schema.Boolean,
+  );
+  const listedDraftIds = showThreadList && draftsExpanded ? draftIds : EMPTY_DRAFT_IDS;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
   const orderedRowKeys = [...draftIdByRowKey.keys(), ...orderedThreadKeys];
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
@@ -2534,7 +2570,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     showThreadList &&
     draftIds.length === 0 &&
     !hasProjectFolders &&
-    pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
+    pinCount + idleCount + activeThreads.length + workingThreads.length + snoozedThreads.length ===
       0 &&
     (settledCount === 0 || scopedProjectGroups.length > 0);
   const showEmptyState = useComposerDraftStore(
@@ -2585,7 +2621,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Boring mode keeps a pinned open project or one the user filtered to, so it can start a thread.
     if (
       !hasProjectFolders &&
-      pinnedThreads.length +
+      pinCount +
+        idleCount +
         activeThreads.length +
         workingThreads.length +
         snoozedThreads.length +
@@ -4225,10 +4262,37 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     };
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
+                    const sectionHeader = (
+                      key: string,
+                      label: string,
+                      count: number,
+                      expanded: boolean,
+                      setExpanded: (expanded: boolean) => void,
+                    ) =>
+                      count > 0 && from === null ? (
+                        <li key={key} className="relative mx-0.5 h-8">
+                          <CollapsibleSectionHeader
+                            data-sidebar-row={`shelf:${key}`}
+                            expanded={expanded}
+                            tone="muted"
+                            accessory={<span className="font-normal tabular-nums">{count}</span>}
+                            onClick={() => setExpanded(!expanded)}
+                          >
+                            {label}
+                          </CollapsibleSectionHeader>
+                        </li>
+                      ) : null;
                     const items: ReactNode[] = [
+                      sectionHeader(
+                        "drafts",
+                        gt`Draft`,
+                        draftIds.length,
+                        draftsExpanded,
+                        setDraftsExpanded,
+                      ),
                       <SidebarDraftBlock
                         key="draft-sessions"
-                        draftIds={draftIds}
+                        draftIds={listedDraftIds}
                         routeDraftComposer={routeDraftComposer}
                         terminalLabels={draftTerminalLabels}
                         jumpLabelByDraftId={draftJumpLabelById}
@@ -4393,6 +4457,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       switch (item.marker) {
                         case "pinned-header":
                           items.push(
+                            sectionHeader(
+                              "pins",
+                              gt({ context: "sidebar section" })`Pinned`,
+                              pinCount,
+                              pinsExpanded,
+                              setPinsExpanded,
+                            ),
                             <SidebarDragBoundary
                               key="pinned-header"
                               marker="pinned-header"
@@ -4411,6 +4482,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               visible={from !== null}
                               isDropTarget={dragTargetSection === "active"}
                             />,
+                            sectionHeader(
+                              "idle",
+                              gt`Idle`,
+                              idleCount,
+                              idleExpanded,
+                              setIdleExpanded,
+                            ),
                           );
                           break;
                         case "active-placeholder":

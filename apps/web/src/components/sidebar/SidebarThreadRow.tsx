@@ -1863,6 +1863,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   );
   const middleFolds = resolvedLines.middle === null;
   const bottomFolds = resolvedLines.bottom === null;
+  const singleLine = middleFolds && bottomFolds && !titleWraps;
   const tokensFor = (line: "top" | "middle" | "bottom") => resolvedLines[line] ?? [];
   // A time or status that ends the top line sits in the status slot, where hover swaps it for row
   // controls.
@@ -2212,7 +2213,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   return (
     <li
       data-thread-item={threadKey}
-      data-single-line={(middleFolds && bottomFolds && !titleWraps) || undefined}
+      data-single-line={singleLine || undefined}
       data-sidebar-section={props.section}
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
@@ -2277,9 +2278,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {renderLine("top", topTokens.slice(0, leadingTopTokens))}
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
-              {pinIndicator}
+              {!singleLine && pinIndicator}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}
+              {singleLine && pinIndicator}
             </div>
             {sortable?.isDragging ? (
               dragDestination

@@ -500,6 +500,20 @@ export function sidebarThreadKeyAtY(list: HTMLElement, y: number): string | null
   return key;
 }
 
+export function visibleSidebarSections<T extends ThreadListStatusInput>(
+  pinned: readonly T[],
+  active: readonly T[],
+  pinsExpanded: boolean,
+  idleExpanded: boolean,
+) {
+  const busy = active.filter((thread) => resolveThreadListStatus(thread) !== "ready");
+  return {
+    pinnedThreads: pinsExpanded ? pinned : [],
+    activeThreads: idleExpanded ? active : busy,
+    idleCount: active.length - busy.length,
+  };
+}
+
 export function resolveSidebarReorderableThreadKeys(input: {
   readonly threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
