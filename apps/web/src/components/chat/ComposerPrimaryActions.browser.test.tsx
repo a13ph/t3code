@@ -72,6 +72,25 @@ it("keeps the send position clear of Stop when answering a question", async () =
   expect(button).toBe(screen.getByRole("button", { name: "Submit", exact: true }).element());
 });
 
+it("keeps the send position clear of Stop once the message is sent", async () => {
+  const props = setup();
+  const view = (hasSendableContent: boolean) => (
+    <form style={{ display: "flex", justifyContent: "flex-end", width: "400px" }}>
+      <ComposerPrimaryActions {...props} hasSendableContent={hasSendableContent} />
+    </form>
+  );
+  await using screen = await render(view(true));
+  const send = screen.getByRole("button", { name: "Steer message" }).element();
+  const { x, y, width, height } = send.getBoundingClientRect();
+  await screen.rerender(view(false));
+  const stop = screen.getByRole("button", { name: "Stop generation" }).element();
+  expect(stop.getBoundingClientRect().right).toBeLessThanOrEqual(x);
+  expect(document.elementFromPoint(x + width / 2, y + height / 2)?.closest("button")).not.toBe(
+    stop,
+  );
+  expect(screen.getByRole("button", { name: "Steer message" }).element()).toBeDisabled();
+});
+
 it.each(["resume", "draft", "question"] as const)(
   "keeps repeat Stop clicks from reaching the action that replaces it (%s)",
   async (mode) => {
@@ -103,9 +122,6 @@ it.each(["resume", "draft", "question"] as const)(
     const stop = screen
       .getByRole("button", { name: "Stop generation" })
       .element() as HTMLButtonElement;
-    const { x, y, width, height } = stop.getBoundingClientRect();
-    const target = () =>
-      document.elementFromPoint(x + width / 2, y + height / 2)?.closest("button");
     await act(() => stop.click());
     await act(() =>
       (
@@ -125,7 +141,6 @@ it.each(["resume", "draft", "question"] as const)(
     const action = { resume: "Resume thread", draft: "Submit message", question: "Submit" }[mode];
     expect(screen.getByRole("button", { name: "Stop generation" }).query()).toBeNull();
     const replacement = screen.getByRole("button", { name: action, exact: true }).element();
-    if (mode !== "question") expect(target()).toBe(replacement);
     const clickReplacement = () => (replacement as HTMLButtonElement).click();
     await act(() => {
       for (let i = 0; i < 20; i++) clickReplacement();

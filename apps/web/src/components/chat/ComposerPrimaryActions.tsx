@@ -369,11 +369,13 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     />
   );
 
+  const isStopping = stopPhase === "pending" || stopPhase === "timedOut";
+  // Stop sits left of a disabled Send, so a second click on Send cannot stop the turn.
+  const offersStop =
+    (canInterrupt || isStopping) && !hasSendableContent && !isEditingQueuedMessage && !isSendHeld;
   const withStopButton = (action: ReactNode) => (
     <>
-      {stopPhase === "pending" || stopPhase === "timedOut"
-        ? renderStopGenerationButton(false)
-        : null}
+      {isStopping || offersStop ? renderStopGenerationButton(false) : null}
       {action}
     </>
   );
@@ -406,9 +408,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           )
         ) : null}
         {children}
-        {canInterrupt || stopPhase === "pending" || stopPhase === "timedOut"
-          ? renderStopGenerationButton(true)
-          : null}
+        {canInterrupt || isStopping ? renderStopGenerationButton(true) : null}
         <button
           type="submit"
           className={cn(messageActionPillClassName, "h-8 sm:h-7", compact ? "px-3" : "px-4")}
@@ -441,24 +441,10 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
-  if (
-    (canInterrupt || stopPhase === "pending" || stopPhase === "timedOut") &&
-    !hasSendableContent &&
-    !isEditingQueuedMessage &&
-    !isSendHeld
-  ) {
-    return (
-      <>
-        {children}
-        {renderStopGenerationButton(false)}
-      </>
-    );
-  }
-
-  const showResume = canResume && !hasSendableContent && !isEditingQueuedMessage;
+  const showResume = canResume && !offersStop && !hasSendableContent && !isEditingQueuedMessage;
 
   const compactTokens =
-    compactBeforeSendTokens !== null && !showResume && !isEditingQueuedMessage
+    compactBeforeSendTokens !== null && !showResume && !offersStop && !isEditingQueuedMessage
       ? formatContextWindowTokens(compactBeforeSendTokens, formattingLocale)
       : null;
   const compactsBeforeSend = compactTokens !== null && !keepFullHistory;
