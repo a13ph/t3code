@@ -2602,10 +2602,11 @@ export function deriveThreadFeedPresentation(
         display.hasSubagents === true,
       );
   const replacedReplyIds = foldedReplacedReplyIds(foldsByAnchorId.values(), rewrittenReplies);
-  // A run still going or just stopped has no fold, so its rewritten replies
-  // collapse here.
+  // A run still going or just stopped has no fold, and neither has any run
+  // in zen view, so their rewritten replies collapse here.
   for (const [runId, group] of groupsByRunId) {
     const open =
+      zen ||
       runId === activeRunId ||
       ((latestRun === null || latestRun.runId === runId) &&
         group.entries.some(

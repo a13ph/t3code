@@ -1270,11 +1270,19 @@ describe("buildThreadFeed", () => {
         ordinal,
       );
     const report = "Report for the team.\nThe parser broke on line four. A or B?";
-    const sentRows = (rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) =>
+    const sentRows = (
+      rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+      toolCallVisibility?: "zen",
+    ) =>
       deriveThreadFeedPresentation(
         buildThreadFeed([projected(userMessage(at(0)), 0), ...rows]),
         null,
         new Set(),
+        new Set(),
+        null,
+        false,
+        undefined,
+        toolCallVisibility ? { toolCallVisibility, revealedMessageId: null } : undefined,
       ).flatMap((entry) =>
         entry.type === "sent-message"
           ? [[entry.text, entry.replacedReply?.expanded ?? "shown"] as const]
@@ -1297,6 +1305,10 @@ describe("buildThreadFeed", () => {
       ],
     ])("shows once when %s", (_, rows) => {
       expect(sentRows([...rows, answeredAsk(5), final(6)])).toEqual([[report, "shown"]]);
+      expect(sentRows([...rows, answeredAsk(5), final(6)], "zen")).toEqual([
+        [report, false],
+        [report, "shown"],
+      ]);
     });
 
     it("shows the folded copy as a replaced reply when its fold is opened", () => {
