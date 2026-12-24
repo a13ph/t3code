@@ -1947,6 +1947,230 @@ describe("MessagesTimeline question box", () => {
   });
 });
 
+describe("MessagesTimeline reader's place", () => {
+  const SENT = MessageId.make("place-sent");
+  const RUN = RunId.make("place-run");
+
+  function ReadingTimeline({
+    entries,
+    routeThreadKey,
+    running,
+  }: {
+    entries: Entry[];
+    routeThreadKey: string;
+    running: boolean;
+  }) {
+    const [staticProps] = useState(baseProps);
+    const listRef = useRef<LegendListRef | null>(null);
+    const [anchor, setTimelineAnchor] = useState<{
+      readonly threadKey: string | null;
+      readonly messageId: MessageId | null;
+    }>({ threadKey: routeThreadKey, messageId: null });
+    const follow = useTimelineFollow({
+      legendListRef: listRef,
+      composerTimelineInset: 0,
+      routeThreadKey,
+      activeThreadKey: routeThreadKey,
+      isServerThread: false,
+      serverProjection: null,
+      threadStatus: "live",
+      activeActivityRun: null,
+      activeRunningTurnId: running ? RUN : null,
+      timelineEntries: entries,
+      timelineAnchorMessageId: anchor.messageId,
+      setTimelineAnchor,
+    });
+    return (
+      <>
+        <div className="relative flex h-80 w-[640px] flex-col">
+          <MessagesTimeline
+            {...staticProps}
+            listRef={listRef}
+            routeThreadKey={routeThreadKey}
+            displayThreadKey={routeThreadKey}
+            timelineEntries={entries}
+            isWorking={running}
+            anchorMessageId={anchor.messageId}
+            onAnchorReady={follow.onTimelineAnchorReadyStable}
+            onAnchorSizeChanged={follow.onTimelineAnchorSizeChangedStable}
+            liveFollowEnabled={follow.timelineLiveFollowEnabled}
+            onIsAtEndChange={follow.onIsAtEndChangeStable}
+            onViewportAttach={follow.attachTimelineViewport}
+          />
+          {follow.showScrollToBottom ? (
+            <ScrollToEndButton
+              summary={null}
+              bottom={4}
+              onScrollToEnd={() => follow.scrollToEnd(false)}
+            />
+          ) : null}
+        </div>
+        <button type="button" onClick={() => follow.anchorNewTurn(routeThreadKey, SENT)}>
+          Send now
+        </button>
+      </>
+    );
+  }
+
+  const earlier = Array.from({ length: 12 }, (_, index) => [
+    message(`Question ${index}`, {}, `place-user-${index}`),
+    message(
+      `Answer ${index}\n\n${"words ".repeat(120)}`,
+      { role: "assistant" },
+      `place-reply-${index}`,
+    ),
+  ]).flat();
+  const lines = (count: number) =>
+    message("Line of the reply\n\n".repeat(count), { role: "assistant", runId: RUN }, "place-live");
+
+  async function renderReading(entries: Entry[], running = false, empty = false) {
+    setup();
+    const routeThreadKey = `environment-local:thread-place-${Math.random().toString(36).slice(2)}`;
+    const timeline = (next: Entry[], nextRunning: boolean) => (
+      <ReadingTimeline entries={next} routeThreadKey={routeThreadKey} running={nextRunning} />
+    );
+    const screen = await renderElement(timeline(entries, running));
+    const viewportNode = () =>
+      screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    const distanceFromEnd = () => {
+      const viewport = viewportNode();
+      return viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    };
+    // Passes once the list has held one offset for several checks in a row.
+    const settle = () => {
+      let last = Number.NaN;
+      let held = 0;
+      return vi.waitFor(() => {
+        const top = viewportNode().scrollTop;
+        held = top === last ? held + 1 : 0;
+        last = top;
+        expect(held).toBeGreaterThanOrEqual(6);
+      });
+    };
+    const wheel = async (deltaY: number) => {
+      await act(() => {
+        const viewport = viewportNode();
+        viewport.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+        viewport.scrollTop += deltaY;
+      });
+      await settle();
+    };
+    if (!empty) {
+      await vi.waitFor(() => {
+        const viewport = viewportNode();
+        expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight * 4);
+        expect(distanceFromEnd()).toBeLessThanOrEqual(1);
+      });
+      await settle();
+    }
+    return Object.assign(screen, {
+      scrollTop: () => viewportNode().scrollTop,
+      distanceFromEnd,
+      settle,
+      wheel,
+      show: (next: Entry[], nextRunning: boolean) => screen.rerender(timeline(next, nextRunning)),
+    });
+  }
+
+  const sentTurn = [
+    ...earlier,
+    message("A new reply", { runId: RUN }, SENT),
+    work("place-tool", { runId: RUN, label: "Ran check", tone: "tool" }),
+  ];
+
+  it("leaves a reader of an older turn where they are when they send", async () => {
+    await using screen = await renderReading(earlier);
+    await screen.wheel(-900);
+    const toEnd = screen.getByRole("button", { name: "Scroll to end" });
+    await expect.element(toEnd).toBeVisible();
+    const readingAt = screen.scrollTop();
+
+    await click(screen.button("Send now"));
+    await screen.show(sentTurn, true);
+    await screen.settle();
+    await screen.show([...sentTurn, lines(20)], true);
+    await screen.settle();
+    expect(Math.abs(screen.scrollTop() - readingAt)).toBeLessThanOrEqual(1);
+    await expect.element(toEnd).toBeVisible();
+
+    await click(screen.button("Scroll to end"));
+    await vi.waitFor(() => expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1));
+  });
+
+  it("shows a message sent from the end and follows its turn", async () => {
+    await using screen = await renderReading(earlier);
+    await click(screen.button("Send now"));
+    await screen.show(sentTurn, true);
+    await vi.waitFor(() => expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1));
+    await screen.show([...sentTurn, lines(20)], true);
+    await screen.settle();
+    expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1);
+  });
+
+  it("does not follow because rows closed under the reader, until they scroll down", async () => {
+    const turn = [...earlier, message("A new reply", { runId: RUN }, SENT)];
+    const more = Array.from({ length: 4 }, (_, index) =>
+      message(`More ${index}`, { role: "assistant", runId: RUN }, `place-more-${index}`),
+    );
+    await using screen = await renderReading([...turn, lines(10)], true);
+    await screen.wheel(-120);
+    expect(screen.distanceFromEnd()).toBeGreaterThan(40);
+    await screen.show([...turn, lines(2)], true);
+    await screen.settle();
+    expect(screen.distanceFromEnd()).toBeLessThanOrEqual(40);
+    await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
+    const readingAt = screen.scrollTop();
+    await screen.show([...turn, lines(2), ...more], true);
+    await screen.settle();
+    expect(Math.abs(screen.scrollTop() - readingAt)).toBeLessThanOrEqual(1);
+
+    await screen.show([...turn, lines(2)], true);
+    await screen.settle();
+    await screen.wheel(100);
+    await screen.show([...turn, lines(2), ...more], true);
+    await screen.settle();
+    expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1);
+  });
+
+  it("follows again after a nudge up and back at the end", async () => {
+    const turn = [...earlier, message("A new reply", { runId: RUN }, SENT)];
+    await using screen = await renderReading([...turn, lines(2)], true);
+    await screen.wheel(-20);
+    await screen.wheel(20);
+    await screen.show([...turn, lines(12)], true);
+    await screen.settle();
+    expect(screen.distanceFromEnd()).toBeLessThanOrEqual(1);
+  });
+
+  it("leaves a reader inside a chat's first reply where they scrolled down to", async () => {
+    const first = message("Start", { runId: RUN }, SENT);
+    const tool = work("place-first-tool", { runId: RUN, label: "Ran check", tone: "tool" });
+    await using screen = await renderReading([], false, true);
+    await click(screen.button("Send now"));
+    await screen.show([first], true);
+    await screen.show([first, lines(60)], true);
+    await screen.settle();
+    expect(screen.distanceFromEnd()).toBeGreaterThan(400);
+    await screen.wheel(120);
+    expect(screen.scrollTop()).toBeGreaterThan(100);
+    // Where the text stands, since a row added above it moves the scroll offset too.
+    const replyTop = () =>
+      screen.container.querySelector('[data-message-id="place-live"]')!.getBoundingClientRect().top;
+    const readingAt = replyTop();
+    await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
+    await screen.show([first, lines(60), tool], true);
+    await screen.settle();
+    expect(Math.abs(replyTop() - readingAt)).toBeLessThanOrEqual(1);
+
+    // A steer from there adds a row the list measures anew; the first message stays unpinned.
+    await click(screen.button("Send now"));
+    const steer = message("One more thing", { runId: RUN }, "place-steer");
+    await screen.show([first, lines(60), tool, steer], true);
+    await screen.settle();
+    expect(Math.abs(replyTop() - readingAt)).toBeLessThanOrEqual(1);
+  });
+});
+
 describe("MessagesTimeline automation prompts", () => {
   it("folds an automation prompt into a bubble titled by its task", async () => {
     setup({ scheduledTasks: [{ id: TASK_ID, title: "Nightly triage" }] });

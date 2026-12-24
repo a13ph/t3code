@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  cameDownToEnd,
   FOLLOWING,
   navigationReleasesFollow,
   nextListOpening,
@@ -43,6 +44,22 @@ describe("transitionTimelineFollow", () => {
     const away = transitionTimelineFollow(releasedAtEnd, { type: "leftEnd" });
     expect(away).toEqual(releasedAway);
     expect(transitionTimelineFollow(away, { type: "reachedEnd" })).toBe(FOLLOWING);
+  });
+});
+
+describe("cameDownToEnd", () => {
+  const before = { scroll: 1000, contentLength: 2000 };
+
+  it("counts a scroll down, also while the reply grows", () => {
+    expect(cameDownToEnd(before, { scroll: 1120, contentLength: 2000 })).toBe(true);
+    expect(cameDownToEnd(before, { scroll: 1120, contentLength: 2030 })).toBe(true);
+  });
+
+  it("does not count rows closing below the reader or loading above them", () => {
+    expect(cameDownToEnd(before, { scroll: 1000, contentLength: 1850 })).toBe(false);
+    expect(cameDownToEnd(before, { scroll: 940, contentLength: 1800 })).toBe(false);
+    expect(cameDownToEnd(before, { scroll: 1400, contentLength: 2400 })).toBe(false);
+    expect(cameDownToEnd(null, before)).toBe(false);
   });
 });
 

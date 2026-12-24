@@ -47,7 +47,7 @@ interface ComposerResumeInput {
     interactionMode: ProviderInteractionMode;
   }) => Promise<AtomCommandResult<void, unknown>>;
   readonly clearUsageLimitsFor: ReturnType<typeof useUsageLimitsPanel>["clearFor"];
-  readonly scrollToEnd: ReturnType<typeof useTimelineFollow>["scrollToEnd"];
+  readonly scrollToSubmission: ReturnType<typeof useTimelineFollow>["scrollToSubmission"];
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
 }
 
@@ -74,7 +74,7 @@ export function useComposerResume(input: ComposerResumeInput) {
     composerRef,
     persistThreadSettingsForNextTurn,
     clearUsageLimitsFor,
-    scrollToEnd,
+    scrollToSubmission,
     setThreadError,
   } = input;
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
@@ -157,7 +157,7 @@ export function useComposerResume(input: ComposerResumeInput) {
       }
     } else {
       clearUsageLimitsFor(routeThreadKey);
-      if (currentRouteThreadKeyRef.current === routeThreadKey) scrollToEnd();
+      if (currentRouteThreadKeyRef.current === routeThreadKey) scrollToSubmission();
     }
     sendInFlightRef.current = false;
     setResumingThreadKeys((current) => {

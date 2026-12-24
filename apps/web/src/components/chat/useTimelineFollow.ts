@@ -25,12 +25,14 @@ import {
   type TimelineScrollKey,
 } from "./pageScrollController";
 import {
+  cameDownToEnd,
   FOLLOWING,
   initialTimelineFollow,
   navigationReleasesFollow,
   transitionTimelineFollow,
   type TimelineFollow,
   type TimelineFollowEvent,
+  type TimelineMeasure,
   type TimelineNavigation,
   type TimelineViewport,
 } from "./timelineViewport";
@@ -72,6 +74,8 @@ function createVisitScrollState(
     // thread switches. LegendList fires scroll events with isAtEnd=false while
     // initialScrollAtEnd is settling; hiding is always immediate.
     showScrollDebouncer: new Debouncer(() => showScrollToBottom(visit), { wait: 150 }),
+    /** The list at its last report, to tell the reader's scroll from rows that closed. */
+    lastMeasure: null as TimelineMeasure | null,
     positionedAnchor: null as MessageId | null,
     settledAnchor: null as MessageId | null,
     releaseAnchorScrollHold: null as (() => void) | null,
@@ -403,6 +407,32 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     });
   };
   const scrollToEndStable = useStableCallback(scrollToEnd);
+  /**
+   * Whether what the reader sends now scrolls into view. One who left the end stays where
+   * they read, with the scroll-to-end button to go down.
+   */
+  const showsSubmission = () => readFollow().mode === "following" || isTimelineAtLogicalEnd();
+  const scrollToSubmission = () => {
+    if (showsSubmission()) scrollToEnd();
+  };
+  const scrollToSubmissionStable = useStableCallback(scrollToSubmission);
+
+  const measureList = (): TimelineMeasure | null => {
+    const state = legendListRef.current?.getState();
+    return state ? { scroll: state.scroll, contentLength: state.contentLength } : null;
+  };
+  const isListAtEnd = () => resolveTimelineIsAtEnd(legendListRef.current?.getState());
+  /**
+   * The reader is back at the end, so the view follows it again. A scroll that got there
+   * reports "reachedEnd"; a downward gesture with nothing left to scroll asks to follow.
+   */
+  const reachEnd = (type: "reachedEnd" | "followEnd") => {
+    const { before, after } = followStore.dispatch(visit, { type });
+    if (after === before) return;
+    setTimelineAnchor(releaseChatTimelineAnchor);
+    visitScroll().showScrollDebouncer.cancel();
+    setShowScrollToBottom(false);
+  };
 
   const boundaryScrollRef = useRef<{
     key: "Home" | "End";
@@ -451,6 +481,7 @@ export function useTimelineFollow(input: TimelineFollowInput) {
       return true;
     }
     cancelBoundaryScroll();
+    if (key === "PageDown" && isListAtEnd()) reachEnd("followEnd");
     pageScrollControllerRef.current?.handleKeyDown(key);
     return true;
   };
@@ -538,14 +569,26 @@ export function useTimelineFollow(input: TimelineFollowInput) {
 
   const handleNavigation = (navigation: TimelineNavigation) => {
     cancelBoundaryScroll();
-    const awayFromEnd = () => resolveTimelineIsAtEnd(legendListRef.current?.getState()) === false;
+    const scroll = visitScroll();
+    // The first scroll of a visit is measured from where the thread opened.
+    if (scroll.lastMeasure === null) scroll.lastMeasure = measureList();
+    const awayFromEnd = () => isListAtEnd() === false;
     // At the end the gesture moves nothing, and a short reply must stay above a growing composer.
     if (questionRevealRef.current !== null && awayFromEnd()) questionRevealRef.current = "moved";
     const releases = navigationReleasesFollow(navigation, {
       contentScrollsUp: timelineRealContentOverflowsViewport,
       awayFromEnd,
     });
-    if (releases) releaseFollowForNavigation();
+    const down = "direction" in navigation && navigation.direction === "down";
+    // A first turn is pinned to its message, not to the end. A reader who scrolls down in it
+    // reads on from there, and the first tool row must not take them to the end.
+    const leavesAnchor =
+      down &&
+      timelineAnchorMessageId !== null &&
+      scroll.positionedAnchor === timelineAnchorMessageId &&
+      awayFromEnd();
+    if (releases || leavesAnchor) releaseFollowForNavigation();
+    else if (down && isListAtEnd()) reachEnd("followEnd");
   };
   const handleNavigationStable = useStableCallback(handleNavigation);
   /**
@@ -575,6 +618,8 @@ export function useTimelineFollow(input: TimelineFollowInput) {
 
   const onTimelineAnchorReady = (messageId: MessageId, anchorIndex: number) => {
     setLaidOutAnchor(messageId);
+    // The list reports ready again when new rows are measured, also to a reader who left.
+    if (readFollow().mode !== "following") return;
     const scroll = visitScroll();
     if (scroll.positionedAnchor === messageId) {
       return;
@@ -668,22 +713,20 @@ export function useTimelineFollow(input: TimelineFollowInput) {
 
   const onIsAtEndChange = (isAtEnd: boolean) => {
     const scroll = visitScroll();
+    const measure = measureList();
+    const cameDown = measure === null || cameDownToEnd(scroll.lastMeasure, measure);
+    scroll.lastMeasure = measure;
     if (!isAtEnd && readFollow().mode === "following") {
       scroll.showScrollDebouncer.cancel();
       setShowScrollToBottom(false);
       return;
     }
-    const { before, after } = followStore.dispatch(visit, {
-      type: isAtEnd ? "reachedEnd" : "leftEnd",
-    });
-    if (after === before) return;
-    if (after.mode === "following") {
-      setTimelineAnchor(releaseChatTimelineAnchor);
-      scroll.showScrollDebouncer.cancel();
-      setShowScrollToBottom(false);
-    } else {
-      scroll.showScrollDebouncer.maybeExecute();
+    if (isAtEnd) {
+      if (cameDown) reachEnd("reachedEnd");
+      return;
     }
+    const { before, after } = followStore.dispatch(visit, { type: "leftEnd" });
+    if (after !== before) scroll.showScrollDebouncer.maybeExecute();
   };
   const onIsAtEndChangeStable = useStableCallback(onIsAtEndChange);
 
@@ -723,6 +766,8 @@ export function useTimelineFollow(input: TimelineFollowInput) {
 
   /** Arms the anchor for a message the user just sent, before its run exists. */
   const anchorNewTurn = (threadKey: string, messageId: MessageId) => {
+    // Follow would take a reader of older text to the end at the run's first tool or thought.
+    if (!showsSubmission()) return;
     if (boundaryScrollRef.current?.visit === visit) cancelBoundaryScroll();
     followStore.dispatch(visit, { type: "followEnd" });
     visitScroll().showScrollDebouncer.cancel();
@@ -737,6 +782,7 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     onComposerPageScrollKeyUpStable,
     onComposerPageScrollReleaseStable,
     scrollToEnd: scrollToEndStable,
+    scrollToSubmission: scrollToSubmissionStable,
     onTimelineAnchorReadyStable,
     onTimelineAnchorSizeChangedStable,
     onTimelineFooterGrowStable,
