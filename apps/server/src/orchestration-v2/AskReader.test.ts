@@ -583,9 +583,7 @@ describe("runAskReader", () => {
         name: "local",
         read: ({ user }) =>
           Queue.offer(reads, user).pipe(
-            Effect.andThen(
-              Effect.fail(new AskReaderError({ message: "down", unreachable: true })),
-            ),
+            Effect.andThen(Effect.fail(new AskReaderError({ message: "down", unreachable: true }))),
           ),
       };
       const { source } = stubThreads(
@@ -715,7 +713,8 @@ describe("recordAskVerdict", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* ensureAskVerdictsTable(sql);
-      yield* recordAskVerdict(sql, () => Effect.fail("dispatch refused"))(verdict);
+      const refused = new AskReaderError({ message: "dispatch refused" });
+      yield* recordAskVerdict(sql, () => Effect.fail(refused))(verdict);
       expect(yield* storedIds).toEqual(["reply"]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

@@ -103,9 +103,10 @@ const layerTest = Layer.mergeAll(
   ),
   SqlitePersistence.layerMemory,
 );
-const layerAskReaderOn = ProjectionStore.layer.pipe(
+// Fresh, so neither the store nor its database is the shared one built with the reader off.
+const layerAskReaderOn = Layer.fresh(ProjectionStore.layer).pipe(
   Layer.provide(NodeCrypto.layerDigest),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
   Layer.provide(
     ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_ASK_READER: "true" } })),
   ),
@@ -9743,6 +9744,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     );
     // Stored with the reply's updated_at as it is now, as the reader stores it.
     const verdict = Effect.fn("verdict")(function* (name: string, asks: boolean) {
+      yield* ensureAskVerdictsTable(sql);
       const [reply] = yield* sql<{ readonly updated_at: string }>`
         SELECT updated_at FROM orchestration_v2_projection_messages
         WHERE message_id = ${messageId(name)}
@@ -9814,7 +9816,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(yield* flags, [true, true]);
       // A reply changed after it was read has no verdict until it is read again.
       const rewrite = { role: "assistant", text: "Run these two lines, then reload." } as const;
-      yield* addMessage("run", 4, rewrite, DateTime.add(now, { millis: 4_500 }));
+      yield* addMessage("run", 4, rewrite, DateTime.add(now, { milliseconds: 4_500 }));
       assert.deepEqual(yield* flags, [false, false]);
       assert.isTrue(yield* unread);
       yield* verdict("run", true);

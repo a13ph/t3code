@@ -8,7 +8,6 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- bounds the local connect time.
 import * as NodeNet from "node:net";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -170,7 +169,7 @@ const readAnswer = Effect.fn("AskReader.readAnswer")(function* (
         (text) => text.trim() !== "",
         () => new AskReaderError({ message: "The reader gave an empty answer." }),
       ),
-      Effect.map(Option.some),
+      Effect.asSome,
       Effect.catch((error) =>
         Effect.logInfo("ask reader unavailable", { reader: backend.name, error }).pipe(
           Effect.andThen(
@@ -304,15 +303,12 @@ export interface AskReaderProviderInstance {
   readonly driverKind: ProviderDriverKind;
   readonly enabled: boolean;
   readonly snapshot: {
-    readonly getSnapshot: Effect.Effect<
-      {
-        readonly enabled: boolean;
-        readonly installed: boolean;
-        readonly status: string;
-        readonly auth: { readonly status: string };
-      },
-      unknown
-    >;
+    readonly getSnapshot: Effect.Effect<{
+      readonly enabled: boolean;
+      readonly installed: boolean;
+      readonly status: string;
+      readonly auth: { readonly status: string };
+    }>;
   };
   readonly textGeneration: Pick<ProviderTextGeneration, "generateTranscriptionPostProcessing">;
 }
@@ -353,7 +349,7 @@ export const makeClaudeAskReader = (input: {
     effect: Effect.Effect<A, E>,
   ) => Effect.Effect<A, E>;
   /** One fixed folder, as for titles: Claude Code keeps a projects entry per working folder. */
-  readonly cwd: Effect.Effect<string, unknown>;
+  readonly cwd: Effect.Effect<string, AskReaderError>;
   readonly model: string;
 }): AskReaderBackend => ({
   name: "claude",
@@ -527,7 +523,7 @@ const backoffFrom = (now: number, previous: Backoff | undefined): Backoff => {
 export const runAskReader = Effect.fn("AskReader.run")(function* (input: {
   readonly threads: AskReaderThreads;
   readonly backends: ReadonlyArray<AskReaderBackend>;
-  readonly turnEnds: Stream.Stream<ThreadId, unknown>;
+  readonly turnEnds: Stream.Stream<ThreadId, AskReaderError>;
 }) {
   const { threads, backends } = input;
   const queue = yield* Queue.unbounded<ThreadId>();
@@ -603,7 +599,7 @@ export const storeAskVerdict = (
  */
 export const recordAskVerdict = (
   sql: SqlClient.SqlClient,
-  publish: (threadId: ThreadId, key: string) => Effect.Effect<unknown, unknown>,
+  publish: (threadId: ThreadId, key: string) => Effect.Effect<unknown, AskReaderError>,
 ) =>
   Effect.fn("AskReader.recordAskVerdict")(
     function* (verdict: AskVerdict) {
@@ -624,9 +620,7 @@ export const readerAskVerdicts = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{ readonly message_id: string; readonly reply_updated_at: string }>`
     SELECT message_id, reply_updated_at FROM orchestration_v2_ask_verdicts
     WHERE thread_id = ${threadId} AND asks = 1
-  `.pipe(
-    Effect.map((rows) => new Map(rows.map((row) => [row.message_id, row.reply_updated_at]))),
-  );
+  `.pipe(Effect.map((rows) => new Map(rows.map((row) => [row.message_id, row.reply_updated_at]))));
 
 /**
  * Listed threads updated since `since`, with no active run, whose newest reply is finished,
@@ -685,6 +679,12 @@ const make = Effect.gen(function* () {
 
   const failed = (message: string) => (cause: unknown) => new AskReaderError({ message, cause });
   const claudeFolder = path.join(serverConfig.providerStatusCacheDir, "claude-ask-reader");
+  const claudeCwd = Effect.fn("AskReader.claudeCwd")(function* () {
+    yield* fileSystem
+      .makeDirectory(claudeFolder, { recursive: true })
+      .pipe(Effect.mapError(failed("Making the ask reader folder failed.")));
+    return claudeFolder;
+  });
   const threads: AskReaderThreads = {
     load: Effect.fn("AskReader.load")(
       function* (threadId: ThreadId) {
@@ -727,11 +727,13 @@ const make = Effect.gen(function* () {
         Effect.mapError(failed("Reading an ask verdict failed.")),
       ),
     storeVerdict: recordAskVerdict(sql, (threadId, key) =>
-      engine.dispatch({
-        type: "thread.ask-verdict.record",
-        commandId: CommandId.make(`server:ask-verdict:${key}`),
-        threadId,
-      }),
+      engine
+        .dispatch({
+          type: "thread.ask-verdict.record",
+          commandId: CommandId.make(`server:ask-verdict:${key}`),
+          threadId,
+        })
+        .pipe(Effect.mapError(failed("Publishing an ask verdict failed."))),
     ),
     unreadThreads: DateTime.now.pipe(
       Effect.flatMap((now) =>
@@ -754,9 +756,7 @@ const make = Effect.gen(function* () {
         makeClaudeAskReader({
           instances: registry.listInstances,
           gate: (instanceId, effect) => installationGate.execute(instanceId, effect),
-          cwd: fileSystem
-            .makeDirectory(claudeFolder, { recursive: true })
-            .pipe(Effect.as(claudeFolder)),
+          cwd: claudeCwd(),
           model,
         }),
     });
@@ -779,6 +779,7 @@ const make = Effect.gen(function* () {
             event.type === "run.updated" && TERMINAL_RUN_STATUSES.has(event.payload.status),
         ),
         Stream.map((event) => event.threadId),
+        Stream.mapError(failed("The turn end stream failed.")),
       ),
     });
   });
