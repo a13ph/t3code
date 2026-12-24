@@ -6,11 +6,16 @@ const SOURCE_SELECTOR = "[data-assistant-citation-source]";
 const BULLET_STYLES = new Set(["disc", "circle", "square"]);
 
 const BLOCK_SELECTOR =
-  "tbody tr, .chat-markdown-codeblock, h1, h2, h3, h4, h5, h6, p:not([data-markdown-alert-label])";
+  "tbody tr, thead th, .chat-markdown-codeblock, h1, h2, h3, h4, h5, h6, p:not([data-markdown-alert-label])";
 
 /** Room the marks of a block without a marker take beside it. */
 const BLOCK_MARKER_WIDTH = 8;
 const BLOCK_MARKER_GAP = 13;
+/** The row of marks on a table's top edge, between the text above and the header's. */
+const COLUMN_MARKER_WIDTH = 70;
+const COLUMN_MARKER_RISE = 10;
+/** Above a table that opens its reply, where another control can stand close. */
+const COLUMN_MARKER_MIN_RISE = 4;
 
 const isText = (node: Node): node is Text => node.nodeType === Node.TEXT_NODE;
 
@@ -23,9 +28,11 @@ export interface QuickAnswerMarker {
   readonly textLeft: number;
   /** The box of a block without a marker, whose marks stand beside it. */
   readonly block?: DOMRect;
+  /** A column has text on both sides, so its marks stand in a row above its header. */
+  readonly row?: boolean;
 }
 
-/** A list item, a heading, a paragraph, a table row, or a code block. */
+/** A list item, a heading, a paragraph, a table row or header cell, or a code block. */
 export function findQuickAnswerItem(target: Element, clientY: number): HTMLElement | null {
   const source = target.closest<HTMLElement>(SOURCE_SELECTOR);
   if (!source) return null;
@@ -35,7 +42,7 @@ export function findQuickAnswerItem(target: Element, clientY: number): HTMLEleme
         const rect = child.getBoundingClientRect();
         return clientY >= rect.top && clientY <= rect.bottom;
       })
-    : (target.closest("li") ?? target.closest(BLOCK_SELECTOR));
+    : (target.closest("li, thead th, tbody tr") ?? target.closest(BLOCK_SELECTOR));
   return item && item !== source && source.contains(item) ? (item as HTMLElement) : null;
 }
 
@@ -139,6 +146,33 @@ function blockMarker(item: HTMLElement, first: Node): QuickAnswerMarker | null {
   };
 }
 
+/** Over the header's text, but never past the table's own box when it is scrolled sideways. */
+function columnMarker(item: HTMLElement, first: Node): QuickAnswerMarker | null {
+  const style = getComputedStyle(item);
+  if (style.direction === "rtl") return null;
+  const line = isText(first) ? textRect(first, 0, first.length) : null;
+  const block = item.getBoundingClientRect();
+  const container = item.closest(".chat-markdown-table-container") ?? item;
+  const table = container.getBoundingClientRect();
+  // The gap above grows and shrinks with the interface font.
+  const above =
+    block.top > table.top + 1
+      ? block.top
+      : (container.previousElementSibling?.getBoundingClientRect().bottom ?? block.top);
+  const rise = Math.max(COLUMN_MARKER_MIN_RISE, Math.min(COLUMN_MARKER_RISE, block.top - above));
+  const textLeft = line?.left ?? block.left;
+  const left = Math.max(table.left, Math.min(textLeft, table.right - COLUMN_MARKER_WIDTH));
+  return {
+    left,
+    right: left + COLUMN_MARKER_WIDTH,
+    top: block.top - rise,
+    bottom: block.top + Math.min(COLUMN_MARKER_RISE, parseFloat(style.paddingTop)),
+    textLeft,
+    block,
+    row: true,
+  };
+}
+
 /** The bold number that opens a paragraph; plain prose can open with a number of its own. */
 function boldLead(item: HTMLElement): Node | null {
   const lead = item.querySelector("strong");
@@ -159,6 +193,7 @@ export function measureQuickAnswerMarker(item: HTMLElement): QuickAnswerMarker |
     const line = isText(first) ? textRect(first, 0, first.length) : first.getBoundingClientRect();
     return line && listMarker(item, line);
   }
+  if (item.matches("th")) return columnMarker(item, first);
   const text = item.matches("p")
     ? boldLead(item)
     : item.matches("h1, h2, h3, h4, h5, h6")
