@@ -57,6 +57,12 @@ function Timeline({
           </div>
           <div className="chat-markdown-table-container">
             <table>
+              <thead>
+                <tr>
+                  <th>Fruit</th>
+                  <th>Taste</th>
+                </tr>
+              </thead>
               <tbody>
                 <tr>
                   <td>Quinces</td>
@@ -116,6 +122,7 @@ it("answers an item with the citation a selection of it makes", async () => {
     { element: source.querySelector("h2")!, text: "Ripe fruit", marker: 20 },
     { element: source.querySelector("pre")!, text: "pick --ripe\n\neat", marker: 20 },
     { element: source.querySelector("td")!, text: "Quinces\nbitter", marker: 10 },
+    { element: source.querySelectorAll("th")[1]!, text: "Taste", marker: 10 },
   ];
 
   for (const { element, text, marker } of items) {
@@ -128,7 +135,7 @@ it("answers an item with the citation a selection of it makes", async () => {
     const [picked, answer] = onAnswer.mock.lastCall!;
     expect([picked.text, answer]).toEqual([text, "later"]);
 
-    const block = element.closest("li, h1, h2, p, pre, tr")!;
+    const block = element.closest("li, h1, h2, p, pre, th, tr")!;
     const range = document.createRange();
     range.selectNodeContents(block);
     const nested = block.querySelector("ul");
