@@ -43,45 +43,101 @@ export function replyTextRestates(later: string, earlier: string, sameAsk: boole
   return sameAsk && shared * 10 >= earlierPairs.size && later.length * 2 >= earlier.length;
 }
 
-export interface FinalAnswerCandidate {
+interface FinalAnswerCandidate {
+  readonly kind: "reply";
   readonly id: string;
   readonly runId: string | null;
   readonly text: string;
   readonly finalAnswer: boolean;
   /** A report sent with send_to_user, which stays in view when its turn settles. */
   readonly sent: boolean;
+  /** Whether the text can stand for an earlier copy: not streaming, not cut off by a stop. */
+  readonly completed: boolean;
+}
+
+/** One entry of the timeline, reduced to what tells whether a final answer was sent again. */
+export type FinalAnswerStep =
+  | FinalAnswerCandidate
+  /** A Stop hook sent the reply before it back. */
+  | { readonly kind: "stop-hook"; readonly runId: string | null }
+  /** A user message or an answered question; without a run it counts for every run. */
+  | { readonly kind: "user"; readonly runId: string | null };
+
+interface RunReply extends FinalAnswerCandidate {
+  /** Earlier replies a Stop hook sent back, with no user message since. */
+  readonly sentBackIds: ReadonlySet<string>;
+}
+
+function runRepliesById(
+  steps: ReadonlyArray<FinalAnswerStep>,
+): ReadonlyMap<string, ReadonlyArray<RunReply>> {
+  const runs = new Map<string, { replies: RunReply[]; sentBackIds: ReadonlySet<string> }>();
+  for (const step of steps) {
+    if (step.kind === "user" && step.runId === null) {
+      for (const run of runs.values()) run.sentBackIds = new Set();
+    }
+    if (step.runId === null) continue;
+    let run = runs.get(step.runId);
+    if (run === undefined) {
+      run = { replies: [], sentBackIds: new Set() };
+      runs.set(step.runId, run);
+    }
+    if (step.kind === "reply") {
+      run.replies.push({ ...step, sentBackIds: run.sentBackIds });
+    } else if (step.kind === "user") {
+      run.sentBackIds = new Set();
+    } else {
+      const sentBack = run.replies.at(-1);
+      if (sentBack !== undefined) run.sentBackIds = new Set([...run.sentBackIds, sentBack.id]);
+    }
+  }
+  return new Map([...runs].map(([runId, { replies }]) => [runId, replies]));
 }
 
 /**
- * Final answers that a later reply of the same run restates, as when a Stop hook has Claude
- * send its final reply again with fixes. Only a copy that stays in view once the turn settles
- * counts: a final answer, a sent report, or the run's last reply.
+ * Final answers that a later reply of the same run restates, each mapped to that reply, as when a
+ * Stop hook has Claude send its final reply again with fixes; that copy may be reworded. Only a
+ * whole copy that stays in view once the turn settles counts: a final answer, a sent report, or
+ * the run's last reply, and none that a later copy replaces in turn.
  */
-export function restatedFinalAnswerIds(
-  replies: ReadonlyArray<FinalAnswerCandidate>,
-): ReadonlySet<string> {
-  const repliesByRunId = new Map<string, FinalAnswerCandidate[]>();
-  for (const reply of replies) {
-    if (reply.runId === null) continue;
-    const runReplies = repliesByRunId.get(reply.runId);
-    if (runReplies === undefined) repliesByRunId.set(reply.runId, [reply]);
-    else runReplies.push(reply);
-  }
-  const restated = new Set<string>();
-  for (const runReplies of repliesByRunId.values()) {
-    for (const [index, reply] of runReplies.entries()) {
-      if (!reply.finalAnswer) continue;
-      for (const [offset, later] of runReplies.slice(index + 1).entries()) {
-        const isLast = index + 1 + offset === runReplies.length - 1;
-        const inView = later.finalAnswer || later.sent || isLast;
-        if (inView && replyTextRestates(later.text, reply.text, false)) {
-          restated.add(reply.id);
-          break;
-        }
+export function restatedFinalAnswers(
+  steps: ReadonlyArray<FinalAnswerStep>,
+): ReadonlyMap<string, string> {
+  const restated = new Map<string, string>();
+  for (const runReplies of runRepliesById(steps).values()) {
+    const firstFinalIndex = runReplies.findIndex((reply) => reply.finalAnswer);
+    if (firstFinalIndex < 0) continue;
+    const inView: RunReply[] = [];
+    for (let index = runReplies.length - 1; index >= firstFinalIndex; index -= 1) {
+      const reply = runReplies[index]!;
+      const isLast = index === runReplies.length - 1;
+      if (!reply.finalAnswer && !reply.sent && !isLast) continue;
+      const copy = inView.find((later) =>
+        // A sent report also folds as a refused question's lead-in, under the looser rule.
+        replyTextRestates(later.text, reply.text, reply.sent || later.sentBackIds.has(reply.id)),
+      );
+      if (copy === undefined) {
+        if (reply.completed) inView.push(reply);
+      } else if (reply.finalAnswer) {
+        restated.set(reply.id, copy.id);
       }
     }
   }
   return restated;
+}
+
+/**
+ * Takes a restated final answer out of `hiddenIds` unless the reply that restates it is one of
+ * `entries` and stays in view. Pass the entries that fold together.
+ */
+export function showUncopiedAnswers(
+  hiddenIds: Set<string>,
+  entries: ReadonlyArray<{ readonly id: string }>,
+  restatedFinals: ReadonlyMap<string, string>,
+): void {
+  if (restatedFinals.size === 0) return;
+  const shownIds = new Set(entries.flatMap(({ id }) => (hiddenIds.has(id) ? [] : [id])));
+  for (const [id, copyId] of restatedFinals) if (!shownIds.has(copyId)) hiddenIds.delete(id);
 }
 
 /**

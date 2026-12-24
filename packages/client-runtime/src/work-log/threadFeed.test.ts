@@ -933,6 +933,11 @@ describe("buildThreadFeed", () => {
   it.each([
     ["the same first line", brief, true],
     ["a fixed first line", brief.replace("ranked.", "ranked by cost."), true],
+    [
+      "a reworded text",
+      "Summary: three fixes.\n1. Tabs: the parser accepts them now\n2. Cache: it drops stale keys\n3. Suite: the tests run in parallel, checked twice",
+      true,
+    ],
     ["different text", "Picked the parser first, since it costs least.", false],
   ])(
     "after a Stop hook, a later reply with %s folds the final reply only when it restates it",
@@ -1020,6 +1025,129 @@ describe("buildThreadFeed", () => {
         (entry) => entry.type === "message" && entry.message.id === MessageId.make("message-first"),
       ),
     ).toBe(true);
+  });
+
+  describe("a final reply a Stop hook sent back", () => {
+    const at = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
+    const resent =
+      "Summary: three fixes.\n1. Tabs: the parser accepts them\n2. Cache: it drops stale keys\n3. The tests run in parallel";
+    const inRun = (run: RunId, item: OrchestrationV2TurnItem) => ({ ...item, runId: run });
+    const reply = (id: string, text: string, ordinal: number, final = false) => ({
+      ...assistantMessage(at(ordinal)),
+      ...base(id, at(ordinal), ordinal),
+      type: "assistant_message" as const,
+      messageId: MessageId.make(`message-${id}`),
+      text,
+      streaming: false,
+      ...(final ? { phase: "final_answer" as const } : {}),
+    });
+    const start: ReadonlyArray<OrchestrationV2TurnItem> = [
+      userMessage(at(0)),
+      command(at(1)),
+      reply("first", brief, 2, true),
+      {
+        ...base("stop-hook", at(3), 3),
+        type: "notification",
+        source: { kind: "system" },
+        outcome: "updated",
+        summary: "Stop hook asked Claude to continue",
+      },
+    ];
+    const showsFirst = (
+      after: ReadonlyArray<OrchestrationV2TurnItem>,
+      latestRun: Parameters<typeof deriveThreadFeedPresentation>[1] = null,
+      toolCallVisibility?: "zen" | "hideAll",
+    ) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed([...start, ...after].map((item, index) => projected(item, index))),
+        latestRun,
+        new Set(),
+        new Set(),
+        latestRun?.status === "running" ? at(0) : null,
+        false,
+        undefined,
+        toolCallVisibility ? { toolCallVisibility, revealedMessageId: null } : undefined,
+      ).some(
+        (entry) => entry.type === "message" && entry.message.id === MessageId.make("message-first"),
+      );
+
+    it("folds when the resend is whole", () => {
+      expect(showsFirst([reply("resent", resent, 5)])).toBe(false);
+      expect(showsFirst([reply("resent", resent, 5)], null, "hideAll")).toBe(false);
+    });
+
+    it("stays when the resend was cut off", () => {
+      expect(showsFirst([{ ...reply("resent", resent, 5), status: "interrupted" }])).toBe(true);
+    });
+
+    it("stays when the user answered a question before the similar reply", () => {
+      const requestId = RuntimeRequestId.make("hook-question");
+      const question: OrchestrationV2TurnItem = {
+        ...base("hook-question", at(4), 4),
+        type: "user_input_request",
+        requestId,
+        questions: [],
+        questionAnswer: {
+          requestId,
+          questionTextById: { pick: "A or B?" },
+          answers: { pick: "A" },
+          attachmentsByQuestionId: {},
+        },
+      };
+      expect(showsFirst([question, reply("resent", resent, 5)])).toBe(true);
+      expect(showsFirst([question, reply("resent", resent, 5)], null, "hideAll")).toBe(true);
+    });
+
+    it("stays when the user wrote before the similar reply", () => {
+      const steer: OrchestrationV2TurnItem = {
+        ...userMessage(at(4)),
+        ...base("hook-steer", at(4), 4),
+        messageId: MessageId.make("hook-steer"),
+      };
+      expect(showsFirst([steer, reply("resent", resent, 5)])).toBe(true);
+    });
+
+    it("stays when a later subagent wake folds the resend", () => {
+      const wakeRun = RunId.make("wake");
+      const child: OrchestrationV2TurnItem = {
+        ...base("child-review", at(4), 4),
+        type: "subagent",
+        subagentId: NodeId.make("review"),
+        origin: "app_owned",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        childThreadId: ThreadId.make("thread-review"),
+        prompt: "review",
+        result: null,
+      };
+      const wake = inRun(wakeRun, {
+        ...base("review-done", at(6), 6),
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: [NodeId.make("review")] },
+        outcome: "completed",
+        summary: "Subagent finished",
+      });
+      const status = inRun(wakeRun, reply("status", "The review passed.", 8));
+      expect(
+        showsFirst(
+          [
+            child,
+            reply("resent", resent, 5),
+            wake,
+            inRun(wakeRun, { ...command(at(7)), ...base("wake-command", at(7), 7) }),
+            status,
+          ],
+          { runId: wakeRun, status: "completed", startedAt: at(6), completedAt: at(8) },
+        ),
+      ).toBe(true);
+    });
+
+    it("stays in zen view until the resend shows", () => {
+      const running = { runId, status: "running" as const, startedAt: at(0), completedAt: null };
+      const settled = { ...running, status: "completed" as const, completedAt: at(5) };
+      expect(showsFirst([reply("resent", resent, 5)], running, "zen")).toBe(true);
+      expect(showsFirst([reply("resent", resent, 5)], settled, "zen")).toBe(false);
+    });
   });
 
   describe("a report sent with send_to_user", () => {
