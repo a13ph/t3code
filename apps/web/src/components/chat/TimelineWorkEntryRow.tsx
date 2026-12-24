@@ -644,6 +644,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         })
       : null;
   const groupViewedImages = groupView?.viewedImages;
+  const groupShowsViewedImage =
+    fileRead &&
+    groupViewedImages?.some((image) => image.path === viewedImagePath && image.item !== null) ===
+      true;
   // Images in this entry's expanded body page through the group's viewed images, like its strip.
   const expandImage =
     viewedImage && groupViewedImages
@@ -921,10 +925,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         </>
       }
     >
-      {expanded &&
-      viewedImage &&
-      threadRef &&
-      !(fileRead && groupViewedImages?.some((image) => image.path === viewedImagePath)) ? (
+      {expanded && viewedImage && threadRef && !groupShowsViewedImage ? (
         <WorkLogDetails kind="media">
           <ChatMarkdownAssetImage
             environmentId={threadRef.environmentId}
@@ -979,7 +980,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               fallbackBody={plainBody}
               onImageExpand={expandImage}
               source={ctx.turnItemSource}
-              showsViewedImage={Boolean(viewedImage)}
+              viewedImage={viewedImage?.resource}
+              viewedImageInStrip={groupShowsViewedImage}
             />
           ) : (
             plainBody
