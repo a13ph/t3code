@@ -11,9 +11,7 @@ import { replyAsks, replyMayAsk } from "./askLine.ts";
 const ASK_SEARCH_DEPTH = 50;
 
 /** The ask reader is on; when off, the shell neither reads nor keeps its verdicts. */
-export const askReaderEnabled = Config.Boolean("T3CODE_ASK_READER").pipe(
-  Config.withDefault(false),
-);
+export const askReaderEnabled = Config.Boolean("T3CODE_ASK_READER").pipe(Config.withDefault(false));
 
 /**
  * The ask reader's verdicts, keyed by reply. `reply_updated_at` is the reply's `updated_at`

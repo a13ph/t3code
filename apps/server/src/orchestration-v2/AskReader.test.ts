@@ -27,6 +27,7 @@ import {
   formatAskReaderInput,
   makeClaudeAskReader,
   makeLocalAskReader,
+  newestReplies,
   parseAskVerdict,
   readAskVerdict,
   readThreadAsk,
@@ -38,20 +39,26 @@ import { ensureAskVerdictsTable } from "./latestReplyAsk.ts";
 const threadId = ThreadId.make("thread:ask-reader");
 const input = { system: "system", user: "user" };
 
-const backend = (name: AskReaderBackend["name"], answer: string | null) => {
+/** `null` fails as a read that reached the backend; `unreachable` fails as one that did not. */
+const backend = (name: AskReaderBackend["name"], answer: string | null | { unreachable: true }) => {
   const calls: Array<string> = [];
   const reader: AskReaderBackend = {
     name,
     read: ({ user }) =>
       Effect.suspend(() => {
         calls.push(user);
-        return answer === null
-          ? Effect.fail(new AskReaderError({ message: `${name} is down` }))
-          : Effect.succeed(answer);
+        if (typeof answer === "string") return Effect.succeed(answer);
+        return Effect.fail(
+          new AskReaderError({
+            message: `${name} is down`,
+            ...(answer === null ? {} : { unreachable: true }),
+          }),
+        );
       }),
   };
   return { reader, calls };
 };
+const unreachable = { unreachable: true } as const;
 
 const stubHttp = (respond: () => Response) => {
   const bodies: Array<unknown> = [];
@@ -399,7 +406,11 @@ const stubThreads = (
   byId: Record<string, StubThread | "defect">,
   unread: ReadonlyArray<string> = [],
 ) => {
-  const stored: Array<{ readonly threadId: string; readonly messageId: string }> = [];
+  const stored: Array<{
+    readonly threadId: string;
+    readonly messageId: string;
+    readonly replyUpdatedAt: string;
+  }> = [];
   const source: AskReaderThreads = {
     load: (id) => {
       const thread = byId[id];
@@ -413,12 +424,17 @@ const stubThreads = (
       });
     },
     hasFreshVerdict: (messageId, replyUpdatedAt) =>
-      Effect.succeed(
-        Object.values(byId).some(
-          (thread) =>
-            thread !== "defect" &&
-            (thread.verdicts ?? []).includes(`${messageId}@${replyUpdatedAt}`),
-        ),
+      Effect.sync(
+        () =>
+          stored.some(
+            (verdict) =>
+              verdict.messageId === messageId && verdict.replyUpdatedAt === replyUpdatedAt,
+          ) ||
+          Object.values(byId).some(
+            (thread) =>
+              thread !== "defect" &&
+              (thread.verdicts ?? []).includes(`${messageId}@${replyUpdatedAt}`),
+          ),
       ),
     storeVerdict: (verdict) => Effect.sync(() => void stored.push(verdict)),
     unreadThreads: Effect.succeed(unread.map((id) => ThreadId.make(id))),
@@ -478,6 +494,41 @@ describe("readThreadAsk", () => {
       expect(stored).toEqual([]);
     }),
   );
+
+  it.effect("tells a thread no backend could reach from one that failed alone", () =>
+    Effect.gen(function* () {
+      const { source } = stubThreads({ [threadId]: { replies } });
+      const down = [backend("local", unreachable).reader, backend("claude", unreachable).reader];
+      expect(yield* readThreadAsk(source, down, threadId)).toBe("unreachable");
+      const mixed = [backend("local", unreachable).reader, backend("claude", null).reader];
+      expect(yield* readThreadAsk(source, mixed, threadId)).toBe("unread");
+    }),
+  );
+});
+
+describe("newestReplies", () => {
+  const row = (id: string, text: string | null, streaming = 0) => ({
+    id,
+    text,
+    updatedAt: `${id}-v1`,
+    streaming,
+  });
+
+  it("reads none when the newest reply has no text", () => {
+    expect(newestReplies([row("newest", null), row("older", "Press Send.")])).toEqual({
+      streaming: false,
+      replies: [],
+    });
+  });
+
+  it("drops streaming and empty rows behind a finished newest reply", () => {
+    const rows = [row("newest", "Done."), row("mid", null), row("old", "Run it.", 1)];
+    expect(newestReplies(rows)).toEqual({
+      streaming: false,
+      replies: [{ id: "newest", text: "Done.", updatedAt: "newest-v1" }],
+    });
+    expect(newestReplies([row("newest", "Partial", 1)]).streaming).toBe(true);
+  });
 });
 
 describe("runAskReader", () => {
@@ -525,14 +576,14 @@ describe("runAskReader", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("pauses reads after every backend failed, doubling the pause", () =>
+  it.effect("pauses all reads while no backend can be reached, doubling the pause", () =>
     Effect.gen(function* () {
       const reads = yield* Queue.unbounded<string>();
       const down: AskReaderBackend = {
         name: "local",
         read: ({ user }) =>
           Queue.offer(reads, user).pipe(
-            Effect.andThen(Effect.fail(new AskReaderError({ message: "down" }))),
+            Effect.andThen(Effect.fail(new AskReaderError({ message: "down", unreachable: true }))),
           ),
       };
       const { source } = stubThreads(
@@ -560,6 +611,41 @@ describe("runAskReader", () => {
       expect(yield* Queue.size(reads)).toBe(0);
       yield* TestClock.adjust("10 minutes");
       expect(yield* Queue.take(reads)).toContain("Swept reply.");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("backs off only the thread whose read fails, and reads the others", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<string>();
+      const picky: AskReaderBackend = {
+        name: "local",
+        read: ({ user }) =>
+          Queue.offer(reads, user).pipe(
+            Effect.andThen(
+              user.includes("Too long.")
+                ? Effect.fail(new AskReaderError({ message: "HTTP 400" }))
+                : Effect.succeed("ASK\tcheck it"),
+            ),
+          ),
+      };
+      const { source, stored } = stubThreads(
+        {
+          bad: { replies: [{ id: "a", text: "Too long." }] },
+          good: { replies: [{ id: "b", text: "Check it." }] },
+        },
+        ["bad", "good"],
+      );
+      yield* runAskReader({ threads: source, backends: [picky], turnEnds: Stream.never });
+      expect(yield* Queue.take(reads)).toContain("Too long.");
+      expect(yield* Queue.take(reads)).toContain("Check it.");
+      // The failed thread waits 10 minutes, then 20: the sweep at 20 minutes skips it.
+      yield* TestClock.adjust("10 minutes");
+      expect(yield* Queue.take(reads)).toContain("Too long.");
+      expect(stored.map((verdict) => verdict.threadId)).toEqual(["good"]);
+      yield* TestClock.adjust("10 minutes");
+      expect(yield* Queue.size(reads)).toBe(0);
+      yield* TestClock.adjust("10 minutes");
+      expect(yield* Queue.take(reads)).toContain("Too long.");
     }).pipe(Effect.scoped),
   );
 
@@ -593,28 +679,43 @@ describe("recordAskVerdict", () => {
     return rows.map((row) => row.message_id);
   });
 
-  it.effect("keeps the verdict once the shell is published", () =>
+  it.effect("publishes each asking read under its own key", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* ensureAskVerdictsTable(sql);
       const published: Array<string> = [];
-      yield* recordAskVerdict(sql, (_threadId, key) => Effect.sync(() => published.push(key)))(
-        verdict,
+      const record = recordAskVerdict(sql, (_threadId, key) =>
+        Effect.sync(() => published.push(key)),
       );
-      expect(published).toEqual(["reply:reply-v1"]);
+      yield* record(verdict);
+      yield* TestClock.adjust("1 second");
+      yield* record({ ...verdict, replyUpdatedAt: "reply-v2" });
+      expect(published).toEqual(["reply:0", "reply:1000"]);
       expect(yield* storedIds).toEqual(["reply"]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("removes the verdict when publishing fails, so the thread stays unread", () =>
+  it.effect("publishes nothing for a verdict of no ask", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* ensureAskVerdictsTable(sql);
-      const exit = yield* recordAskVerdict(sql, () => Effect.fail("dispatch refused"))(
-        verdict,
-      ).pipe(Effect.exit);
-      expect(exit._tag).toBe("Failure");
-      expect(yield* storedIds).toEqual([]);
+      const published: Array<string> = [];
+      yield* recordAskVerdict(sql, (_threadId, key) => Effect.sync(() => published.push(key)))({
+        ...verdict,
+        asks: false,
+      });
+      expect(published).toEqual([]);
+      expect(yield* storedIds).toEqual(["reply"]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the verdict when publishing fails", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureAskVerdictsTable(sql);
+      const refused = new AskReaderError({ message: "dispatch refused" });
+      yield* recordAskVerdict(sql, () => Effect.fail(refused))(verdict);
+      expect(yield* storedIds).toEqual(["reply"]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

@@ -8,7 +8,6 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- bounds the local connect time.
 import * as NodeNet from "node:net";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -46,10 +45,10 @@ const LOCAL_TOTAL_TIMEOUT = Duration.seconds(60);
 const CLAUDE_TIMEOUT = Duration.seconds(120);
 /** How often unread threads are looked for, so reads lost to a restart or a failure catch up. */
 const SWEEP_EVERY = Duration.minutes(10);
-/** The longest pause after reads where every backend failed; each such pause doubles. */
+/** The longest wait after repeated failures; each wait doubles from `SWEEP_EVERY` up to this. */
 const MAX_PAUSE = Duration.hours(1);
 /** The sweep reads only threads active this recently, so turning the reader on reads no history. */
-const SWEEP_WINDOW_DAYS = 2;
+const SWEEP_WINDOW_DAYS = 7;
 const STREAM_RESUBSCRIBE_AFTER = Duration.seconds(5);
 const TERMINAL_RUN_STATUSES = new Set(["completed", "interrupted", "failed", "cancelled"]);
 const ACTIVE_RUN_STATUSES = ["preparing", "starting", "running", "waiting"] as const;
@@ -86,8 +85,10 @@ const DISABLED: AskReaderConfig = {
   fallbackModel: "",
 };
 
+/** `unreachable` when the backend could not be reached at all, so no other thread can be read. */
 export class AskReaderError extends Schema.TaggedError<AskReaderError>()("AskReaderError", {
   message: Schema.String,
+  unreachable: Schema.optional(Schema.Boolean),
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
@@ -152,29 +153,56 @@ export const formatAskReaderInput = (
   return `Thread title: ${title}\n\n${body}`;
 };
 
-/** The first backend that gives a non-empty answer decides; none means no verdict. */
-export const readAskVerdict = Effect.fn("AskReader.readAskVerdict")(function* (
+type ReadResult =
+  | { readonly _tag: "read"; readonly reader: AskReaderBackend["name"]; readonly asks: boolean }
+  | { readonly _tag: "failed"; readonly unreachable: boolean };
+
+/** The first backend that gives a non-empty answer decides; `unreachable` when none answered. */
+const readAnswer = Effect.fn("AskReader.readAnswer")(function* (
   backends: ReadonlyArray<AskReaderBackend>,
   input: AskReaderInput,
 ) {
+  let unreachable = true;
   for (const backend of backends) {
     const answer = yield* backend.read(input).pipe(
       Effect.filterOrFail(
         (text) => text.trim() !== "",
         () => new AskReaderError({ message: "The reader gave an empty answer." }),
       ),
-      Effect.map(Option.some),
+      Effect.asSome,
       Effect.catch((error) =>
         Effect.logInfo("ask reader unavailable", { reader: backend.name, error }).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              if (error.unreachable !== true) unreachable = false;
+            }),
+          ),
           Effect.as(Option.none<string>()),
         ),
       ),
     );
     if (Option.isSome(answer)) {
-      return Option.some({ reader: backend.name, asks: parseAskVerdict(answer.value) });
+      const read: ReadResult = {
+        _tag: "read",
+        reader: backend.name,
+        asks: parseAskVerdict(answer.value),
+      };
+      return read;
     }
   }
-  return Option.none<{ readonly reader: AskReaderBackend["name"]; readonly asks: boolean }>();
+  const failed: ReadResult = { _tag: "failed", unreachable };
+  return failed;
+});
+
+/** `readAnswer` as an optional verdict. */
+export const readAskVerdict = Effect.fn("AskReader.readAskVerdict")(function* (
+  backends: ReadonlyArray<AskReaderBackend>,
+  input: AskReaderInput,
+) {
+  const result = yield* readAnswer(backends, input);
+  return result._tag === "read"
+    ? Option.some({ reader: result.reader, asks: result.asks })
+    : Option.none<{ readonly reader: AskReaderBackend["name"]; readonly asks: boolean }>();
 });
 
 const LocalChatCompletion = Schema.Struct({
@@ -231,6 +259,7 @@ export const makeLocalAskReader = (input: {
       if (!(yield* connects(url))) {
         return yield* new AskReaderError({
           message: "The local reader did not accept a connection.",
+          unreachable: true,
         });
       }
       const reply = yield* HttpClientRequest.post(url.href).pipe(
@@ -248,10 +277,16 @@ export const makeLocalAskReader = (input: {
         Effect.flatMap(HttpClientResponse.filterStatusOk),
         Effect.flatMap(HttpClientResponse.schemaBodyJson(LocalChatCompletion)),
         Effect.scoped,
-        Effect.timeout(LOCAL_TOTAL_TIMEOUT),
         Effect.mapError(unavailable("The local reader request failed.")),
+        Effect.timeoutOption(LOCAL_TOTAL_TIMEOUT),
       );
-      const choice = reply.choices[0];
+      if (Option.isNone(reply)) {
+        return yield* new AskReaderError({
+          message: "The local reader timed out.",
+          unreachable: true,
+        });
+      }
+      const choice = reply.value.choices[0];
       const content = choice?.message.content ?? "";
       // A cut-off answer without its verdict line says nothing, so the next backend reads.
       if (choice?.finish_reason === "length" && !hasVerdictLine(content)) {
@@ -268,15 +303,12 @@ export interface AskReaderProviderInstance {
   readonly driverKind: ProviderDriverKind;
   readonly enabled: boolean;
   readonly snapshot: {
-    readonly getSnapshot: Effect.Effect<
-      {
-        readonly enabled: boolean;
-        readonly installed: boolean;
-        readonly status: string;
-        readonly auth: { readonly status: string };
-      },
-      unknown
-    >;
+    readonly getSnapshot: Effect.Effect<{
+      readonly enabled: boolean;
+      readonly installed: boolean;
+      readonly status: string;
+      readonly auth: { readonly status: string };
+    }>;
   };
   readonly textGeneration: Pick<ProviderTextGeneration, "generateTranscriptionPostProcessing">;
 }
@@ -317,7 +349,7 @@ export const makeClaudeAskReader = (input: {
     effect: Effect.Effect<A, E>,
   ) => Effect.Effect<A, E>;
   /** One fixed folder, as for titles: Claude Code keeps a projects entry per working folder. */
-  readonly cwd: Effect.Effect<string, unknown>;
+  readonly cwd: Effect.Effect<string, AskReaderError>;
   readonly model: string;
 }): AskReaderBackend => ({
   name: "claude",
@@ -325,7 +357,10 @@ export const makeClaudeAskReader = (input: {
     function* ({ system, user }: AskReaderInput) {
       const instance = yield* usableClaudeInstance(yield* input.instances);
       if (instance === undefined) {
-        return yield* new AskReaderError({ message: "No Claude provider is ready." });
+        return yield* new AskReaderError({
+          message: "No Claude provider is ready.",
+          unreachable: true,
+        });
       }
       const generated = yield* input.gate(
         instance.instanceId,
@@ -337,11 +372,18 @@ export const makeClaudeAskReader = (input: {
       );
       return generated.transcription;
     },
-    Effect.timeout(CLAUDE_TIMEOUT),
     Effect.mapError((cause) =>
       isAskReaderError(cause)
         ? cause
         : new AskReaderError({ message: "Claude did not answer.", cause }),
+    ),
+    Effect.timeoutOption(CLAUDE_TIMEOUT),
+    Effect.flatMap(
+      Option.match({
+        onNone: () =>
+          Effect.fail(new AskReaderError({ message: "Claude timed out.", unreachable: true })),
+        onSome: Effect.succeed,
+      }),
     ),
   ),
 });
@@ -382,6 +424,27 @@ interface AskVerdict {
   readonly replyUpdatedAt: string;
 }
 
+/**
+ * The replies to read from rows newest first: none when the newest reply, the one the shell
+ * checks, has no text, so a verdict never lands on an older reply. Streaming rows drop out.
+ */
+export const newestReplies = (
+  rows: ReadonlyArray<{
+    readonly id: string;
+    readonly text: string | null;
+    readonly updatedAt: string;
+    readonly streaming: number | null;
+  }>,
+) => ({
+  streaming: rows[0]?.streaming === 1,
+  replies:
+    rows[0]?.text === null
+      ? []
+      : rows.flatMap(({ id, text, updatedAt, streaming }) =>
+          text === null || streaming === 1 ? [] : [{ id, text, updatedAt }],
+        ),
+});
+
 /** What the reader needs to know about threads, and where it keeps verdicts. */
 export interface AskReaderThreads {
   /** Null for a thread the thread list does not show. */
@@ -411,16 +474,19 @@ export const readThreadAsk = Effect.fn("AskReader.readThreadAsk")(function* (
     return "skipped" as const;
   }
   if (yield* threads.hasFreshVerdict(newest.id, newest.updatedAt)) return "skipped" as const;
-  const verdict = yield* readAskVerdict(backends, {
+  const result = yield* readAnswer(backends, {
     system: ASK_READER_PROMPT,
     user: formatAskReaderInput(thread.title, thread.replies),
   });
-  if (Option.isNone(verdict)) return "unread" as const;
+  if (result._tag === "failed") {
+    return result.unreachable ? ("unreachable" as const) : ("unread" as const);
+  }
   yield* threads.storeVerdict({
     messageId: newest.id,
     threadId,
     replyUpdatedAt: newest.updatedAt,
-    ...verdict.value,
+    reader: result.reader,
+    asks: result.asks,
   });
   return "stored" as const;
 });
@@ -438,22 +504,33 @@ const surviving =
       ),
     );
 
+/** A wait that doubles from `SWEEP_EVERY` up to `MAX_PAUSE` each time it starts. */
+interface Backoff {
+  readonly until: number;
+  readonly next: number;
+}
+
+const backoffFrom = (now: number, previous: Backoff | undefined): Backoff => {
+  const wait = previous?.next ?? Duration.toMillis(SWEEP_EVERY);
+  return { until: now + wait, next: Math.min(wait * 2, Duration.toMillis(MAX_PAUSE)) };
+};
+
 /**
  * Runs the reader on threads from `turnEnds` and from a sweep every `SWEEP_EVERY`, one at a
- * time. When every backend fails, reads pause for `SWEEP_EVERY`, doubling up to `MAX_PAUSE`
- * while they keep failing; a stored verdict ends the backoff.
+ * time. When no backend can be reached, all reads back off; a thread whose read fails otherwise
+ * backs off alone. A stored verdict ends the backoff.
  */
 export const runAskReader = Effect.fn("AskReader.run")(function* (input: {
   readonly threads: AskReaderThreads;
   readonly backends: ReadonlyArray<AskReaderBackend>;
-  readonly turnEnds: Stream.Stream<ThreadId, unknown>;
+  readonly turnEnds: Stream.Stream<ThreadId, AskReaderError>;
 }) {
   const { threads, backends } = input;
   const queue = yield* Queue.unbounded<ThreadId>();
   const queued = new Set<ThreadId>();
-  let pause = Duration.toMillis(SWEEP_EVERY);
-  let pausedUntil = 0;
-  const paused = Effect.map(Clock.currentTimeMillis, (now) => now < pausedUntil);
+  let pause: Backoff | undefined;
+  const threadBackoff = new Map<ThreadId, Backoff>();
+  const paused = Effect.map(Clock.currentTimeMillis, (now) => now < (pause?.until ?? 0));
   const enqueue = (threadId: ThreadId) =>
     Effect.suspend(() => {
       if (queued.has(threadId)) return Effect.void;
@@ -461,19 +538,23 @@ export const runAskReader = Effect.fn("AskReader.run")(function* (input: {
       return Queue.offer(queue, threadId).pipe(Effect.asVoid);
     });
 
-  // A thread dropped during a pause has no verdict, so the sweep after it finds it again.
+  // A thread dropped while backing off has no verdict, so a later sweep finds it again.
   const readOne = Effect.gen(function* () {
     const threadId = yield* Queue.take(queue);
     queued.delete(threadId);
-    if (yield* paused) return;
+    const now = yield* Clock.currentTimeMillis;
+    if (now < (pause?.until ?? 0) || now < (threadBackoff.get(threadId)?.until ?? 0)) return;
     yield* Effect.gen(function* () {
       const outcome = yield* readThreadAsk(threads, backends, threadId);
+      const at = yield* Clock.currentTimeMillis;
       if (outcome === "stored") {
-        pause = Duration.toMillis(SWEEP_EVERY);
-        pausedUntil = 0;
+        pause = undefined;
+        threadBackoff.delete(threadId);
+      } else if (outcome === "unreachable") {
+        pause = backoffFrom(at, pause);
       } else if (outcome === "unread") {
-        pausedUntil = (yield* Clock.currentTimeMillis) + pause;
-        pause = Math.min(pause * 2, Duration.toMillis(MAX_PAUSE));
+        pause = undefined;
+        threadBackoff.set(threadId, backoffFrom(at, threadBackoff.get(threadId)));
       }
     }).pipe(surviving("ask reader failed", { threadId }));
   });
@@ -513,22 +594,22 @@ export const storeAskVerdict = (
 `;
 
 /**
- * Stores a verdict, then `publish`es the thread's shell. When publishing fails the row goes
- * again, so the thread stays unread and the next sweep reads and publishes it.
+ * Stores a verdict; an asking one then `publish`es the thread's shell under a key unique to this
+ * read. A failed publish keeps the row: the shell query reads it, so the next event shows it.
  */
 export const recordAskVerdict = (
   sql: SqlClient.SqlClient,
-  publish: (threadId: ThreadId, key: string) => Effect.Effect<unknown, unknown>,
+  publish: (threadId: ThreadId, key: string) => Effect.Effect<unknown, AskReaderError>,
 ) =>
   Effect.fn("AskReader.recordAskVerdict")(
     function* (verdict: AskVerdict) {
-      yield* storeAskVerdict(sql, { ...verdict, readAt: yield* DateTime.now });
-      yield* publish(verdict.threadId, `${verdict.messageId}:${verdict.replyUpdatedAt}`).pipe(
-        Effect.onError(() =>
-          sql`
-            DELETE FROM orchestration_v2_ask_verdicts WHERE message_id = ${verdict.messageId}
-          `.pipe(Effect.ignore),
-        ),
+      const readAt = yield* DateTime.now;
+      yield* storeAskVerdict(sql, { ...verdict, readAt });
+      // A verdict of no ask cannot raise the flag, so it needs no published shell.
+      if (!verdict.asks) return;
+      const key = `${verdict.messageId}:${DateTime.toEpochMillis(readAt)}`;
+      yield* publish(verdict.threadId, key).pipe(
+        surviving("publishing an ask verdict failed", { threadId: verdict.threadId }),
       );
     },
     Effect.mapError((cause) => new AskReaderError({ message: "Storing a verdict failed.", cause })),
@@ -539,9 +620,7 @@ export const readerAskVerdicts = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{ readonly message_id: string; readonly reply_updated_at: string }>`
     SELECT message_id, reply_updated_at FROM orchestration_v2_ask_verdicts
     WHERE thread_id = ${threadId} AND asks = 1
-  `.pipe(
-    Effect.map((rows) => new Map(rows.map((row) => [row.message_id, row.reply_updated_at]))),
-  );
+  `.pipe(Effect.map((rows) => new Map(rows.map((row) => [row.message_id, row.reply_updated_at]))));
 
 /**
  * Listed threads updated since `since`, with no active run, whose newest reply is finished,
@@ -580,6 +659,7 @@ export const unreadAskThreadIds = (sql: SqlClient.SqlClient, since: DateTime.Utc
         WHERE verdict.message_id = newest.message_id
           AND verdict.reply_updated_at = newest.updated_at
       )
+    ORDER BY t.updated_at DESC, t.thread_id
   `.pipe(Effect.map((rows) => rows.map((row) => row.thread_id)));
 
 export class AskReader extends Context.Service<
@@ -599,6 +679,12 @@ const make = Effect.gen(function* () {
 
   const failed = (message: string) => (cause: unknown) => new AskReaderError({ message, cause });
   const claudeFolder = path.join(serverConfig.providerStatusCacheDir, "claude-ask-reader");
+  const claudeCwd = Effect.fn("AskReader.claudeCwd")(function* () {
+    yield* fileSystem
+      .makeDirectory(claudeFolder, { recursive: true })
+      .pipe(Effect.mapError(failed("Making the ask reader folder failed.")));
+    return claudeFolder;
+  });
   const threads: AskReaderThreads = {
     load: Effect.fn("AskReader.load")(
       function* (threadId: ThreadId) {
@@ -622,13 +708,12 @@ const make = Effect.gen(function* () {
           ORDER BY created_at DESC, message_id DESC
           LIMIT ${MAX_READER_REPLIES}
         `;
+        const newest = newestReplies(rows);
         return {
           title: shell.title,
           ruleAsks: shell.latestReplyAsks === true,
-          busy: shell.activeRunId !== null || rows[0]?.streaming === 1,
-          replies: rows.flatMap(({ id, text, updatedAt, streaming }) =>
-            text === null || streaming === 1 ? [] : [{ id, text, updatedAt }],
-          ),
+          busy: shell.activeRunId !== null || newest.streaming,
+          replies: newest.replies,
         };
       },
       Effect.mapError(failed("Reading the thread for the ask reader failed.")),
@@ -642,11 +727,13 @@ const make = Effect.gen(function* () {
         Effect.mapError(failed("Reading an ask verdict failed.")),
       ),
     storeVerdict: recordAskVerdict(sql, (threadId, key) =>
-      engine.dispatch({
-        type: "thread.ask-verdict.record",
-        commandId: CommandId.make(`server:ask-verdict:${key}`),
-        threadId,
-      }),
+      engine
+        .dispatch({
+          type: "thread.ask-verdict.record",
+          commandId: CommandId.make(`server:ask-verdict:${key}`),
+          threadId,
+        })
+        .pipe(Effect.mapError(failed("Publishing an ask verdict failed."))),
     ),
     unreadThreads: DateTime.now.pipe(
       Effect.flatMap((now) =>
@@ -669,16 +756,20 @@ const make = Effect.gen(function* () {
         makeClaudeAskReader({
           instances: registry.listInstances,
           gate: (instanceId, effect) => installationGate.execute(instanceId, effect),
-          cwd: fileSystem
-            .makeDirectory(claudeFolder, { recursive: true })
-            .pipe(Effect.as(claudeFolder)),
+          cwd: claudeCwd(),
           model,
         }),
     });
     if (backends.length === 0) return;
-    yield* ensureAskVerdictsTable(sql).pipe(
-      Effect.catch((error) => Effect.logWarning("ask verdict table setup failed", { error })),
+    const tableReady = yield* ensureAskVerdictsTable(sql).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        Effect.logWarning("ask reader not started: no verdict table", { error }).pipe(
+          Effect.as(false),
+        ),
+      ),
     );
+    if (!tableReady) return;
     yield* runAskReader({
       threads,
       backends,
@@ -688,6 +779,7 @@ const make = Effect.gen(function* () {
             event.type === "run.updated" && TERMINAL_RUN_STATUSES.has(event.payload.status),
         ),
         Stream.map((event) => event.threadId),
+        Stream.mapError(failed("The turn end stream failed.")),
       ),
     });
   });
