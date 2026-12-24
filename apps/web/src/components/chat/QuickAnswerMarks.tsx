@@ -57,7 +57,7 @@ interface OpenMarks {
 
 /** Keeps a block's marks in the timeline: beside it if they fit, else over its start. */
 function placeMarker(marker: QuickAnswerMarker, viewport: HTMLElement) {
-  if (!marker.block) return { marker, over: false };
+  if (!marker.block || marker.row) return { marker, over: false };
   const edge = viewport.getBoundingClientRect();
   const right = Math.max(0, edge.left + BLOCK_REACH + 2 - marker.left);
   // A tall block can start above the timeline.
@@ -75,8 +75,26 @@ function placeMarker(marker: QuickAnswerMarker, viewport: HTMLElement) {
   };
 }
 
+/** The marks in a row, left to right as they stand around a number, the quote in the middle. */
+function layoutRow({ left, right, top, bottom }: QuickAnswerMarker) {
+  const cell = (right - left) / 5;
+  const height = bottom - top;
+  const y = (top + bottom) / 2;
+  const at = (index: number) => ({
+    x: left + cell * (index + 0.5),
+    y,
+    area: `${cell * index}px 0, ${cell * (index + 1)}px 0, ${cell * (index + 1)}px ${height}px, ${cell * index}px ${height}px`,
+  });
+  return {
+    box: { left, top, width: right - left, height },
+    marks: { explain: at(0), yes: at(1), no: at(3), later: at(4) },
+    cite: { left: left + cell * 2, top, width: cell, height },
+  };
+}
+
 /** The marks around the number or bullet, or beside the block, each sharing the area nearest to it. */
 function layoutMarks({ marker, touch, host: { visible } }: OpenMarks) {
+  if (marker.row && !touch) return layoutRow(marker);
   let x = (marker.left + marker.right) / 2;
   let y = (marker.top + marker.bottom) / 2;
   if (touch) {
@@ -96,14 +114,15 @@ function layoutMarks({ marker, touch, host: { visible } }: OpenMarks) {
   const top = y - reach;
   const width = right - left;
   const height = reach * 2;
+  const center = `${x - left}px ${y - top}px`;
   const marks: Record<QuickAnswer, { x: number; y: number; area: string }> = {
-    yes: { x, y: y - rise, area: `0 0, ${width}px 0` },
-    no: { x, y: y + rise, area: `0 ${height}px, ${width}px ${height}px` },
-    explain: { x: touch ? x - rise : marker.left - 6, y, area: `0 0, 0 ${height}px` },
+    yes: { x, y: y - rise, area: `${center}, 0 0, ${width}px 0` },
+    no: { x, y: y + rise, area: `${center}, 0 ${height}px, ${width}px ${height}px` },
+    explain: { x: touch ? x - rise : marker.left - 6, y, area: `${center}, 0 0, 0 ${height}px` },
     later: {
       x: touch ? x + rise : (marker.right + marker.textLeft) / 2,
       y,
-      area: `${width}px 0, ${width}px ${height}px`,
+      area: `${center}, ${width}px 0, ${width}px ${height}px`,
     },
   };
   const cite = touch
@@ -114,7 +133,7 @@ function layoutMarks({ marker, touch, host: { visible } }: OpenMarks) {
         width: marker.right - marker.left,
         height: rise * 2 - 8,
       };
-  return { box: { left, top, width, height }, center: `${x - left}px ${y - top}px`, marks, cite };
+  return { box: { left, top, width, height }, marks, cite };
 }
 
 const isInMarks = (target: EventTarget | null) =>
@@ -179,6 +198,8 @@ export function QuickAnswerMarks({
   const pendingRef = useRef<HTMLElement | null>(null);
   // Closed by a pick under the pointer, so it stays closed until the pointer has left it.
   const pickedRef = useRef<HTMLElement | null>(null);
+  // The item whose circle this press closed, so the tap it belongs to does not open it again.
+  const tappedAwayRef = useRef<HTMLElement | null>(null);
 
   const clearTimer = () => {
     if (timerRef.current !== null) view.clearTimeout(timerRef.current);
@@ -200,6 +221,11 @@ export function QuickAnswerMarks({
     if (!item) return null;
     const marker = measureQuickAnswerMarker(item);
     if (marker?.block && viewport) {
+      if (marker.row) {
+        // Scrolled under the timeline's edge, the row has no place clear of text.
+        const fits = slop > 0 || marker.top >= viewport.getBoundingClientRect().top;
+        return fits ? { item, marker } : null;
+      }
       const { over } = placeMarker(marker, viewport);
       const atStart =
         event.clientX <= marker.textLeft + BLOCK_START && event.clientY <= marker.bottom + slop;
@@ -275,11 +301,23 @@ export function QuickAnswerMarks({
   });
   const onTap = useEffectEvent((event: MouseEvent) => {
     if (!("pointerType" in event) || event.pointerType !== "touch" || !viewport) return;
-    if (isElementOfAnyWindow(event.target) && event.target.closest("a, button")) return;
+    if (
+      isElementOfAnyWindow(event.target) &&
+      event.target.closest("a, button, input, label, summary, [role=button]")
+    ) {
+      return;
+    }
+    // The tap is spent, so a cited passage under it does not open as well.
+    if (tappedAwayRef.current) event.preventDefault();
     const found = markerAt(event as PointerEvent, TOUCH_SLOP);
-    if (found && captureQuickAnswerItem(viewport, found.item)) {
+    if (!found || found.item === tappedAwayRef.current) return;
+    if (captureQuickAnswerItem(viewport, found.item)) {
+      event.preventDefault();
+      const { item, marker } = found;
       setOpen({
-        ...found,
+        item,
+        // A header cell takes a tap anywhere, so its circle opens under the finger.
+        marker: marker.row ? { ...marker, left: event.clientX, right: event.clientX } : marker,
         host: findMarksHost(found.item, viewport, view, insetEnd),
         touch: true,
         over: false,
@@ -288,7 +326,11 @@ export function QuickAnswerMarks({
   });
   const onDismiss = useEffectEvent((event: Event) => {
     if (event.type === "keydown" && (event as KeyboardEvent).key !== "Escape") return;
-    if (event.type === "pointerdown" && isInMarks(event.target)) return;
+    if (event.type === "pointerdown") {
+      const away = !isInMarks(event.target);
+      tappedAwayRef.current = away && open?.touch && !open.swiped ? open.item : null;
+      if (!away) return;
+    }
     clearTimer();
     if (!open) return;
     // Gone in the frame that shows the scroll, however busy the timeline is.
@@ -339,7 +381,7 @@ export function QuickAnswerMarks({
       { source: captured.source, range: captured.range, viewport },
     );
   };
-  const { box, center, marks, cite } = layoutMarks(open);
+  const { box, marks, cite } = layoutMarks(open);
   const pick = (mark: string | undefined) => {
     const answer = QUICK_ANSWERS.find((known) => known === mark);
     if (answer) act((citation) => onAnswer(citation, answer));
@@ -391,7 +433,7 @@ export function QuickAnswerMarks({
                 open.touch ? "text-xl" : "text-2xs",
                 MARK_COLORS[answer],
               )}
-              style={{ clipPath: `polygon(${center}, ${marks[answer].area})` }}
+              style={{ clipPath: `polygon(${marks[answer].area})` }}
             />
           }
         >

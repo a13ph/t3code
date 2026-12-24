@@ -9,6 +9,8 @@ import {
   worktreeSetupSettledTurn,
 } from "@t3tools/client-runtime/worktree-setup";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { findCitationOf } from "@t3tools/client-runtime/quick-answers";
+import type { AssistantCitation } from "@t3tools/contracts";
 import {
   isLiveSubagentTurnItem,
   countLiveSubagentTurnItems,
@@ -352,6 +354,19 @@ export function workEntryIsVisibleInGroup(
 const TIMELINE_MINIMAP_ITEM_SPACING = 8;
 export const TIMELINE_MINIMAP_MIN_ITEMS = 2;
 export const TIMELINE_MINIMAP_TARGET_OFFSET = 24;
+
+/** The latest message of the user that cites the same passage, or -1. */
+export function lastCitingRowIndex(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  citation: AssistantCitation,
+): number {
+  return rows.findLastIndex(
+    (row) =>
+      row.kind === "message" &&
+      row.message.role === "user" &&
+      findCitationOf(row.message.text, citation) !== null,
+  );
+}
 // Relative to the timeline, not the viewport, so an open terminal shrinks the rail and
 // endpoint previews (centered on their strip) still fit above and below it.
 const TIMELINE_MINIMAP_MAX_HEIGHT_CSS = "max(4rem, calc(100% - 14.75rem))";

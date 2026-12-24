@@ -83,7 +83,7 @@ import { projectEnvironment } from "../../state/projects";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
-import { quickAnswerEdit } from "@t3tools/client-runtime/quick-answers";
+import { findCitationOf, quickAnswerEdit } from "@t3tools/client-runtime/quick-answers";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import {
   detectPastedSecrets,
@@ -472,6 +472,11 @@ export interface ChatComposerHandle {
   ) => boolean;
   /** Adds, changes or takes back the quick answer to a passage, leaving focus where it is. */
   answerAssistantText: (citation: AssistantCitation, answer: QuickAnswer) => boolean;
+  /** Opens the comment of the draft's citation of a passage; false when it can't be edited now. */
+  editAssistantCitation: (
+    citation: AssistantCitation,
+    sourceAnchor: AssistantCitationSourceAnchor,
+  ) => boolean;
   replyToResponse: (response: ResponseContextRecord) => boolean;
   openModelPicker: () => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
@@ -2279,7 +2284,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       citationComment?: {
         start: number;
         sourceAnchor: AssistantCitationSourceAnchor;
-        insertedSpaces: ComposerCitationCommentRequest["insertedSpaces"];
+        insertedSpaces: NonNullable<ComposerCitationCommentRequest["insertedSpaces"]>;
       };
     },
   ): boolean => {
@@ -4679,6 +4684,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               : Math.min(cursor, edit.start),
           focusEditorAfterReplace: false,
         });
+      },
+      editAssistantCitation: (citation, sourceAnchor) => {
+        const editor = composerEditorRef.current;
+        // An open question shows its answer here, not the draft that holds the citation.
+        if (!editor || !canInsertComposerText || activePendingProgress) return false;
+        const { value } = editor.readSnapshot();
+        const cited = findCitationOf(value, citation);
+        // Gone when the press that closed its comment also took it out.
+        if (cited) {
+          editor.requestCitationComment({
+            previousValue: value,
+            value,
+            citationStart: cited.start,
+            sourceAnchor,
+          });
+        }
+        return true;
       },
       replyToResponse: (response) => {
         // An open question owns the composer, and its answer would not carry the reply.

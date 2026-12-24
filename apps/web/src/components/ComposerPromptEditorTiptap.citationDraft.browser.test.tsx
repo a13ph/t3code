@@ -202,3 +202,62 @@ it("keeps the citation comment open and draft intact when undoing past the comme
   await userEvent.keyboard("{ControlOrMeta>}{Shift>}z{/Shift}{/ControlOrMeta}");
   await expect.element(comment).toHaveValue("ab");
 });
+
+it("keeps an existing citation when editing its comment is cancelled", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const cited = `See ${serializeAssistantCitation({ ...citation, comment: "+ but" })} `;
+  await using screen = await render(
+    <Composer question={false} editorRef={editorRef} initialPrompt={cited} />,
+  );
+  const edit = () =>
+    act(async () =>
+      editorRef.current?.requestCitationComment({
+        previousValue: cited,
+        value: cited,
+        citationStart: "See ".length,
+        sourceAnchor: findAssistantCitationSourceAnchor(document, citation)!,
+      }),
+    );
+
+  await edit();
+  const comment = page.getByLabelText("Comment on selected text");
+  await expect.element(comment).toHaveFocus();
+  await expect.element(comment).toHaveValue("+ but");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(comment).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("status")).toHaveAttribute("data-prompt", cited);
+
+  await edit();
+  await expect.element(comment).toHaveFocus();
+  await userEvent.keyboard(" later{Enter}");
+  await expect
+    .element(screen.getByRole("status"))
+    .toHaveAttribute(
+      "data-prompt",
+      `See ${serializeAssistantCitation({ ...citation, comment: "+ but later" })} `,
+    );
+});
+
+it("opens a citation's comment after a new citation was cancelled", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const kept = `${serializeAssistantCitation({ ...citation, comment: "kept" })} `;
+  await using screen = await render(
+    <Composer question={false} editorRef={editorRef} initialPrompt={kept} />,
+  );
+  const comment = page.getByLabelText("Comment on selected text");
+  await userEvent.click(screen.getByRole("button", { name: "Cite" }));
+  await expect.element(comment).toHaveValue("");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(comment).not.toBeInTheDocument();
+
+  const { value } = editorRef.current!.readSnapshot();
+  await act(async () =>
+    editorRef.current?.requestCitationComment({
+      previousValue: value,
+      value,
+      citationStart: 0,
+      sourceAnchor: findAssistantCitationSourceAnchor(document, citation)!,
+    }),
+  );
+  await expect.element(comment).toHaveValue("kept");
+});
