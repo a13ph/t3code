@@ -3383,6 +3383,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectSelectionRequired,
     pendingUserInputs,
     activePendingProgress,
+    questionDraft:
+      questionAttachmentTarget &&
+      activePendingProgress?.activeQuestion &&
+      !isChoiceOnlyPendingQuestion &&
+      !activePendingIsResponding &&
+      !speechInput.freezesEditor
+        ? {
+            target: questionAttachmentTarget,
+            clearAnswer: () =>
+              onChangeActivePendingUserInputCustomAnswer(
+                activePendingProgress.activeQuestion!.id,
+                "",
+                0,
+                0,
+                false,
+              ),
+          }
+        : null,
     prompt,
     composerMenuOpen,
     isComposerCollapsedMobile,
