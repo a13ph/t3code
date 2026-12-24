@@ -261,7 +261,10 @@ import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
-import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
+import {
+  resolveThreadFeedSubmissionAnchor,
+  threadFeedShowsSubmission,
+} from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
@@ -705,6 +708,9 @@ function ThreadDetailBody(
   // The thread whose feed stays put after a send or an answer, until the reader goes to the end.
   const [heldThreadKey, setHeldThreadKey] = useState<string | null>(null);
   if (heldThreadKey !== null && heldThreadKey !== selectedThreadKey) setHeldThreadKey(null);
+  // The reader left the end since the last send or answer. A ref, so a scroll made while one is
+  // still under way stops the scroll that would follow it.
+  const readerAwayRef = useRef(false);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
@@ -1608,7 +1614,14 @@ function ThreadDetailBody(
             );
           }
         : undefined;
-    const showsSentMessage = staysPutOnReply && (isAtEnd || heldThreadKey === targetThreadKey);
+    const showsSentMessage =
+      staysPutOnReply &&
+      threadFeedShowsSubmission({
+        isAtEnd,
+        held: heldThreadKey === targetThreadKey,
+        readerAway: readerAwayRef.current,
+      });
+    readerAwayRef.current = staysPutOnReply && !showsSentMessage;
     let dismissingKeyboard = false;
     const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
       if (
@@ -1651,6 +1664,8 @@ function ThreadDetailBody(
         void KeyboardController.dismiss()
           .then(() => {
             if (!followSubmission || scope.aborted) return;
+            // A keyboard opened again before it closed ends this wait much later.
+            if (staysPutOnReply && readerAwayRef.current) return;
             return scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false });
           })
           .catch(() => {
@@ -1726,16 +1741,21 @@ function ThreadDetailBody(
   const handleSubmitUserInput = async () => {
     if (!staysPutOnReply) return props.onSubmitUserInput();
     const scope = threadScope.current.signal;
-    const showsAnswer = isAtEnd || heldThreadKey === selectedThreadKey;
+    readerAwayRef.current = !threadFeedShowsSubmission({
+      isAtEnd,
+      held: heldThreadKey === selectedThreadKey,
+      readerAway: readerAwayRef.current,
+    });
     // Held before the card closes, so its closing does not move the feed.
     setHeldThreadKey(selectedThreadKey);
     const result = (await props.onSubmitUserInput()) as { readonly _tag: string } | undefined;
     if (scope.aborted) return result;
     if (result?._tag !== "Success") {
-      setHeldThreadKey(null);
-    } else if (showsAnswer) {
+      // Back to the state before, unless the reader went to the end meanwhile.
+      setHeldThreadKey((current) => (current === null ? null : heldThreadKey));
+    } else {
       requestAnimationFrame(() => {
-        if (scope.aborted) return;
+        if (scope.aborted || readerAwayRef.current) return;
         void scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false }).catch(() => {
           freeze.set(false);
         });
@@ -1744,11 +1764,18 @@ function ThreadDetailBody(
     return result;
   };
 
-  const releaseHeldPosition = () => setHeldThreadKey(null);
+  const releaseHeldPosition = () => {
+    readerAwayRef.current = false;
+    setHeldThreadKey(null);
+  };
+
+  const markReaderAway = () => {
+    readerAwayRef.current = true;
+  };
 
   const handleReachedEndByScroll = () => {
-    if (heldThreadKey === null) return;
     releaseHeldPosition();
+    if (heldThreadKey === null) return;
     // The reply may have grown since the scroll came to rest, and only a feed at its end follows.
     requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: false }));
   };
@@ -1878,7 +1905,10 @@ function ThreadDetailBody(
     anchorMessageId,
     openAtLastUserMessage,
     jumpToMessageId: jumpMessageLoaded ? jumpMessageId : null,
-    onJumpedToMessage: () => finishThreadMessageJump(selectedThreadKey),
+    onJumpedToMessage: () => {
+      markReaderAway();
+      finishThreadMessageJump(selectedThreadKey);
+    },
     contentInsetEndAdjustment: combinedContentInsetEndAdjustment,
     keyboardOffset: composerKeyboardOffset,
     sendingWithKeyboard,
@@ -1896,6 +1926,7 @@ function ThreadDetailBody(
     onIsAtEndChange: setIsAtEnd,
     holdsPosition: staysPutOnReply && heldThreadKey === selectedThreadKey,
     onReachedEndByScroll: handleReachedEndByScroll,
+    onScrolledShortOfEnd: markReaderAway,
     skills: selectedProviderSkills,
     onCiteAssistantText: canCiteAssistantText ? handleCiteAssistantText : undefined,
     onAttachPreviewFile:

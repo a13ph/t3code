@@ -537,6 +537,8 @@ export interface ThreadFeedProps {
   readonly holdsPosition?: boolean;
   /** The reader's own scroll came to rest at the end. */
   readonly onReachedEndByScroll?: () => void;
+  /** The reader's own scroll is at a place short of the end; runs on each of its events. */
+  readonly onScrolledShortOfEnd?: () => void;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
@@ -4701,8 +4703,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (!readerScrollingRef.current || !state) return;
     if (offset < readerOffsetRef.current) readerReachedEndRef.current = false;
     readerOffsetRef.current = offset;
-    if (!state.isAtEnd) readerWasAwayRef.current = true;
-    else if (readerWasAwayRef.current) readerReachedEndRef.current = true;
+    if (!state.isAtEnd) {
+      readerWasAwayRef.current = true;
+      props.onScrolledShortOfEnd?.();
+    } else if (readerWasAwayRef.current) readerReachedEndRef.current = true;
   };
   const reportScrollRest = (coasting: boolean) => {
     if (!readerScrollingRef.current) return;

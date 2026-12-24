@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   resolveThreadFeedReflowAnchor,
   resolveThreadFeedSubmissionAnchor,
+  threadFeedShowsSubmission,
 } from "./thread-feed-scroll-position";
 
 describe("resolveThreadFeedSubmissionAnchor", () => {
@@ -30,6 +31,39 @@ describe("resolveThreadFeedSubmissionAnchor", () => {
         queuedMessageCount: 0,
       }),
     ).toBeNull();
+  });
+});
+
+describe("threadFeedShowsSubmission", () => {
+  // What the chat screen keeps after each send.
+  const send = (before: { held: boolean; readerAway: boolean }, isAtEnd: boolean) => {
+    const shown = threadFeedShowsSubmission({ ...before, isAtEnd });
+    return { shown, after: { held: true, readerAway: !shown } };
+  };
+  const opened = { held: false, readerAway: false };
+
+  it("shows a message sent from the end", () => {
+    expect(send(opened, true).shown).toBe(true);
+  });
+
+  it("shows a second message sent while the reply grows past the end", () => {
+    expect(send(send(opened, true).after, false).shown).toBe(true);
+  });
+
+  it("stays put for every message of a row sent from an older turn", () => {
+    const first = send(opened, false);
+    const second = send(first.after, false);
+    const third = send(second.after, false);
+    expect([first.shown, second.shown, third.shown]).toEqual([false, false, false]);
+  });
+
+  it("stays put once the reader scrolls away from a shown message", () => {
+    const { after } = send(opened, true);
+    expect(send({ ...after, readerAway: true }, false).shown).toBe(false);
+  });
+
+  it("shows a message again once the reader is back at the end", () => {
+    expect(send({ held: true, readerAway: true }, true).shown).toBe(true);
   });
 });
 
