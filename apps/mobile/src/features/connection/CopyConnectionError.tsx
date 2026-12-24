@@ -12,3 +12,4 @@ export function CopyConnectionError({ text }: { readonly text: string }) {
       onPress={() => copyTextWithHaptic(text, { target: "connection-error" })}
     />
   );
+}
