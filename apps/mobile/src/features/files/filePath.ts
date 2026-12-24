@@ -135,6 +135,20 @@ export function isMarkdownPreviewFile(path: string): boolean {
   return /\.(?:md|mdx|markdown|mdown|mkd)$/i.test(path);
 }
 
+/**
+ * The saved view for a Markdown file, or null where it does not apply: a link
+ * to a line has to show the source.
+ */
+export function savedMarkdownViewMode(input: {
+  readonly relativePath: string | null;
+  readonly targetLine: number | null;
+  readonly saved: "preview" | "source" | undefined;
+}): "preview" | "source" | null {
+  if (input.relativePath === null || !isMarkdownPreviewFile(input.relativePath)) return null;
+  if (input.targetLine !== null) return "source";
+  return input.saved ?? null;
+}
+
 export function needsWorkspaceFileContents(input: {
   readonly relativePath: string | null;
   readonly metadataKind: FilesystemEntryMetadata["kind"] | undefined;

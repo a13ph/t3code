@@ -5,6 +5,7 @@ import {
   resolveFileLinkPath,
   resolveMarkdownFileLinkPath,
   resolveWorkspaceRelativeFilePath,
+  savedMarkdownViewMode,
 } from "./filePath";
 
 describe("resolveFileLinkPath", () => {
@@ -53,5 +54,19 @@ describe("resolveWorkspaceRelativeFilePath", () => {
     expect(resolveWorkspaceRelativeFilePath("/repo", "../other/main.ts")).toBeNull();
     expect(resolveWorkspaceRelativeFilePath("/repo", "/repo/../outside.txt")).toBeNull();
     expect(resolveWorkspaceRelativeFilePath(null, "/repo/main.ts")).toBeNull();
+  });
+});
+
+describe("savedMarkdownViewMode", () => {
+  const input = { relativePath: "README.md", targetLine: null, saved: "preview" } as const;
+
+  it("keeps the picked view for the next Markdown file", () => {
+    expect(savedMarkdownViewMode(input)).toBe("preview");
+  });
+
+  it("shows the source for a link to a line, and leaves other files alone", () => {
+    expect(savedMarkdownViewMode({ ...input, targetLine: 3 })).toBe("source");
+    expect(savedMarkdownViewMode({ ...input, relativePath: "a.ts" })).toBeNull();
+    expect(savedMarkdownViewMode({ ...input, saved: undefined })).toBeNull();
   });
 });
