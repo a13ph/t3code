@@ -990,6 +990,69 @@ describe("buildThreadFeed", () => {
     },
   );
 
+  it.each([false, true])(
+    "collapses a resent reply while its run goes on, streaming %s",
+    (streaming) => {
+      const at = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
+      const reply = (id: string, text: string, ordinal: number) => ({
+        ...assistantMessage(at(ordinal)),
+        ...base(id, at(ordinal), ordinal),
+        type: "assistant_message" as const,
+        messageId: MessageId.make(`message-${id}`),
+        text,
+        streaming: false,
+      });
+      const report = "The parser broke on line four and two tests fail in the suite.";
+      const feed = buildThreadFeed(
+        [
+          userMessage(at(0)),
+          reply("first", report, 1),
+          {
+            ...base("ask", at(2), 2),
+            status: "failed" as const,
+            type: "dynamic_tool" as const,
+            toolName: "AskUserQuestion",
+            input: {},
+            output: { text: "Refused by hook" },
+          },
+          reply("resent", `${report} Pick one.`, 3),
+          {
+            ...base("answered", at(4), 4),
+            type: "user_input_request" as const,
+            requestId: RuntimeRequestId.make("pick"),
+            questions: [],
+            questionAnswer: {
+              requestId: RuntimeRequestId.make("pick"),
+              questionTextById: { pick: "A or B?" },
+              answers: { pick: "A" },
+              attachmentsByQuestionId: {},
+            },
+          },
+          { ...reply("next", "Deleting it now.", 5), streaming },
+        ].map((item, index) => projected(item, index)),
+      );
+      const rows = deriveThreadFeedPresentation(
+        feed,
+        { runId, status: "running", startedAt: at(0), completedAt: null },
+        new Set(),
+        new Set(),
+        at(0),
+        true,
+      );
+      expect(
+        rows.flatMap((entry) =>
+          entry.type === "message" && entry.message.role === "assistant"
+            ? [[entry.message.text, entry.replacedReply !== undefined]]
+            : [],
+        ),
+      ).toEqual([
+        [report, true],
+        [`${report} Pick one.`, false],
+        ["Deleting it now.", false],
+      ]);
+    },
+  );
+
   it("keeps the final reply when only a reply inside the fold restates it", () => {
     const at = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
     const reply = (id: string, text: string, ordinal: number, final: boolean) => ({
@@ -1207,11 +1270,19 @@ describe("buildThreadFeed", () => {
         ordinal,
       );
     const report = "Report for the team.\nThe parser broke on line four. A or B?";
-    const sentRows = (rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) =>
+    const sentRows = (
+      rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+      toolCallVisibility?: "zen",
+    ) =>
       deriveThreadFeedPresentation(
         buildThreadFeed([projected(userMessage(at(0)), 0), ...rows]),
         null,
         new Set(),
+        new Set(),
+        null,
+        false,
+        undefined,
+        toolCallVisibility ? { toolCallVisibility, revealedMessageId: null } : undefined,
       ).flatMap((entry) =>
         entry.type === "sent-message"
           ? [[entry.text, entry.replacedReply?.expanded ?? "shown"] as const]
@@ -1234,6 +1305,10 @@ describe("buildThreadFeed", () => {
       ],
     ])("shows once when %s", (_, rows) => {
       expect(sentRows([...rows, answeredAsk(5), final(6)])).toEqual([[report, "shown"]]);
+      expect(sentRows([...rows, answeredAsk(5), final(6)], "zen")).toEqual([
+        [report, false],
+        [report, "shown"],
+      ]);
     });
 
     it("shows the folded copy as a replaced reply when its fold is opened", () => {

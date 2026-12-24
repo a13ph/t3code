@@ -1398,7 +1398,14 @@ function deriveFoldRetainedAssistantEntryIds(
   );
   const retained = new Set<string>();
   for (const group of groupsByRunId.values()) {
-    if (turnGroupIsStreaming(group)) continue;
+    // A reply still being written keeps nothing in view yet, but the ones
+    // already written again stay folded meanwhile.
+    const streaming = turnGroupIsStreaming(group);
+    const written = streaming
+      ? group.entries.filter(
+          (entry) => entry.kind !== "message" || !entry.message.streaming,
+        )
+      : group.entries;
     const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
     const wakeIndexes = new Set(group.wakeSegments.map((segment) => segment.startIndex));
     const replies: TurnFoldReplyEntry[] = [];
@@ -1406,16 +1413,21 @@ function deriveFoldRetainedAssistantEntryIds(
       if (steerIndexes.has(index)) replies.push({ kind: "steer" });
       if (wakeIndexes.has(index)) replies.push({ kind: "wake" });
       const entry = group.entries[index];
-      const reply = entry === undefined ? null : timelineEntryToTurnFoldReplyEntry(entry);
+      const reply =
+        entry === undefined || (entry.kind === "message" && entry.message.streaming)
+          ? null
+          : timelineEntryToTurnFoldReplyEntry(entry);
       if (reply !== null) replies.push(reply);
     }
-    for (const id of selectRetainedReplyIds(
-      group.entries,
+    const kept = selectRetainedReplyIds(
+      written,
       replies,
       isBlankSettledReply,
       restatedFinals,
       rewrittenReplies,
-    )) {
+    );
+    if (streaming) continue;
+    for (const id of kept) {
       retained.add(id);
     }
   }
