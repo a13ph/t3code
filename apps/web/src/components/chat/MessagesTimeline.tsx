@@ -1961,6 +1961,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             {onCiteAssistantText && onQuickAnswer && citationThreadRef ? (
               <QuickAnswerMarks
                 viewport={timelineViewportElement}
+                insetEnd={contentInsetEndAdjustment}
                 threadRef={citationThreadRef}
                 onCite={onCiteAssistantText}
                 onAnswer={onQuickAnswer}
@@ -2000,7 +2001,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
               // LegendList defaults this to true and writes inline overflowX: "auto", overriding overflow-x-hidden.
               showsHorizontalScrollIndicator={false}
               className={cn(
-                "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
+                // Positioned for the quick-answer marks, which lie in its content.
+                "messages-timeline-scroll relative scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
                 topFadeEnabled && "topbar-scroll-fade",
                 // Scrolling to an unmeasured row lands a frame late; don't paint the rows it passes.
                 restoringThreadPosition &&

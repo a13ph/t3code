@@ -4,7 +4,7 @@ import { QUICK_ANSWERS, type QuickAnswer } from "@t3tools/shared/assistantCitati
 import { useGT, useMessages } from "gt-react";
 import { QuoteIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelection";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import {
@@ -14,7 +14,6 @@ import {
   type QuickAnswerMarker,
 } from "../../lib/quickAnswerItems";
 import { cn } from "../../lib/utils";
-import { usePortalContainer } from "../ui/portal-container";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const OPEN_DELAY_MS = 120;
@@ -35,13 +34,25 @@ const MARK_COLORS: Record<QuickAnswer, string> = {
   later: "text-info",
 };
 
+/** The scroller the marks lie in, and where its content starts on the screen. */
+interface MarksHost {
+  readonly element: HTMLElement;
+  readonly left: number;
+  readonly top: number;
+  /** The part of it on the screen, clear of the composer. */
+  readonly visible: DOMRect;
+}
+
 interface OpenMarks {
   readonly item: HTMLElement;
   readonly marker: QuickAnswerMarker;
+  readonly host: MarksHost;
   /** Opened by a finger, which needs a larger target than a pointer. */
   readonly touch: boolean;
   /** The marks lie over the start of a block that has no room beside it. */
   readonly over: boolean;
+  /** Hidden by a swipe that can have started on them: the touch ends with its first element. */
+  readonly swiped?: boolean;
 }
 
 /** Keeps a block's marks in the timeline: beside it if they fit, else over its start. */
@@ -65,13 +76,13 @@ function placeMarker(marker: QuickAnswerMarker, viewport: HTMLElement) {
 }
 
 /** The marks around the number or bullet, or beside the block, each sharing the area nearest to it. */
-function layoutMarks({ marker, touch }: OpenMarks, view: Window) {
+function layoutMarks({ marker, touch, host: { visible } }: OpenMarks) {
   let x = (marker.left + marker.right) / 2;
   let y = (marker.top + marker.bottom) / 2;
   if (touch) {
     const margin = TOUCH_SIZE / 2 + 4;
-    x = Math.max(margin, Math.min(x, view.innerWidth - margin));
-    y = Math.max(margin, Math.min(y, view.innerHeight - margin));
+    x = Math.max(visible.left + margin, Math.min(x, visible.right - margin));
+    y = Math.max(visible.top + margin, Math.min(y, visible.bottom - margin));
   }
   // Clear of the digits, which are taller in a heading.
   const rise = touch ? TOUCH_SIZE * 0.35 : Math.max(10, (marker.bottom - marker.top) / 2 - 1);
@@ -109,19 +120,35 @@ function layoutMarks({ marker, touch }: OpenMarks, view: Window) {
 const isInMarks = (target: EventTarget | null) =>
   isElementOfAnyWindow(target) && target.closest("[data-quick-answer-marks]") !== null;
 
-/** The marks lie over the timeline but outside it, so the wheel has to be passed on. */
-function scrollBehind(item: HTMLElement, view: Window, deltaY: number) {
-  let element = item.parentElement;
-  while (element) {
-    if (
-      element.scrollHeight > element.clientHeight &&
-      /auto|scroll/.test(view.getComputedStyle(element).overflowY)
-    ) {
-      element.scrollBy({ top: deltaY });
-      return;
-    }
+const markOf = (target: EventTarget | null) =>
+  isElementOfAnyWindow(target)
+    ? target.closest<HTMLElement>("[data-quick-answer]")?.dataset.quickAnswer
+    : undefined;
+
+/** Inside the scroller the marks move with the text, and a wheel over them scrolls it. */
+function findMarksHost(
+  item: HTMLElement,
+  viewport: HTMLElement,
+  view: Window,
+  insetEnd: number,
+): MarksHost {
+  // From the reply up: a table in it can scroll by itself.
+  let element = item.closest<HTMLElement>("[data-assistant-citation-source]");
+  while (
+    element &&
+    element !== viewport &&
+    !/auto|scroll/.test(view.getComputedStyle(element).overflowY)
+  ) {
     element = element.parentElement;
   }
+  const host = element ?? viewport;
+  const rect = host.getBoundingClientRect();
+  return {
+    element: host,
+    left: rect.left + host.clientLeft - host.scrollLeft,
+    top: rect.top + host.clientTop - host.scrollTop,
+    visible: new DOMRect(rect.left, rect.top, rect.width, rect.height - insetEnd),
+  };
 }
 
 /**
@@ -130,11 +157,14 @@ function scrollBehind(item: HTMLElement, view: Window, deltaY: number) {
  */
 export function QuickAnswerMarks({
   viewport,
+  insetEnd = 0,
   threadRef,
   onCite,
   onAnswer,
 }: {
   viewport: HTMLElement | null;
+  /** How much of the timeline's end the composer covers. */
+  insetEnd?: number;
   threadRef: ScopedThreadRef;
   onCite: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
   onAnswer: (citation: AssistantCitation, answer: QuickAnswer) => boolean;
@@ -142,8 +172,9 @@ export function QuickAnswerMarks({
   const gt = useGT();
   const m = useMessages();
   const view = useOwnerWindow();
-  const portalContainer = usePortalContainer();
   const [open, setOpen] = useState<OpenMarks | null>(null);
+  // The mark under a held button: the browser gives :hover to none but the one pressed.
+  const [aim, setAim] = useState<string | undefined>(undefined);
   const timerRef = useRef<number | null>(null);
   const pendingRef = useRef<HTMLElement | null>(null);
   // Closed by a pick under the pointer, so it stays closed until the pointer has left it.
@@ -156,6 +187,7 @@ export function QuickAnswerMarks({
   };
   const close = () => {
     clearTimer();
+    setAim(undefined);
     setOpen(null);
   };
   const closeSoon = () => {
@@ -183,8 +215,15 @@ export function QuickAnswerMarks({
   };
   const onPointerMove = useEffectEvent((event: PointerEvent) => {
     if (event.pointerType !== "mouse") return;
-    // The marks open under a resting pointer, which leaves the timeline for them.
-    if (event.type === "pointerleave" && isInMarks(event.relatedTarget)) return;
+    // Pressed on a mark, since a press anywhere else closes them: open until the release.
+    if (open && event.buttons & 1) {
+      clearTimer();
+      return;
+    }
+    if (event.type !== "pointerleave" && isInMarks(event.target)) {
+      clearTimer();
+      return;
+    }
     // A held button is a selection being made.
     const found = event.buttons === 0 ? markerAt(event, 0) : null;
     if (found && found.item === pickedRef.current) return;
@@ -223,7 +262,12 @@ export function QuickAnswerMarks({
         // Measured again: a streaming reply can move the item during the delay.
         const marker = measureQuickAnswerMarker(found.item);
         if (marker && captureQuickAnswerItem(viewport, found.item)) {
-          setOpen({ item: found.item, ...placeMarker(marker, viewport), touch: false });
+          setOpen({
+            item: found.item,
+            ...placeMarker(marker, viewport),
+            host: findMarksHost(found.item, viewport, view, insetEnd),
+            touch: false,
+          });
         }
       },
       found.marker.block ? BLOCK_OPEN_DELAY_MS : OPEN_DELAY_MS,
@@ -234,14 +278,27 @@ export function QuickAnswerMarks({
     if (isElementOfAnyWindow(event.target) && event.target.closest("a, button")) return;
     const found = markerAt(event as PointerEvent, TOUCH_SLOP);
     if (found && captureQuickAnswerItem(viewport, found.item)) {
-      setOpen({ ...found, touch: true, over: false });
+      setOpen({
+        ...found,
+        host: findMarksHost(found.item, viewport, view, insetEnd),
+        touch: true,
+        over: false,
+      });
     }
   });
   const onDismiss = useEffectEvent((event: Event) => {
     if (event.type === "keydown" && (event as KeyboardEvent).key !== "Escape") return;
     if (event.type === "pointerdown" && isInMarks(event.target)) return;
     clearTimer();
-    if (open) setOpen(null);
+    if (!open) return;
+    // Gone in the frame that shows the scroll, however busy the timeline is.
+    if (event.type !== "scroll") close();
+    else if (open.touch) flushSync(() => setOpen({ ...open, swiped: true }));
+    else flushSync(close);
+  });
+  const onRelease = useEffectEvent((event: PointerEvent) => {
+    setAim(undefined);
+    if (open && !open.touch && !isInMarks(event.target)) closeSoon();
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the pointer over the timeline's generated Markdown, which renders no elements of ours
@@ -251,10 +308,13 @@ export function QuickAnswerMarks({
     const { signal } = controller;
     viewport.addEventListener("pointermove", onPointerMove, { signal });
     view.addEventListener("pointerdown", onDismiss, { signal, capture: true });
+    view.addEventListener("pointerup", onRelease, { signal });
     viewport.addEventListener("pointerleave", onPointerMove, { signal });
     viewport.addEventListener("click", onTap, { signal });
     viewport.addEventListener("scroll", onDismiss, { signal, capture: true, passive: true });
     view.addEventListener("resize", onDismiss, { signal });
+    // A press can lose its release to another window.
+    view.addEventListener("blur", onDismiss, { signal });
     view.addEventListener("keydown", onDismiss, { signal, capture: true });
     return () => {
       controller.abort();
@@ -279,7 +339,12 @@ export function QuickAnswerMarks({
       { source: captured.source, range: captured.range, viewport },
     );
   };
-  const { box, center, marks, cite } = layoutMarks(open, view);
+  const { box, center, marks, cite } = layoutMarks(open);
+  const pick = (mark: string | undefined) => {
+    const answer = QUICK_ANSWERS.find((known) => known === mark);
+    if (answer) act((citation) => onAnswer(citation, answer));
+    else if (mark === "cite") act(onCite);
+  };
   const citeLabel = gt({ context: "verb, button that quotes the selected text" })`Cite`;
 
   return createPortal(
@@ -287,20 +352,28 @@ export function QuickAnswerMarks({
       data-quick-answer-marks=""
       dir="ltr"
       className={cn(
-        "fixed z-40 select-none",
+        "absolute z-40 select-none",
         open.touch && "rounded-full border border-border bg-popover shadow-lg",
         open.over && "rounded-md bg-popover",
+        open.swiped && "invisible",
       )}
-      style={box}
+      style={{ ...box, left: box.left - open.host.left, top: box.top - open.host.top }}
       onPointerDown={(event) => event.preventDefault()}
-      onPointerEnter={clearTimer}
-      onPointerLeave={(event) => {
-        if (event.pointerType === "mouse") closeSoon();
+      onPointerMove={(event) => {
+        if (event.buttons !== 0) setAim(markOf(event.target));
       }}
-      onWheel={(event) => {
-        close();
-        scrollBehind(open.item, view, event.deltaY);
+      onPointerLeave={() => setAim(undefined)}
+      onTouchEnd={() => {
+        if (open.swiped) close();
       }}
+      onTouchCancel={close}
+      // Pressed on one mark and released on another, the click lands here, on what holds both.
+      onClick={(event) =>
+        pick(
+          markOf(event.target) ??
+            markOf(view.document.elementFromPoint(event.clientX, event.clientY)),
+        )
+      }
     >
       {QUICK_ANSWERS.map((answer) => (
         <SharedTooltipTrigger
@@ -312,19 +385,19 @@ export function QuickAnswerMarks({
               type="button"
               aria-label={m(QUICK_ANSWER_LABELS[answer])}
               data-quick-answer={answer}
+              data-aimed={aim === answer || undefined}
               className={cn(
                 "group absolute inset-0 cursor-pointer font-extrabold outline-none",
                 open.touch ? "text-xl" : "text-2xs",
                 MARK_COLORS[answer],
               )}
               style={{ clipPath: `polygon(${center}, ${marks[answer].area})` }}
-              onClick={() => act((citation) => onAnswer(citation, answer))}
             />
           }
         >
           <span
             aria-hidden="true"
-            className="absolute -translate-1/2 leading-none transition-transform group-hover:scale-145 group-focus-visible:scale-145"
+            className="absolute -translate-1/2 leading-none transition-transform group-hover:scale-145 group-focus-visible:scale-145 group-data-aimed:scale-145"
             style={{ left: marks[answer].x - box.left, top: marks[answer].y - box.top }}
           >
             {QUICK_ANSWER_GLYPHS[answer]}
@@ -343,7 +416,6 @@ export function QuickAnswerMarks({
             data-quick-answer="cite"
             className="absolute grid cursor-pointer place-items-center text-muted-foreground outline-none"
             style={{ ...cite, left: cite.left - box.left, top: cite.top - box.top }}
-            onClick={() => act(onCite)}
           />
         }
       >
@@ -352,6 +424,6 @@ export function QuickAnswerMarks({
         ) : null}
       </SharedTooltipTrigger>
     </div>,
-    portalContainer ?? view.document.body,
+    open.host.element,
   );
 }

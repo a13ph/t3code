@@ -377,17 +377,18 @@ export function AssistantCitationSource({
 }) {
   const m = useMessages();
   const rootRef = useRef<HTMLDivElement>(null);
-  const [hoveredSpan, setHoveredSpan] = useState<HoveredCitedSpan | null>(null);
+  // The last span hovered stays, so the tooltip can fade out where it was.
+  const [hint, setHint] = useState<{ span: HoveredCitedSpan; open: boolean } | null>(null);
   // Matched by message id alone, as the citation jump is.
   const spans = citedSpans?.length ? JSON.stringify(citedSpans) : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paints the cited spans into this message's DOM through the CSS highlight registry
   useEffect(() => {
     const root = rootRef.current;
     if (!root || spans === null) return;
-    return observeCitedSpans(
-      root,
-      JSON.parse(spans) as ReadonlyArray<CitedAssistantSpan>,
-      setHoveredSpan,
+    return observeCitedSpans(root, JSON.parse(spans) as ReadonlyArray<CitedAssistantSpan>, (span) =>
+      setHint((current) =>
+        span ? { span, open: true } : current?.open ? { ...current, open: false } : current,
+      ),
     );
   }, [spans]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes this message's DOM for a citation reveal request and scrolls the LegendList to it
@@ -408,11 +409,14 @@ export function AssistantCitationSource({
       data-assistant-citation-thread={threadRef?.threadId}
     >
       {children}
-      {hoveredSpan ? (
-        <Tooltip open>
-          <TooltipPopup anchor={{ getBoundingClientRect: () => hoveredSpan.line }}>
-            <span className="whitespace-pre-line">{hoveredSpan.comments}</span>
-          </TooltipPopup>
+      {/* Mounted closed: a root that mounts open skips its fade and slides in from (0,0). */}
+      {spans !== null ? (
+        <Tooltip open={hint?.open ?? false}>
+          {hint ? (
+            <TooltipPopup instantPosition anchor={{ getBoundingClientRect: () => hint.span.line }}>
+              <span className="whitespace-pre-line">{hint.span.comments}</span>
+            </TooltipPopup>
+          ) : null}
         </Tooltip>
       ) : null}
     </div>
