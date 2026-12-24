@@ -3,6 +3,7 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import type {
+  AssistantCitation,
   ProviderApprovalDecision,
   ResponseContextRecord,
   RuntimeRequestId,
@@ -57,6 +58,8 @@ export interface TimelineRowSharedState {
   citationRequest: AssistantCitationTarget | null;
   /** Spans the thread's sent messages cite, by the id of the response they quote. */
   citedSpans: ReadonlyMap<string, ReadonlyArray<CitedAssistantSpan>>;
+  /** Goes to the message that cites the span, or opens the draft's citation of it. */
+  onOpenCitedSpan: (citation: AssistantCitation, source: HTMLElement) => void;
   /** Absent hides "Reply", as in the guest view. */
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;
   listRef: React.RefObject<LegendListRef | null>;

@@ -147,6 +147,27 @@ export function quickAnswerFromComment(comment: string | undefined): QuickAnswer
   return QUICK_ANSWERS.find((answer) => QUICK_ANSWER_COMMENTS[answer] === normalized) ?? null;
 }
 
+const LIST_LINE = /\n[^\S\n]*[-\u2212]\s/;
+// A question mark that ends a URL asks about it.
+const URL_TEXT = /https?:\/\/\S*[^\s?\uff1f\u061f]/g;
+// Full-width and Arabic ones too, but not code's `a?.b`, `a?: b` or `a?b:c`.
+const QUESTION_MARK = /[\uff1f\u061f]|\?(?![\w%=&#/$-]|:\s|\.[\p{L}[(])/u;
+
+/**
+ * The answer a comment's colour shows: also for one that opens with a sign and goes on, or asks
+ * something. Looser than `quickAnswerFromComment`, which says whether a pick may replace it.
+ */
+export function quickAnswerColor(comment: string | undefined): QuickAnswer | null {
+  const text = comment?.trim() ?? "";
+  const exact = quickAnswerFromComment(text);
+  if (exact) return exact;
+  // Not an amount.
+  if (/^\+(?:1(?!\d|[.,]\d)|(?!\.\d)[^\d+\-\u2212/=$])/.test(text)) return "yes";
+  // Not a negative number, an arrow or a list.
+  if (/^[-\u2212](?![\d\-\u2212+/>=$\u2192]|\.\d)/.test(text) && !LIST_LINE.test(text)) return "no";
+  return text.startsWith("?") || QUESTION_MARK.test(text.replace(URL_TEXT, "")) ? "explain" : null;
+}
+
 export interface CitedAssistantSpan {
   readonly citation: AssistantCitation;
   readonly comments: ReadonlyArray<string>;
@@ -174,7 +195,7 @@ export function collectCitedAssistantSpans(
         citation.prefix,
         citation.suffix,
       ]);
-      const answer = quickAnswerFromComment(citation.comment);
+      const answer = quickAnswerColor(citation.comment);
       const known = spans.get(key);
       const span = known ?? { citation, comments: [], answer };
       const comment = citation.comment?.trim();
