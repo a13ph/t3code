@@ -365,7 +365,7 @@ function GitActionProgressButtonContent({
       )}
       role="status"
     >
-      <Spinner aria-hidden="true" size="md" tone="muted" className="row-start-1" />
+      <Spinner aria-hidden="true" size="md" tone="muted" wrapperClassName="row-start-1" />
       <p className={cn("row-start-1 min-w-0 truncate text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
         {progress.status}
       </p>

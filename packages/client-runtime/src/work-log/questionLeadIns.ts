@@ -5,7 +5,7 @@ import {
   type WorkLogPresentationEntry,
   workEntryDisplayIndicatesToolFailure,
 } from "./presentation.ts";
-import { replyTextRestates } from "./replacedReplies.ts";
+import { makeReplyComparator } from "./replacedReplies.ts";
 
 /** One entry of a turn, reduced to what ties the agent's text to the questions it asks. */
 export type ReplyTimelineStep =
@@ -44,13 +44,12 @@ function withLeadIn(
   earlier: ReadonlyArray<ReplyStep>,
   leadIn: ReadonlyArray<ReplyStep>,
   sameAskIds: ReadonlySet<string>,
+  restates: ReturnType<typeof makeReplyComparator>,
 ): ReadonlyArray<ReplyStep> {
   return [
     ...earlier.filter(
       (reply) =>
-        !leadIn.some((later) =>
-          replyTextRestates(later.text, reply.text, sameAskIds.has(later.id)),
-        ),
+        !leadIn.some((later) => restates(later.text, reply.text, sameAskIds.has(later.id))),
     ),
     ...leadIn,
   ];
@@ -62,7 +61,10 @@ function withLeadIn(
  * the pair; any other work breaks it. A refused call's lead-in carries to the next question
  * unless new text written in between restates it.
  */
-export function questionLeadInIds(steps: ReadonlyArray<ReplyTimelineStep>): ReadonlySet<string> {
+export function questionLeadInIds(
+  steps: ReadonlyArray<ReplyTimelineStep>,
+  restates = makeReplyComparator(),
+): ReadonlySet<string> {
   const kept = new Set<string>();
   let leadIn: ReplyStep[] = [];
   let refusedLeadIn: ReadonlyArray<ReplyStep> = [];
@@ -80,7 +82,7 @@ export function questionLeadInIds(steps: ReadonlyArray<ReplyTimelineStep>): Read
       continue;
     }
     if (step.kind === "refused-question") {
-      refusedLeadIn = withLeadIn(refusedLeadIn, leadIn, sameAskIds);
+      refusedLeadIn = withLeadIn(refusedLeadIn, leadIn, sameAskIds, restates);
       leadIn = [];
       inQuestion = false;
       sameAsk = true;
@@ -93,7 +95,7 @@ export function questionLeadInIds(steps: ReadonlyArray<ReplyTimelineStep>): Read
       continue;
     }
     // The call itself folds; its lead-in stays even if no request follows.
-    const context = withLeadIn(refusedLeadIn, leadIn, sameAskIds);
+    const context = withLeadIn(refusedLeadIn, leadIn, sameAskIds, restates);
     inQuestion = inQuestion || context.length > 0;
     for (const reply of context) kept.add(reply.id);
     leadIn = [];

@@ -3405,6 +3405,78 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
   });
 });
 
+it("sweeps a running tool's label with animations the compositor runs alone", async () => {
+  setup();
+  const runId = RunId.make("running-run");
+  const at = DateTime.makeUnsafe(CREATED_AT);
+  const item = (id: string, ordinal: number, fields: Record<string, unknown>) =>
+    v2Item(fields.type as string, {
+      id: TurnItemId.make(id),
+      runId,
+      ordinal,
+      startedAt: at,
+      updatedAt: at,
+      ...fields,
+    });
+  await using screen = await renderTimeline(
+    deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        item("prompt", 0, {
+          type: "user_message",
+          messageId: MessageId.make("prompt"),
+          createdBy: "user",
+          creationSource: "web",
+          inputIntent: "turn_start",
+          text: "Check workspace",
+          attachments: [],
+        }),
+        item("command", 1, {
+          type: "command_execution",
+          status: "running",
+          input: "git status",
+          output: "",
+        }),
+      ],
+      optimisticMessages: [],
+    }),
+    {
+      isWorking: true,
+      latestRun: {
+        runId,
+        status: "running",
+        startedAt: CREATED_AT,
+        completedAt: null,
+      },
+    },
+  );
+
+  // Any other property, such as background-position, needs a main-thread frame at every refresh.
+  await vi.waitFor(() => {
+    const animations = document
+      .getAnimations()
+      .map((animation) => animation.effect as KeyframeEffect)
+      .filter((effect) => effect.target && screen.container.contains(effect.target));
+    const timing = new Set(["offset", "computedOffset", "easing", "composite"]);
+    const properties = animations.flatMap((effect) =>
+      effect
+        .getKeyframes()
+        .flatMap((frame) => Object.keys(frame).filter((key) => !timing.has(key))),
+    );
+    expect(new Set(properties)).toEqual(new Set(["transform"]));
+  });
+  // The bright copy has to sit exactly on the label it sweeps over.
+  const sweep = screen.container.querySelector(".live-activity-focus")!;
+  const copy = sweep.querySelector(".live-activity-focus-aligned > span")!;
+  const under = sweep.previousElementSibling!;
+  expect(copy.textContent).toBe("Running git");
+  expect(under.textContent).toBe("Running git");
+  const edges = (element: Element) => {
+    const { left, top, width } = element.getBoundingClientRect();
+    return [left, top, width].map(Math.round);
+  };
+  expect(edges(copy)).toEqual(edges(under));
+});
+
 it("keeps the selected minimap turn on assistive activation without pointer coordinates", async () => {
   const onSelect = vi.fn();
   const items = Array.from({ length: 4 }, (_, index) => ({
