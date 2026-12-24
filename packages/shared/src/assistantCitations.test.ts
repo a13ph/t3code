@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
+import {
+  DEFAULT_HIGHLIGHTER_SETTINGS,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+  type AssistantCitation,
+} from "@t3tools/contracts";
 import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
@@ -191,6 +197,27 @@ describe("assistant citation references", () => {
     [undefined, null],
   ] as const)("colours the comment %j as %s", (comment, answer) => {
     expect(quickAnswerColor(comment)).toBe(answer);
+  });
+
+  it.each([
+    ["Agreed", "yes"],
+    ["+", "later"],
+    ["+ but only on web", "later"],
+    ["ok", null],
+    ["- not yet", null],
+    ["why?", "no"],
+  ] as const)("colours the comment %j as %s under changed words", (comment, answer) => {
+    const { actions: defaults } = DEFAULT_HIGHLIGHTER_SETTINGS;
+    const actions = {
+      yes: { ...defaults.yes, comment: "agreed", synonyms: [] },
+      no: { ...defaults.no, comment: "nope", synonyms: ["?"] },
+      explain: { ...defaults.explain, synonyms: [] },
+      later: { ...defaults.later, shown: false, synonyms: ["+"] },
+    };
+    expect(quickAnswerColor(comment, actions)).toBe(answer);
+    const cited = serializeAssistantCitation({ ...citation, comment });
+    const [span] = collectCitedAssistantSpans([cited], actions).get(citation.messageId)!;
+    expect(span!.answer).toBe(answer);
   });
 
   it("groups cited spans by response with the latest answer", () => {

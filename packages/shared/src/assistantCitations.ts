@@ -4,6 +4,10 @@ import {
   ASSISTANT_CITATION_MAX_ID_LENGTH,
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   AssistantCitation,
+  DEFAULT_HIGHLIGHTER_SETTINGS,
+  QUICK_ANSWERS,
+  type QuickAnswer,
+  type QuickAnswerActions,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -130,21 +134,24 @@ export function collectAssistantCitations(text: string) {
   return citations;
 }
 
-export const QUICK_ANSWERS = ["yes", "no", "explain", "later"] as const;
-export type QuickAnswer = (typeof QUICK_ANSWERS)[number];
+export { QUICK_ANSWERS, type QuickAnswer };
 
-/** What a quick answer puts in the citation's comment, where it can also be typed. */
-export const QUICK_ANSWER_COMMENTS: Readonly<Record<QuickAnswer, string>> = {
-  yes: "+",
-  no: "-",
-  explain: "explain",
-  later: "later",
-};
+const DEFAULT_ACTIONS = DEFAULT_HIGHLIGHTER_SETTINGS.actions;
 
-export function quickAnswerFromComment(comment: string | undefined): QuickAnswer | null {
-  const normalized = comment?.trim().toLowerCase();
-  if (normalized === "ok") return "yes";
-  return QUICK_ANSWERS.find((answer) => QUICK_ANSWER_COMMENTS[answer] === normalized) ?? null;
+export const normalizeQuickAnswerWord = (word: string) => word.trim().toLowerCase();
+
+export function quickAnswerFromComment(
+  comment: string | undefined,
+  actions: QuickAnswerActions = DEFAULT_ACTIONS,
+): QuickAnswer | null {
+  const normalized = normalizeQuickAnswerWord(comment ?? "");
+  if (!normalized) return null;
+  const means = (word: string) => normalizeQuickAnswerWord(word) === normalized;
+  return (
+    QUICK_ANSWERS.find((answer) => means(actions[answer].comment)) ??
+    QUICK_ANSWERS.find((answer) => actions[answer].synonyms.some(means)) ??
+    null
+  );
 }
 
 const LIST_LINE = /\n[^\S\n]*[-\u2212]\s/;
@@ -157,15 +164,25 @@ const QUESTION_MARK = /[\uff1f\u061f]|\?(?![\w%=&#/$-]|:\s|\.[\p{L}[(])/u;
  * The answer a comment's colour shows: also for one that opens with a sign and goes on, or asks
  * something. Looser than `quickAnswerFromComment`, which says whether a pick may replace it.
  */
-export function quickAnswerColor(comment: string | undefined): QuickAnswer | null {
+export function quickAnswerColor(
+  comment: string | undefined,
+  actions: QuickAnswerActions = DEFAULT_ACTIONS,
+): QuickAnswer | null {
   const text = comment?.trim() ?? "";
-  const exact = quickAnswerFromComment(text);
+  const exact = quickAnswerFromComment(text, actions);
   if (exact) return exact;
+  // A sign means what the action that has it as a word means.
   // Not an amount.
-  if (/^\+(?:1(?!\d|[.,]\d)|(?!\.\d)[^\d+\-\u2212/=$])/.test(text)) return "yes";
+  if (/^\+(?:1(?!\d|[.,]\d)|(?!\.\d)[^\d+\-\u2212/=$])/.test(text)) {
+    return quickAnswerFromComment("+", actions);
+  }
   // Not a negative number, an arrow or a list.
-  if (/^[-\u2212](?![\d\-\u2212+/>=$\u2192]|\.\d)/.test(text) && !LIST_LINE.test(text)) return "no";
-  return text.startsWith("?") || QUESTION_MARK.test(text.replace(URL_TEXT, "")) ? "explain" : null;
+  if (/^[-\u2212](?![\d\-\u2212+/>=$\u2192]|\.\d)/.test(text) && !LIST_LINE.test(text)) {
+    return quickAnswerFromComment("-", actions);
+  }
+  return text.startsWith("?") || QUESTION_MARK.test(text.replace(URL_TEXT, ""))
+    ? quickAnswerFromComment("?", actions)
+    : null;
 }
 
 export interface CitedAssistantSpan {
@@ -178,6 +195,7 @@ export interface CitedAssistantSpan {
 /** Spans that sent messages cite, by the id of the response they quote. */
 export function collectCitedAssistantSpans(
   messages: Iterable<string>,
+  actions: QuickAnswerActions = DEFAULT_ACTIONS,
 ): ReadonlyMap<string, ReadonlyArray<CitedAssistantSpan>> {
   const spans = new Map<
     string,
@@ -195,7 +213,7 @@ export function collectCitedAssistantSpans(
         citation.prefix,
         citation.suffix,
       ]);
-      const answer = quickAnswerColor(citation.comment);
+      const answer = quickAnswerColor(citation.comment, actions);
       const known = spans.get(key);
       const span = known ?? { citation, comments: [], answer };
       const comment = citation.comment?.trim();

@@ -37,6 +37,7 @@ import {
   ThreadEnvMode,
   WorktreeSubmodules,
 } from "./environment.ts";
+import { HighlighterSettings } from "./highlighter.ts";
 import { KeybindingShortcut } from "./keybindings.ts";
 import {
   CustomModelSetting,
@@ -587,6 +588,7 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   sharedPanelWidth: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   citeOnSelection: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  highlighter: HighlighterSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 
   favorites: ModelFavorites.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   providerModelPreferences: ProviderModelPreferences.pipe(

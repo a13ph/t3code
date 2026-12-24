@@ -1,11 +1,19 @@
 import "~/index.css";
 
-import { type AssistantCitation, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  type AssistantCitation,
+  DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_HIGHLIGHTER_SETTINGS,
+  EnvironmentId,
+  type HighlighterSettings,
+  ThreadId,
+} from "@t3tools/contracts";
 import type { QuickAnswer } from "@t3tools/shared/assistantCitations";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { render } from "../../../test/render";
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import { QuickAnswerMarks } from "./QuickAnswerMarks";
@@ -166,6 +174,57 @@ it("answers with the mark the button is released on", async () => {
 
   expect(onAnswer.mock.calls.map(([citation, answer]) => [citation.text, answer])).toEqual([
     ["2. Fruit", "later"],
+  ]);
+});
+
+async function shownMarks(highlighter: HighlighterSettings) {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, highlighter });
+  try {
+    await using _screen = await render(<Timeline onCite={() => true} onAnswer={() => true} />);
+    const heading = document.querySelector("h1")!;
+    const { left, top } = heading.getBoundingClientRect();
+    hover(heading, left + 4, top + 10);
+    return await vi.waitFor(() => {
+      const marks = [...document.querySelectorAll("[data-quick-answer]")].slice(0, -1);
+      expect(marks.length > 0).toEqual(true);
+      return marks.map((mark) => {
+        const { color, fontSize } = getComputedStyle(mark);
+        const label = mark.getAttribute("aria-label");
+        return { label, sign: mark.textContent, color, fontSize: parseFloat(fontSize) };
+      });
+    });
+  } finally {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  }
+}
+
+it("shows the marks the settings ask for", async () => {
+  const { actions } = DEFAULT_HIGHLIGHTER_SETTINGS;
+  const defaults = await shownMarks(DEFAULT_HIGHLIGHTER_SETTINGS);
+  const changed = await shownMarks({
+    ...DEFAULT_HIGHLIGHTER_SETTINGS,
+    size: 150,
+    actions: {
+      ...actions,
+      yes: { ...actions.yes, sign: "Y", comment: "sure", color: "#ff00ff" },
+      explain: { ...actions.explain, shown: false },
+    },
+  });
+
+  expect(defaults.map(({ label, sign }) => [label, sign])).toEqual([
+    ["Yes", "+"],
+    ["No", "\u2212"],
+    ["Explain", "?"],
+    ["Later", "\u203A"],
+  ]);
+  const larger = (index: number) => ({
+    ...defaults[index]!,
+    fontSize: defaults[index]!.fontSize * 1.5,
+  });
+  expect(changed).toEqual([
+    { ...larger(0), label: "sure", sign: "Y", color: "rgb(255, 0, 255)" },
+    larger(1),
+    larger(3),
   ]);
 });
 

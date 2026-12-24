@@ -110,10 +110,14 @@ function listMarker(item: HTMLElement, line: DOMRect): QuickAnswerMarker | null 
   const textLeft = item.getBoundingClientRect().left;
   const { top, bottom } = line;
   if (BULLET_STYLES.has(style.listStyleType)) {
-    // Blink's outside bullet: two thirds of the ascent plus 8px before the text, half as wide.
-    const offset = (measureContext.measureText("x").fontBoundingBoxAscent * 2) / 3;
-    const left = textLeft - offset - 7;
-    return { left, right: left + (offset + 1) / 2, top, bottom, textLeft };
+    // Blink's outside bullet, in whole device pixels: two thirds of the ascent plus 7 before the
+    // text, half as wide. The 7 does not grow with the display's scale or the zoom.
+    const scale = item.ownerDocument.defaultView?.devicePixelRatio ?? 1;
+    const ascent = Math.round(measureContext.measureText("x").fontBoundingBoxAscent * scale);
+    const offset = Math.trunc((ascent * 2) / 3);
+    const left = textLeft - (offset + 7) / scale;
+    const right = left + Math.trunc((offset + 1) / 2) / scale;
+    return { left, right, top, bottom, textLeft };
   }
   const value =
     list.tagName === "OL" ? (list as HTMLOListElement).start + [...list.children].indexOf(item) : 1;
@@ -130,14 +134,14 @@ function blockBox(item: HTMLElement): DOMRect {
   return table ? new DOMRect(table.left, box.top, table.width, box.height) : box;
 }
 
-function blockMarker(item: HTMLElement, first: Node): QuickAnswerMarker | null {
+function blockMarker(item: HTMLElement, first: Node, size: number): QuickAnswerMarker | null {
   if (getComputedStyle(item).direction === "rtl") return null;
   const line = isText(first) ? textRect(first, 0, first.length) : null;
   const block = blockBox(item);
   const top = line?.top ?? block.top;
-  const right = block.left - BLOCK_MARKER_GAP;
+  const right = block.left - BLOCK_MARKER_GAP * size;
   return {
-    left: right - BLOCK_MARKER_WIDTH,
+    left: right - BLOCK_MARKER_WIDTH * size,
     right,
     top,
     bottom: line?.bottom ?? Math.min(block.bottom, top + 22),
@@ -147,7 +151,7 @@ function blockMarker(item: HTMLElement, first: Node): QuickAnswerMarker | null {
 }
 
 /** Over the header's text, but never past the table's own box when it is scrolled sideways. */
-function columnMarker(item: HTMLElement, first: Node): QuickAnswerMarker | null {
+function columnMarker(item: HTMLElement, first: Node, size: number): QuickAnswerMarker | null {
   const style = getComputedStyle(item);
   if (style.direction === "rtl") return null;
   const line = isText(first) ? textRect(first, 0, first.length) : null;
@@ -161,10 +165,11 @@ function columnMarker(item: HTMLElement, first: Node): QuickAnswerMarker | null 
       : (container.previousElementSibling?.getBoundingClientRect().bottom ?? block.top);
   const rise = Math.max(COLUMN_MARKER_MIN_RISE, Math.min(COLUMN_MARKER_RISE, block.top - above));
   const textLeft = line?.left ?? block.left;
-  const left = Math.max(table.left, Math.min(textLeft, table.right - COLUMN_MARKER_WIDTH));
+  const width = COLUMN_MARKER_WIDTH * size;
+  const left = Math.max(table.left, Math.min(textLeft, table.right - width));
   return {
     left,
-    right: left + COLUMN_MARKER_WIDTH,
+    right: left + width,
     top: block.top - rise,
     bottom: block.top + Math.min(COLUMN_MARKER_RISE, parseFloat(style.paddingTop)),
     textLeft,
@@ -185,7 +190,8 @@ function boldLead(item: HTMLElement): Node | null {
     : null;
 }
 
-export function measureQuickAnswerMarker(item: HTMLElement): QuickAnswerMarker | null {
+/** `size` is how much larger than by default the marks are. */
+export function measureQuickAnswerMarker(item: HTMLElement, size = 1): QuickAnswerMarker | null {
   const source = item.closest<HTMLElement>(SOURCE_SELECTOR);
   const first = source && itemChunks(source, item)[0]?.node;
   if (!first) return null;
@@ -193,14 +199,14 @@ export function measureQuickAnswerMarker(item: HTMLElement): QuickAnswerMarker |
     const line = isText(first) ? textRect(first, 0, first.length) : first.getBoundingClientRect();
     return line && listMarker(item, line);
   }
-  if (item.matches("th")) return columnMarker(item, first);
+  if (item.matches("th")) return columnMarker(item, first, size);
   const text = item.matches("p")
     ? boldLead(item)
     : item.matches("h1, h2, h3, h4, h5, h6")
       ? first
       : null;
   const number = text && isText(text) ? findSectionNumber(text.data) : null;
-  if (!text || !isText(text) || !number) return blockMarker(item, first);
+  if (!text || !isText(text) || !number) return blockMarker(item, first, size);
   const rect = textRect(text, number.start, number.end);
   if (!rect) return null;
   const rest = text.data.slice(number.end);

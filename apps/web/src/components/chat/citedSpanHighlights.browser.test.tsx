@@ -1,4 +1,12 @@
-import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
+import {
+  DEFAULT_HIGHLIGHTER_SETTINGS,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+  type AssistantCitation,
+  type QuickAnswerActions,
+} from "@t3tools/contracts";
+import type { CitedAssistantSpan } from "@t3tools/shared/assistantCitations";
 import {
   collectCitedAssistantSpans,
   createAssistantTextSelector,
@@ -80,6 +88,29 @@ describe("useStableCitedSpans", () => {
     // A map more would mean the assistant-only update rebuilt it.
     const maps = [...new Set(seen)] as ReadonlyMap<string, ReadonlyArray<unknown>>[];
     expect(maps.map((map) => map.get("response")?.length)).toEqual([1, 2, 2]);
+  });
+
+  it("reads the comments again when the actions change", async () => {
+    let spans: ReadonlyArray<CitedAssistantSpan> = [];
+    const entries = [messageEntry("user-1", "user", cite("Then run the tests.", "ok"))];
+    function Probe({ actions }: { actions: QuickAnswerActions }) {
+      spans = useStableCitedSpans(entries, "", actions).get("response") ?? [];
+      return null;
+    }
+    const { actions } = DEFAULT_HIGHLIGHTER_SETTINGS;
+    await using screen = await render(<Probe actions={actions} />, { router: false });
+    expect(spans.map(({ answer }) => answer)).toEqual(["yes"]);
+
+    await screen.rerender(
+      <Probe
+        actions={{
+          ...actions,
+          yes: { ...actions.yes, synonyms: [] },
+          later: { ...actions.later, synonyms: ["ok"] },
+        }}
+      />,
+    );
+    expect(spans.map(({ answer }) => answer)).toEqual(["later"]);
   });
 });
 

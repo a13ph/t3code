@@ -25,6 +25,7 @@ export type SettingsPath =
   | "/settings/appearance"
   | "/settings/chat"
   | "/settings/diffs"
+  | "/settings/highlighter"
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
@@ -108,6 +109,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/appearance": msg("Appearance"),
   "/settings/chat": msg("Chat"),
   "/settings/diffs": msg("Diffs & pull requests"),
+  "/settings/highlighter": msg("Highlighter"),
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
@@ -150,6 +152,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/general",
       "/settings/appearance",
       "/settings/chat",
+      "/settings/highlighter",
       "/settings/diffs",
       "/settings/keybindings",
       "/settings/voice",
@@ -1004,6 +1007,54 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("quote citation select highlight assistant text comment automatic instant")],
   },
   {
+    id: "highlighter-size",
+    title: msg("Button size"),
+    to: "/settings/highlighter",
+    searchTerms: [msg("highlighter marks scale larger smaller citation")],
+  },
+  {
+    id: "highlighter-up",
+    title: msg("Up"),
+    to: "/settings/highlighter",
+    searchTerms: [
+      msg("yes plus agree quick answer action synonym words sign color citation button"),
+    ],
+  },
+  {
+    id: "highlighter-down",
+    title: msg("Down"),
+    to: "/settings/highlighter",
+    searchTerms: [
+      msg("no minus disagree quick answer action synonym words sign color citation button"),
+    ],
+  },
+  {
+    id: "highlighter-left",
+    title: msg("Left"),
+    to: "/settings/highlighter",
+    searchTerms: [
+      msg("explain question quick answer action synonym words sign color citation button"),
+    ],
+  },
+  {
+    id: "highlighter-right",
+    title: msg("Right"),
+    to: "/settings/highlighter",
+    searchTerms: [msg("later quick answer action synonym words sign color citation button")],
+  },
+  {
+    id: "highlighter-plain",
+    title: msg("Plain highlight"),
+    to: "/settings/highlighter",
+    searchTerms: [msg("gray grey cited text color strength opacity")],
+  },
+  {
+    id: "highlighter-strength",
+    title: msg("Action highlights"),
+    to: "/settings/highlighter",
+    searchTerms: [msg("cited text color strength opacity tint")],
+  },
+  {
     id: "send-shortcut",
     title: msg("Send shortcut"),
     to: "/settings/chat",
@@ -1802,6 +1853,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/appearance": null,
   "/settings/chat": null,
   "/settings/diffs": null,
+  "/settings/highlighter": null,
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,

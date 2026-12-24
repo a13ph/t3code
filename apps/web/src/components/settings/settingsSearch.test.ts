@@ -102,6 +102,14 @@ describe("searchSettings", () => {
     }
   });
 
+  it("finds the highlighter page and lists it after Chat", () => {
+    expect(searchSettings("synonym").map((item) => item.to)).toEqual(
+      Array.from({ length: 4 }, () => "/settings/highlighter"),
+    );
+    const paths = settingsNavGroups(false, false).flatMap((group) => group.paths);
+    expect(paths[paths.indexOf("/settings/chat") + 1]).toBe("/settings/highlighter");
+  });
+
   it("finds settings by the section heading they sit under", () => {
     const ids = (query: string) => searchSettings(query).map((item) => item.id);
     expect(ids("creation")).toEqual(

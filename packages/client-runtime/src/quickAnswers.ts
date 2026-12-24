@@ -1,8 +1,11 @@
-import type { AssistantCitation } from "@t3tools/contracts";
+import {
+  DEFAULT_HIGHLIGHTER_SETTINGS,
+  type AssistantCitation,
+  type QuickAnswerActions,
+} from "@t3tools/contracts";
 import {
   collectAssistantCitations,
   formatAssistantCitationHref,
-  QUICK_ANSWER_COMMENTS,
   quickAnswerFromComment,
   serializeAssistantCitation,
   withAssistantCitationComment,
@@ -10,19 +13,24 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import { msg, type Msg } from "gt-i18n";
 
-export const QUICK_ANSWER_GLYPHS: Readonly<Record<QuickAnswer, string>> = {
-  yes: "+",
-  no: "\u2212",
-  explain: "?",
-  later: "\u203A",
-};
-
 export const QUICK_ANSWER_LABELS: Readonly<Record<QuickAnswer, string | Msg>> = {
   yes: msg({ context: "quick answer to one item of a reply" })`Yes`,
   no: msg({ context: "quick answer to one item of a reply" })`No`,
   explain: msg({ context: "quick answer to one item of a reply" })`Explain`,
   later: msg({ context: "quick answer to one item of a reply" })`Later`,
 };
+
+/** An action's name: its own words once they are not the default ones. */
+export function quickAnswerLabel(
+  answer: QuickAnswer,
+  actions: QuickAnswerActions,
+  resolve: (message: string | Msg) => string,
+): string {
+  const { comment } = actions[answer];
+  return comment === DEFAULT_HIGHLIGHTER_SETTINGS.actions[answer].comment
+    ? resolve(QUICK_ANSWER_LABELS[answer])
+    : comment;
+}
 
 const SECTION_NUMBER = /^\s*(?:\p{Extended_Pictographic}\uFE0F?\s*)?(\d+(?:\.\d+)*[.)]?)(?=\s|$)/u;
 
@@ -56,22 +64,23 @@ export function quickAnswerEdit(
   prompt: string,
   citation: AssistantCitation,
   answer: QuickAnswer,
+  actions: QuickAnswerActions = DEFAULT_HIGHLIGHTER_SETTINGS.actions,
 ): { start: number; end: number; text: string } | null {
   const identity = citationIdentity(citation);
   const match = collectAssistantCitations(prompt).find(
     ({ citation: cited }) =>
       citationIdentity(cited) === identity &&
-      (!cited.comment?.trim() || quickAnswerFromComment(cited.comment) !== null),
+      (!cited.comment?.trim() || quickAnswerFromComment(cited.comment, actions) !== null),
   );
   if (!match) return null;
-  if (quickAnswerFromComment(match.citation.comment) === answer) {
+  if (quickAnswerFromComment(match.citation.comment, actions) === answer) {
     return { start: match.start, end: match.end + (prompt[match.end] === " " ? 1 : 0), text: "" };
   }
   return {
     start: match.start,
     end: match.end,
     text: serializeAssistantCitation(
-      withAssistantCitationComment(match.citation, QUICK_ANSWER_COMMENTS[answer]),
+      withAssistantCitationComment(match.citation, actions[answer].comment),
     ),
   };
 }
