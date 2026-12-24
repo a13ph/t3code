@@ -72,6 +72,30 @@ it("keeps the send position clear of Stop when answering a question", async () =
   expect(button).toBe(screen.getByRole("button", { name: "Submit", exact: true }).element());
 });
 
+it("keeps a double click on Submit from sending the draft that waits in the composer", async () => {
+  const props = setup();
+  const question = {
+    questionIndex: 0,
+    isLastQuestion: true,
+    canAdvance: true,
+    isResponding: true,
+    isComplete: true,
+  };
+  const view = (pendingAction: typeof question | null) => (
+    <ComposerPrimaryActions {...props} hasSendableContent pendingAction={pendingAction} />
+  );
+  await using screen = await render(view(question));
+  using _timers = fakeTimers();
+  await screen.rerender(view(null));
+  const send = screen.getByRole("button", { name: "Steer message" }).element();
+  await act(() => vi.advanceTimersByTime(499));
+  await act(() => (send as HTMLButtonElement).click());
+  expect(props.onSubmitMessage).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTime(1));
+  await act(() => (send as HTMLButtonElement).click());
+  expect(props.onSubmitMessage).toHaveBeenCalledTimes(1);
+});
+
 it("keeps the send position clear of Stop once the message is sent", async () => {
   const props = setup();
   const view = (hasSendableContent: boolean) => (
