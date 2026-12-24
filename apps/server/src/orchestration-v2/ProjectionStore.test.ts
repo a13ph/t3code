@@ -9701,7 +9701,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(yield* flags, [true, true]);
       yield* addMessage("reply-2", 13, { role: "user", text: "No." });
       assert.deepEqual(yield* flags, [false, false]);
-      yield* addMessage("report-2", 14, { role: "assistant", text: "Done. Is it fine? I think so." });
+      yield* addMessage("report-2", 14, {
+        role: "assistant",
+        text: "Done. Is it fine? I think so.",
+      });
       assert.deepEqual(yield* flags, [false, false]);
     }),
   );
