@@ -45,6 +45,13 @@ type AssistantReply = Extract<TurnFoldReplyEntry, { readonly kind: "assistant" }
 const RICH_STRUCTURE_RE = /(?:^#{1,6}\s+\S|^```|^\|.+\|\s*$)/m;
 const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+\.)\s+\S/gm;
 
+/** Summary of the notice shown where a Stop hook had Claude go on after its reply. */
+export const STOP_HOOK_NOTICE_SUMMARY = "Stop hook asked Claude to continue";
+
+export function isStopHookNotice(item: OrchestrationV2TurnItem | undefined): boolean {
+  return item?.type === "notification" && item.summary === STOP_HOOK_NOTICE_SUMMARY;
+}
+
 const QUESTION_TOOL_RE = /(?:^|[\s._:/-])(?:askuserquestion|ask_question)$/i;
 const INTERACTIVE_PAUSE_TOOL_RE =
   /(?:^|[\s._:/-])(?:askuserquestion|ask_question|request_secret)$/i;

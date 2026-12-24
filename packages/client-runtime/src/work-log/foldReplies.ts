@@ -22,10 +22,14 @@ interface TurnFoldReplies {
   readonly restatedIds: ReadonlySet<string>;
 }
 
-/** How each reply of one turn folds. `replies` and `steps` describe the same entries. */
+/**
+ * How each reply of one turn folds. `replies` and `steps` describe the same entries;
+ * `restatedFinals` maps the final answers that fold to the later reply that restates each.
+ */
 export function selectTurnFoldReplies(
   replies: ReadonlyArray<TurnFoldReplyEntry>,
   steps: ReadonlyArray<ReplyTimelineStep>,
+  restatedFinals: ReadonlyMap<string, string>,
 ): TurnFoldReplies {
   const retainedIds = new Set(selectRetainedTurnFoldAssistantIds(replies));
   for (const id of questionLeadInIds(steps)) retainedIds.add(id);
@@ -47,7 +51,8 @@ export function selectTurnFoldReplies(
     if (step.kind !== "reply") continue;
     const retryIds = retryIdsByLeadIn.get(step.id);
     const foldsWhenRestated = retryIds !== undefined || step.sent === true;
-    const showsUnlessRestated = foldsWhenRestated || finalAnswerIds.has(step.id);
+    const showsUnlessRestated =
+      foldsWhenRestated || (finalAnswerIds.has(step.id) && !restatedFinals.has(step.id));
     const restated =
       showsUnlessRestated &&
       inView.some((later) =>
@@ -77,13 +82,13 @@ export function emptyRewrittenReplies(): RewrittenReplies {
 export function collectTurnFoldReplies(
   replies: ReadonlyArray<TurnFoldReplyEntry>,
   steps: ReadonlyArray<ReplyTimelineStep>,
-  restatedFinalIds: ReadonlySet<string>,
+  restatedFinals: ReadonlyMap<string, string>,
   rewritten: RewrittenReplies,
 ): ReadonlySet<string> {
-  const fold = selectTurnFoldReplies(replies, steps);
+  const fold = selectTurnFoldReplies(replies, steps, restatedFinals);
   for (const id of fold.replacedIds) rewritten.replacedIds.add(id);
   for (const id of fold.restatedIds) rewritten.restatedIds.add(id);
-  for (const id of restatedFinalIds) rewritten.replacedIds.add(id);
+  for (const id of restatedFinals.keys()) rewritten.replacedIds.add(id);
   return fold.retainedIds;
 }
 

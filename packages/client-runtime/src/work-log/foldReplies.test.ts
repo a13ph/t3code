@@ -16,6 +16,7 @@ const select = (...steps: ReplyTimelineStep[]) =>
         : { kind: "work" },
     ),
     steps,
+    new Map(),
   );
 
 describe("selectTurnFoldReplies", () => {
@@ -52,6 +53,25 @@ describe("selectTurnFoldReplies", () => {
     const restated = select(reply("a", report), refused, other, reply("b", report));
     expect([...restated.retainedIds]).toEqual([]);
     expect([...restated.restatedIds]).toEqual(["a"]);
+  });
+
+  it("keeps a sent report whose only copy is a final answer that folds", () => {
+    const sent: ReplyTimelineStep = { kind: "reply", id: "sent", text: report, sent: true };
+    const steps = [sent, other, reply("first", report), other, reply("last", "Both are fixed.")];
+    const replies = steps.map((step): TurnFoldReplyEntry =>
+      step.kind === "reply"
+        ? {
+            kind: "assistant",
+            id: step.id,
+            text: step.text,
+            ...(step.id === "first" ? { phase: "final_answer" as const } : {}),
+          }
+        : { kind: "work" },
+    );
+    expect([...selectTurnFoldReplies(replies, steps, new Map()).restatedIds]).toEqual(["sent"]);
+    expect([
+      ...selectTurnFoldReplies(replies, steps, new Map([["first", "last"]])).restatedIds,
+    ]).toEqual([]);
   });
 
   it("folds a sent report that the turn's last reply repeats, not one it only starts like", () => {

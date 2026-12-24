@@ -21,10 +21,11 @@ import {
   foldedReplacedReplyIds,
   type RewrittenReplies,
 } from "./foldReplies.ts";
+import { showUncopiedAnswers } from "./replacedReplies.ts";
 import { markAnswersShownAsMessages } from "./threadFeedQuestionAnswers.ts";
 import {
   replacedReplyRow,
-  restatedFeedAnswerIds,
+  restatedFeedAnswers,
   selectRetainedFeedReplyIds,
 } from "./threadFeedReplies.ts";
 import {
@@ -1545,12 +1546,14 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
     : null;
 }
 
-function finalAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<MessageId> {
+function finalAnswerIds(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  restatedFinals: ReadonlyMap<string, string>,
+): ReadonlySet<MessageId> {
   const ids = new Set<MessageId>();
-  const restatedIds = restatedFeedAnswerIds(feed);
   for (const entry of feed) {
     if (
-      !restatedIds.has(entry.id) &&
+      !restatedFinals.has(entry.id) &&
       entry.type === "message" &&
       entry.message.role === "assistant" &&
       entry.message.projectedItem?.item.type === "assistant_message" &&
@@ -1716,6 +1719,7 @@ function feedRunGroupIsStreaming(group: FeedRunGroup): boolean {
  */
 function deriveFeedFoldRetainedAssistantIds(
   groupsByRunId: ReadonlyMap<RunId, FeedRunGroup>,
+  restatedFinals: ReadonlyMap<string, string>,
   rewrittenReplies: RewrittenReplies,
 ): ReadonlySet<string> {
   const retained = new Set<string>();
@@ -1730,7 +1734,12 @@ function deriveFeedFoldRetainedAssistantIds(
       const entry = group.entries[index];
       if (entry !== undefined) replies.push(...feedEntryToTurnFoldReplyEntries(entry));
     }
-    for (const id of selectRetainedFeedReplyIds(group.entries, replies, rewrittenReplies)) {
+    for (const id of selectRetainedFeedReplyIds(
+      group.entries,
+      replies,
+      restatedFinals,
+      rewrittenReplies,
+    )) {
       retained.add(id);
     }
   }
@@ -1755,6 +1764,7 @@ function deriveThreadFeedRunFolds(
   runlessWorkActive: boolean,
   resolve: M,
   retainedAnswerIds: ReadonlySet<string>,
+  restatedFinals: ReadonlyMap<string, string>,
   rewrittenReplies: RewrittenReplies,
   foldAgents: boolean,
 ): ReadonlyMap<string, ThreadFeedRunFold> {
@@ -1821,6 +1831,7 @@ function deriveThreadFeedRunFolds(
         })
         .map((entry) => entry.id),
     );
+    showUncopiedAnswers(hiddenEntryIds, group.entries, restatedFinals);
     const firstEntry = group.entries[0];
     const lastEntry = group.entries.at(-1);
     if (!firstEntry || !lastEntry) continue;
@@ -2211,10 +2222,11 @@ function zenAnswerMessageIds(
   answering: boolean,
   answeringRunId: RunId | null,
   foldRetainedAssistantIds: ReadonlySet<string>,
+  restatedFinals: ReadonlyMap<string, string>,
 ): ReadonlySet<MessageId> {
   const replies: Array<{ readonly message: ThreadFeedMessage; readonly index: number }> = [];
   const lastReplyByResponse = new Map<string, MessageId>();
-  const keptAnswers = new Set(finalAnswerIds(feed));
+  const keptAnswers = new Set(finalAnswerIds(feed, restatedFinals));
   let userMessages = 0;
   let awaitingReply = false;
   let candidate: MessageId | null = null;
@@ -2247,17 +2259,21 @@ function zenAnswerMessageIds(
     }
   }
   const terminal = new Set(lastReplyByResponse.values());
-  return new Set(
+  const hiddenIds = new Set<string>(
     replies
       .filter(
         ({ message, index }) =>
-          keptAnswers.has(message.id) ||
-          ((terminal.has(message.id) || foldRetainedAssistantIds.has(message.id)) &&
+          !keptAnswers.has(message.id) &&
+          !(
+            (terminal.has(message.id) || foldRetainedAssistantIds.has(message.id)) &&
             index < answeringFrom &&
-            (answeringRunId === null || message.runId !== answeringRunId)),
+            (answeringRunId === null || message.runId !== answeringRunId)
+          ),
       )
       .map(({ message }) => message.id),
   );
+  showUncopiedAnswers(hiddenIds, feed, restatedFinals);
+  return new Set(replies.flatMap(({ message }) => (hiddenIds.has(message.id) ? [] : [message.id])));
 }
 
 function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
@@ -2450,13 +2466,16 @@ export function deriveThreadFeedPresentation(
   const failedRunIds = failedFeedRunIds(feed, latestRun);
   const zen = toolCallVisibility === "zen";
   const answering = isWorking && latestRun?.turnEnded !== true;
+  const tail = start === 0 ? feed : feed.slice(start);
   const { groupsByRunId, runlessKey } = groupFeedEntriesByRun(
-    start === 0 ? feed : feed.slice(start),
+    tail,
     separateSubagentWakeRunIds(latestRun),
   );
+  const restatedFinals = restatedFeedAnswers(tail);
   const rewrittenReplies = emptyRewrittenReplies();
   const foldRetainedAssistantIds = deriveFeedFoldRetainedAssistantIds(
     groupsByRunId,
+    restatedFinals,
     rewrittenReplies,
   );
   const zenAnswerIds = zen
@@ -2466,6 +2485,7 @@ export function deriveThreadFeedPresentation(
         answering,
         answering ? activeRunId : null,
         foldRetainedAssistantIds,
+        restatedFinals,
       )
     : null;
   const trailingActivityGroupIds = new Set<string>();
@@ -2568,7 +2588,8 @@ export function deriveThreadFeedPresentation(
         latestRun,
         isWorking && runlessWorkActive,
         resolve,
-        new Set([...finalAnswerIds(sourceFeed), ...foldRetainedAssistantIds]),
+        new Set([...finalAnswerIds(sourceFeed, restatedFinals), ...foldRetainedAssistantIds]),
+        restatedFinals,
         rewrittenReplies,
         display.hasSubagents === true,
       );

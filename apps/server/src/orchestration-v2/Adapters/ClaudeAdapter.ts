@@ -61,6 +61,7 @@ import {
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
+import { STOP_HOOK_NOTICE_SUMMARY } from "@t3tools/shared/turnFoldReplies";
 import {
   addClaudeLedgerUsage,
   claudeLedgerDelta,
@@ -13365,10 +13366,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 ordinal: yield* resolveItemOrdinal(context, nativeItemId),
                 type: "notification",
                 status: "completed",
-                title: "Stop hook asked Claude to continue",
+                title: STOP_HOOK_NOTICE_SUMMARY,
                 source: { kind: "system" },
                 outcome: "updated",
-                summary: "Stop hook asked Claude to continue",
+                summary: STOP_HOOK_NOTICE_SUMMARY,
                 detail: stopHookFeedback.trim(),
                 startedAt: now,
                 completedAt: now,

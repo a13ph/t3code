@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ReplyTimelineStep } from "./questionLeadIns.js";
-import { replacedReplyIds, restatedFinalAnswerIds } from "./replacedReplies.js";
+import { replacedReplyIds, restatedFinalAnswers, showUncopiedAnswers } from "./replacedReplies.js";
 
 const reply = (id: string, text: string): ReplyTimelineStep => ({ kind: "reply", id, text });
 const reasoning: ReplyTimelineStep = { kind: "reasoning" };
@@ -35,7 +35,7 @@ describe("replacedReplyIds", () => {
   });
 });
 
-describe("restatedFinalAnswerIds", () => {
+describe("restatedFinalAnswers", () => {
   const answer = "The parser broke on line four and two tests fail on the old fixture.";
   const candidate = (
     id: string,
@@ -43,7 +43,12 @@ describe("restatedFinalAnswerIds", () => {
     text: string,
     finalAnswer: boolean,
     sent = false,
-  ) => ({ id, runId, text, finalAnswer, sent });
+  ) => ({ kind: "reply" as const, id, runId, text, finalAnswer, sent, completed: true });
+  const restatedFinalAnswerIds = (steps: Parameters<typeof restatedFinalAnswers>[0]) =>
+    new Set(restatedFinalAnswers(steps).keys());
+  const stopHook = { kind: "stop-hook" as const, runId: "run-1" };
+  const userMessage = { kind: "user" as const, runId: "run-1" };
+  const reworded = "Line four broke the parser, and two tests fail on the old fixture.";
 
   it("marks a final answer that a later reply of its run restates", () => {
     expect([
@@ -87,6 +92,106 @@ describe("restatedFinalAnswerIds", () => {
         ]),
       ]).toEqual(["a"]);
     }
+  });
+
+  it("marks a final answer reworded after a Stop hook sent it back", () => {
+    const first = candidate("a", "run-1", answer, true);
+    const last = candidate("b", "run-1", reworded, false);
+    expect([...restatedFinalAnswerIds([first, stopHook, last])]).toEqual(["a"]);
+    expect(restatedFinalAnswerIds([first, last]).size).toBe(0);
+  });
+
+  it("keeps a sent-back final answer when only a short note or an unrelated text follows", () => {
+    for (const text of ["Two tests fail.", "Moved on to the docs, which now cover setup."]) {
+      expect(
+        restatedFinalAnswerIds([
+          candidate("a", "run-1", answer, true),
+          stopHook,
+          candidate("b", "run-1", text, false),
+        ]).size,
+      ).toBe(0);
+    }
+  });
+
+  it("keeps a sent-back final answer when the similar reply answers a later user message", () => {
+    expect(
+      restatedFinalAnswerIds([
+        candidate("a", "run-1", answer, true),
+        stopHook,
+        userMessage,
+        candidate("b", "run-1", reworded, false),
+      ]).size,
+    ).toBe(0);
+  });
+
+  it("keeps a sent-back final answer when a user message without a run came since", () => {
+    expect(
+      restatedFinalAnswerIds([
+        candidate("a", "run-1", answer, true),
+        stopHook,
+        { kind: "user", runId: null },
+        candidate("b", "run-1", reworded, false),
+      ]).size,
+    ).toBe(0);
+  });
+
+  it("keeps a final answer whose later copy was cut off or still streams", () => {
+    for (const text of [reworded, answer]) {
+      expect(
+        restatedFinalAnswerIds([
+          candidate("a", "run-1", answer, true),
+          stopHook,
+          { ...candidate("b", "run-1", text, false), completed: false },
+        ]).size,
+      ).toBe(0);
+    }
+  });
+
+  it("compares a final answer only with replies that no later copy replaces", () => {
+    const middle = "Two tests fail on line four of the config loader, which reads the wrong key.";
+    const last = "The config loader reads the wrong key, so I renamed it and reran everything.";
+    const chain = [
+      candidate("a", "run-1", answer, true),
+      stopHook,
+      candidate("b", "run-1", middle, true),
+      stopHook,
+    ];
+    expect([...restatedFinalAnswerIds(chain.slice(0, 3))]).toEqual(["a"]);
+    expect([...restatedFinalAnswerIds([...chain, candidate("c", "run-1", last, false)])]).toEqual([
+      "b",
+    ]);
+  });
+
+  it("keeps a final answer whose copy is a sent report that a later reply replaces", () => {
+    expect(
+      restatedFinalAnswerIds([
+        candidate("a", "run-1", answer, true),
+        stopHook,
+        candidate("b", "run-1", `${reworded} The config loader reads the wrong key.`, false, true),
+        candidate(
+          "c",
+          "run-1",
+          "The config loader reads the wrong key, so I renamed it. Done.",
+          false,
+        ),
+      ]).size,
+    ).toBe(0);
+  });
+
+  it("hides a restated final answer only beside a copy in view", () => {
+    const restated = new Map([["a", "b"]]);
+    const hiddenOf = (hidden: ReadonlyArray<string>, entries: ReadonlyArray<string>) => {
+      const ids = new Set(hidden);
+      showUncopiedAnswers(
+        ids,
+        entries.map((id) => ({ id })),
+        restated,
+      );
+      return [...ids];
+    };
+    expect(hiddenOf(["a", "b"], ["a", "b"])).toEqual(["b"]);
+    expect(hiddenOf(["a"], ["a", "b"])).toEqual(["a"]);
+    expect(hiddenOf(["a"], ["a"])).toEqual([]);
   });
 
   it("marks only final answers", () => {
