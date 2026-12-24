@@ -22,6 +22,7 @@ import {
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
 import { escapeLoneListMarker } from "@t3tools/client-runtime/user-message";
+import { AssistantCitationSource } from "./AssistantCitationSource";
 import { QuestionAnswerBubble } from "./QuestionAnswerBubble";
 import { Link } from "@tanstack/react-router";
 import { SideThreadsOpenContext } from "../../hooks/useSideThreadTrigger";
@@ -1374,14 +1375,26 @@ function UserTimelineRow({
               ) : null}
               {fileCardsOnly || audioOnly ? null : (
                 <div onCopyCapture={onBodyCopyCapture}>
-                  <CollapsibleUserMessageBody
-                    text={body.text}
-                    quotes={body.quotes}
-                    renderContextReference={renderContextReference}
-                    skills={ctx.skills}
-                    markdownCwd={ctx.markdownCwd}
-                    collapsible={!folded}
-                  />
+                  <AssistantCitationSource
+                    messageId={row.message.id}
+                    {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+                    itemKey={row.id}
+                    request={ctx.citationRequest}
+                    listRef={ctx.listRef}
+                    citedSpans={ctx.citedSpans.get(row.message.id)}
+                    onOpenCitedSpan={ctx.onOpenCitedSpan}
+                  >
+                    <CollapsibleUserMessageBody
+                      text={body.text}
+                      quotes={body.quotes}
+                      renderContextReference={renderContextReference}
+                      skills={ctx.skills}
+                      markdownCwd={ctx.markdownCwd}
+                      collapsible={
+                        !folded && ctx.citationRequest?.citation.messageId !== row.message.id
+                      }
+                    />
+                  </AssistantCitationSource>
                 </div>
               )}
             </div>
