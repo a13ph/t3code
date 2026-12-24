@@ -57,8 +57,9 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
   const isOwner = global.ownerKey === draft.ownerKey;
   const state = isOwner ? global.state : IDLE_STATE;
   // One microphone: another draft's take holds it until its text lands or it is discarded.
+  // A kept take is transcribed again, so raw audio cannot stand in for dictation.
   const isAvailable = isOwner
-    ? global.isBusy || global.isAvailable || !!draft.recordingHandler
+    ? global.isBusy || global.isAvailable || (!!draft.recordingHandler && !state.recordingKept)
     : !voiceInputHoldsMicrophone(global.state) && (global.isAvailable || !!draft.recordingHandler);
   const micVisible = global.isAvailable && isFocused && !draft.recordingHandler;
   const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);

@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   primaryEnvironmentId: "primary-env",
   statusRequests: [] as string[],
   onStatus: undefined as ((status: never) => void) | undefined,
+  recorderStop: undefined as Promise<void> | undefined,
   statusUnavailable: false,
   statusTier: "accelerated" as "cpu" | "accelerated",
   modelState: "ready" as "ready" | "missing-model",
@@ -223,7 +224,7 @@ function mockPlatform(
         mocks.microphoneRequests.push(environmentId);
       },
       record() {},
-      stop: async () => {},
+      stop: async () => mocks.recorderStop,
     },
     transcriber: {
       prepare: async () => {
@@ -789,6 +790,34 @@ it("goes on recording when the model turns out to be missing", async () => {
     } as never);
   });
   expect(mocks.voice.state.phase).toBe("recording");
+});
+
+it("keeps the audio when the model turns out to be missing just after Stop", async () => {
+  setup({ destination: "env-a" });
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  let finishCapture = () => {};
+  mocks.recorderStop = new Promise<void>((resolve) => {
+    finishCapture = resolve;
+  });
+  let stopped: Promise<void> | undefined;
+  await act(async () => {
+    stopped = mocks.voice.stop();
+  });
+  await act(async () => {
+    mocks.onStatus?.({
+      supported: true,
+      state: "missing-model",
+      modelId: "test-model",
+      benchmarkTier: "accelerated",
+    } as never);
+  });
+  expect(mocks.voice.state.phase).toBe("transcribing");
+  await act(async () => {
+    finishCapture();
+    await stopped;
+  });
+  mocks.recorderStop = undefined;
 });
 
 it("keeps a failed take when another draft asks for the microphone", async () => {

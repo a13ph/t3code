@@ -129,9 +129,11 @@ export function useVoiceInputController(input: {
   const isBusy = voiceInputBlocksSubmission(state);
   const sendPending =
     global.pendingSendOwnerKey !== null && global.pendingSendOwnerKey === input.ownerKey;
+  // A kept take is transcribed again, so raw audio cannot stand in for dictation.
+  const rawAudioOffered = !!input.recordingHandler && !(owns && global.state.recordingKept);
   const isAvailable =
     isBusy ||
-    ((global.isAvailable || !!input.recordingHandler) &&
+    ((global.isAvailable || rawAudioOffered) &&
       (owns ? !global.isBusy : !voiceInputHoldsMicrophone(global.state)));
   const micVisible =
     isAvailable && !isBusy && input.ownerKey !== null && !input.hidden && !input.recordingHandler;

@@ -674,8 +674,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     const handleStatus = async (latestStatus: EnvironmentSpeechStatus) => {
       if (!stillCurrent()) return;
       setStatus({ prepared, value: latestStatus });
-      // A late answer must not end a recording: it is transcribed or kept after Stop.
-      if (destinationSession.state.phase === "recording") return;
+      // A late answer must not end a recording, also once Stop was pressed: its audio is
+      // transcribed or kept. While preparing there is no audio yet.
+      const { phase } = destinationSession.state;
+      if (phase !== "preparing" && voiceInputBlocksSubmission(destinationSession.state)) return;
       // Setup takes the microphone's place, but a kept recording waits for the model.
       if (!destinationSession.state.recordingKept) {
         if (!latestStatus.supported || latestStatus.state === "missing-model")
