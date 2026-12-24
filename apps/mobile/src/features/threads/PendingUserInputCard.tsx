@@ -168,7 +168,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
     const progress = cardProgress.value;
     const travel = Platform.OS === "android" ? cardCoverage.value : cardHeight.value;
     return {
-      maxHeight: maxHeight.value,
+      height: maxHeight.value,
       opacity:
         Platform.OS === "android"
           ? Math.min(1, (progress * cardHeight.value) / Math.max(1, cardHeight.value - travel))
