@@ -46,7 +46,11 @@ import {
 
 import { isElectron } from "../../env";
 import { useOpenInPreferredEditor } from "../../editorPreferences";
-import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
+import {
+  draftProjectShortcut,
+  formatShortcutKeyParts,
+  formatShortcutLabel,
+} from "../../keybindings";
 import { cn } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -1551,6 +1555,10 @@ export function KeybindingsSettingsPanel() {
     availableEditors,
   );
   const [query, setQuery] = useState("");
+  const draftProjectLabel = gt`Choose a project`;
+  const showDraftProject = `${draftProjectLabel} ${formatShortcutLabel(draftProjectShortcut)}`
+    .toLowerCase()
+    .includes(query.trim().toLowerCase());
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [savingCommand, setSavingCommand] = useState<KeybindingCommand | null>(null);
   const [isAddingBinding, setIsAddingBinding] = useState(false);
@@ -1743,6 +1751,12 @@ export function KeybindingsSettingsPanel() {
             }
           />
         </div>
+        {showDraftProject && (
+          <div className="flex items-center justify-between gap-2 px-4 py-2 text-sm">
+            {draftProjectLabel}
+            <KeybindingPill shortcut={draftProjectShortcut} />
+          </div>
+        )}
       </SettingsSection>
 
       {!canWriteSettings ? (
@@ -1774,7 +1788,7 @@ export function KeybindingsSettingsPanel() {
           <KeybindingsGroupsSkeleton />
         ) : shownGroups.length > 0 ? (
           <KeybindingsGroups groups={shownGroups} savingCommand={savingCommand} {...rowActions} />
-        ) : (
+        ) : showDraftProject ? null : (
           <SettingsGroup>
             <div className="px-4 py-12 text-center text-sm text-muted-foreground">
               <T>No keybindings match your search.</T>

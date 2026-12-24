@@ -17,6 +17,7 @@ import {
   EVENT_CODE_SHORTCUT_KEYS,
   isMacPlatform,
   matchesKeybindingShortcutModifiers,
+  parseKeybindingShortcut,
   normalizeEventKey,
   resolveEventKeys,
   resolveShortcutForComposerModifier,
@@ -45,6 +46,8 @@ export function shortcutKeyFromEvent(
     )
   );
 }
+
+export const draftProjectShortcut = parseKeybindingShortcut("mod+alt+p")!;
 
 export interface ShortcutEventLike extends SharedShortcutEventLike {
   target?: EventTarget | null;
