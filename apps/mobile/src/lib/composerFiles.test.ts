@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   cacheUri: "file:///caches",
   pickFile: vi.fn(),
   pickMedia: vi.fn(),
+  cacheEntries: new Map<string, number | null>(),
   copy: vi.fn(),
   delete: vi.fn(),
   open: vi.fn(),
@@ -28,6 +29,14 @@ vi.mock("expo-file-system", () => {
     }
 
     create(): void {}
+
+    get exists() {
+      return true;
+    }
+
+    list() {
+      return [...mocks.cacheEntries.keys()].map((name) => new File(this, name));
+    }
   }
 
   class File {
@@ -35,6 +44,10 @@ vi.mock("expo-file-system", () => {
 
     constructor(source: string | Directory, name?: string) {
       this.uri = source instanceof Directory ? `${source.uri}/${name}` : source;
+    }
+
+    get modificationTime() {
+      return mocks.cacheEntries.get(this.name) ?? null;
     }
 
     get exists(): boolean {
@@ -104,6 +117,7 @@ import {
   pickComposerFiles,
   pickComposerImages,
   pickComposerMedia,
+  pruneImagePickerCache,
   removePersistedComposerAttachmentFile,
 } from "./composerImages";
 import { isForegroundHandoffActive } from "./foreground-handoff";
@@ -126,6 +140,7 @@ describe("composer file attachments", () => {
     mocks.cacheUri = "file:///caches";
     mocks.pickFile.mockReset();
     mocks.pickMedia.mockReset();
+    mocks.cacheEntries.clear();
     mocks.copy.mockReset();
     mocks.delete.mockReset();
     mocks.open.mockReset();
@@ -284,6 +299,49 @@ describe("composer file attachments", () => {
       width: 1920,
       height: 1080,
     };
+
+    it("releases only the staged photo after copying it or discarding a pick", async () => {
+      const name = "11111111-1111-4111-8111-111111111111.png";
+      const uri = `${mocks.cacheUri}/ImagePicker/${name}`;
+      mocks.pickMedia.mockResolvedValue({
+        canceled: false,
+        assets: [
+          { ...image, uri },
+          { ...image, uri: `file:///gallery/ImagePicker/${name}` },
+        ],
+      });
+      const result = await pickComposerMedia({ existingCount: 0 });
+      expect(result.attachments).toHaveLength(2);
+      expect(mocks.delete.mock.calls).toEqual([[uri]]);
+      expect(mocks.copy).toHaveBeenCalledBefore(mocks.delete);
+
+      mocks.delete.mockClear();
+      await pickComposerMedia({ existingCount: 0, acceptSelection: () => false });
+      expect(mocks.delete.mock.calls).toEqual([[uri]]);
+    });
+
+    it("prunes only expired unreferenced image picker files", async () => {
+      const now = 10 * 86_400_000;
+      const expired = "11111111-1111-4111-8111-111111111111.jpg";
+      const referenced = "22222222-2222-4222-8222-222222222222.png";
+      const recent = "33333333-3333-4333-8333-333333333333.jpg";
+      const unknown = "44444444-4444-4444-8444-444444444444.jpg";
+      mocks.cacheEntries.set(expired, 1);
+      mocks.cacheEntries.set(referenced, 1);
+      mocks.cacheEntries.set(recent, now - 1);
+      mocks.cacheEntries.set(unknown, null);
+      mocks.cacheEntries.set("photo.png", 1);
+      mocks.cacheEntries.set("55555555-5555-4555-8555-555555555555.mp4", 1);
+      mocks.cacheEntries.set(`nested/${expired}`, 1);
+      mocks.cacheEntries.set(`../${expired}`, 1);
+      const root = `${mocks.cacheUri}/ImagePicker`;
+
+      await pruneImagePickerCache(now, () => Promise.resolve(null));
+      expect(mocks.delete).not.toHaveBeenCalled();
+      await pruneImagePickerCache(now, () => Promise.resolve([`${root}/${referenced}`]));
+
+      expect(mocks.delete.mock.calls).toEqual([[`${root}/${expired}`]]);
+    });
 
     it("passes the upload limit to the camera and keeps the clip before removing the capture", async () => {
       mocks.pickMedia.mockResolvedValue({ canceled: false, assets: [video] });

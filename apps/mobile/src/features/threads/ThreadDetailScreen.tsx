@@ -1341,6 +1341,7 @@ function ThreadDetailBody(
     derivePendingUserInputMaxHeight({
       windowHeight: screenAreaHeight,
       keyboardHeight: keyboardStickyEnabled ? -keyboardTranslation.value : 0,
+      fullHeight: activeUserInputRequestId !== null,
       navigationHeaderHeight,
       // An in-flow question shares the room above it with the floating control.
       composerOverlapHeight:

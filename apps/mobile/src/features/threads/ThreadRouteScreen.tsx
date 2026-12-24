@@ -1,4 +1,9 @@
 import * as Dialog from "../../components/ui/Dialog";
+import {
+  deriveLatestContextWindowSnapshot,
+  keptProviderTurns,
+  latestProviderTurnTokenUsage,
+} from "@t3tools/client-runtime/state/context-window";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -702,6 +707,17 @@ function ThreadRouteHeader(
   },
 ) {
   const m = useMessages();
+  const projection = useSelectedQuietThreadStructure()?.projection;
+  const providerThread = projection?.providerThreads.find(
+    (thread) => thread.id === projection.thread.activeProviderThreadId,
+  );
+  const used = projection
+    ? deriveLatestContextWindowSnapshot(
+        projection.visibleTurnItems,
+        latestProviderTurnTokenUsage(keptProviderTurns(projection), projection, providerThread),
+        providerThread,
+      )?.usedPercentage
+    : null;
   const projects = useProjects();
   const projectGroupingSettings = useMobileProjectGroupingSettings();
   const { project, statusLabel, statusAccent, environmentLabel, originLabel, ...headerProps } =
@@ -710,8 +726,10 @@ function ThreadRouteHeader(
     ? (scratchProjectDefaultLabel(project, m) ??
       resolveProjectDisplayTitle(project, projects, projectGroupingSettings))
     : null;
+  const percentage = used == null ? null : `${Math.round(Math.max(0, used))}%`;
   const subtitle =
-    statusLabel ?? [projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
+    statusLabel ??
+    [percentage, projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
   return (
     <ThreadHeader
       {...headerProps}

@@ -1,6 +1,7 @@
 import { msg, useGT, useMessages } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { CopyConnectionError } from "./CopyConnectionError";
 import { ConnectionTraceId } from "./ConnectionTraceId";
 import {
   connectionErrorText,
@@ -101,6 +102,7 @@ export function EnvironmentConnectionNotice(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const error = connectionErrorText(props.connection, m);
   const isRetrying =
     props.connection.phase === "connecting" || props.connection.phase === "reconnecting";
 
@@ -130,7 +132,7 @@ export function EnvironmentConnectionNotice(props: {
           {noticeDetail(
             props.connection.phase,
             props.resource,
-            connectionErrorText(props.connection, m),
+            error,
             props.connection.awaitingApproval === true,
             m,
           )}
@@ -138,6 +140,7 @@ export function EnvironmentConnectionNotice(props: {
             <ConnectionTraceId traceId={props.connection.traceId} />
           ) : null}
         </Text>
+        {error ? <CopyConnectionError text={error} /> : null}
 
         {props.connection.phase !== "offline" && props.connection.phase !== "unsupported" ? (
           <View className="mt-1">

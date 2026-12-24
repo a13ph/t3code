@@ -12,6 +12,7 @@ export function derivePendingUserInputMaxHeight(input: {
   readonly keyboardHeight: number;
   readonly navigationHeaderHeight: number;
   readonly composerOverlapHeight: number;
+  readonly fullHeight?: boolean;
 }): number {
   "worklet";
   const availableHeight =
@@ -21,6 +22,7 @@ export function derivePendingUserInputMaxHeight(input: {
     Math.max(0, input.composerOverlapHeight) -
     PENDING_USER_INPUT_VERTICAL_GAP;
 
+  if (input.fullHeight) return Math.max(PENDING_USER_INPUT_MIN_HEIGHT, availableHeight);
   return Math.min(
     PENDING_USER_INPUT_MAX_HEIGHT,
     Math.max(PENDING_USER_INPUT_MIN_HEIGHT, availableHeight),

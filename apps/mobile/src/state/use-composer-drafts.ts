@@ -1199,6 +1199,25 @@ export function schedulePersistComposerState(): void {
   }, PERSIST_DEBOUNCE_MS);
 }
 
+async function pruneUnusedPickerFiles() {
+  const { pruneImagePickerCache } = await import("../lib/composerImages");
+  await pruneImagePickerCache(Date.now(), async () => {
+    if (!(await threadOutboxManager.load())) return null;
+    const { loadIncomingShareDrafts } = await import("../features/sharing/incoming-share-storage");
+    const incoming = await loadIncomingShareDrafts({ strict: true });
+    const drafts = Object.values(appAtomRegistry.get(composerDraftsAtom));
+    const queued = Object.values(
+      appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+    ).flat();
+    return [...drafts, ...queued, ...incoming, ...signedOutAttachmentOwners()].flatMap((owner) =>
+      owner.attachments.flatMap((attachment) => [
+        ...(attachment.fileUri ? [attachment.fileUri] : []),
+        ...(attachment.type === "image" ? [attachment.previewUri] : []),
+      ]),
+    );
+  });
+}
+
 export function ensureComposerDraftsLoaded(): void {
   if (loadPromise !== null) {
     return;
@@ -1231,6 +1250,9 @@ export function ensureComposerDraftsLoaded(): void {
       });
     }
     appAtomRegistry.set(composerDraftsLoadedAtom, true);
+    void pruneUnusedPickerFiles().catch((error) => {
+      console.warn("[composer-attachments] could not prune picker cache", error);
+    });
   });
   loadPromise = loading;
   void loading.catch((cause) => {
