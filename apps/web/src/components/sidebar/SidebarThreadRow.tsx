@@ -41,6 +41,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 
+import { waitingCacheTone } from "@t3tools/client-runtime/state/thread-list";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   AlarmClockIcon,
@@ -210,12 +211,28 @@ function PendingSyncLabel() {
 
 // Subscribes to the minute tick itself, so only the label re-renders each
 // minute. The minute is passed as the clock so it is the formatter's input.
-export function RelativeTimeLabel(props: { timestamp: string | null }) {
+export function RelativeTimeLabel(props: {
+  timestamp: string | null;
+  thread?: Parameters<typeof waitingCacheTone>[0] | undefined;
+}) {
   const nowMinute = useNowMinute();
   const m = useMessages();
-  return props.timestamp === null
-    ? null
-    : formatCompactRelativeTime(props.timestamp, m, Date.parse(`${nowMinute}:00.000Z`));
+  if (props.timestamp === null) return null;
+  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
+  const tone = props.thread && waitingCacheTone(props.thread, nowMs);
+  const label = formatCompactRelativeTime(props.timestamp, m, nowMs);
+  if (!tone || tone === "stale") return label;
+  return (
+    <span
+      className={
+        tone === "expiring"
+          ? "font-semibold text-warning-foreground underline decoration-dotted"
+          : "text-success-foreground"
+      }
+    >
+      {label}
+    </span>
+  );
 }
 
 export function SnoozeWakeLabel(props: { snoozedUntil: string }) {
@@ -1632,7 +1649,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       providerEntryByInstanceId={props.providerEntryByInstanceId}
     />
   );
-  const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
+  const activityTime = (
+    <RelativeTimeLabel thread={thread} timestamp={resolveThreadActivityTimestamp(thread)} />
+  );
   const runningSubagents = thread.runningSubagentCount ?? 0;
   const subagentsLabel = gt`${plural(
     { count: runningSubagents },
@@ -1926,6 +1945,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     const controlsTakeRoom = outline && "group-any-hover/sidebar-row:static";
     const rowTime = (
       <RelativeTimeLabel
+        thread={variantAction === "unsettle" ? undefined : thread}
         timestamp={
           variantAction === "unsettle"
             ? resolveSettledThreadTimestamp(thread)
@@ -2621,7 +2641,10 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               />
             </span>
             <span className="min-w-8 shrink-0 text-right text-xs text-muted-foreground/55 tabular-nums">
-              <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+              <RelativeTimeLabel
+                thread={thread}
+                timestamp={resolveThreadActivityTimestamp(thread)}
+              />
             </span>
           </span>
           {props.searchMatch ? (
