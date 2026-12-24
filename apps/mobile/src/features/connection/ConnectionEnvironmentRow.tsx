@@ -85,7 +85,8 @@ export function ConnectionEnvironmentRow(props: {
   const statusLabel = connectionStatusLabel(props.environment, m);
   const statusTraceId = enabled ? props.environment.connectionErrorTraceId : null;
   const hasConnectionFailure = enabled && props.environment.connectionError !== null;
-  const errorText = diagnosis?.headline ?? (hasConnectionFailure || unsupported ? statusLabel : null);
+  const errorText =
+    diagnosis?.headline ?? (hasConnectionFailure || unsupported ? statusLabel : null);
   const freeze = enabled
     ? hostFreezeNotice(props.environment.environmentLabel, serverConfig?.lastEventLoopStall, m)
     : null;
