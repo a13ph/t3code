@@ -971,6 +971,8 @@ export default defineConfig({
           "apps/mobile/src/native/T3ComposerEditor.native.tsx",
           "apps/mobile/src/native/SelectableMarkdownText.tsx",
           "apps/mobile/src/native/useEnrichedLinkVariants.ts",
+          // Gives a link's tone colour to the native markdown renderer.
+          "apps/mobile/src/features/notes/useNoteLinkMarks.ts",
         ],
         rules: {
           "t3code/no-mobile-uniwind-theme-escape-hatches": ["error", { allowUniwindTheme: true }],
