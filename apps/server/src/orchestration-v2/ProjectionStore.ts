@@ -137,6 +137,8 @@ import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFol
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
+  askReaderEnabled,
+  ensureAskVerdictsTable,
   latestReplyColumns,
   latestReplyRowStillAsks,
   latestReplyStillAsks,
@@ -2473,8 +2475,13 @@ const runlessWorkActivityStatus = (
 ): NonNullable<OrchestrationV2ThreadShell["activityRunStatus"]> | null =>
   status === "pending" ? "starting" : status === "running" || status === "waiting" ? status : null;
 
+/**
+ * `readerAsks` holds the thread's asking verdicts of the ask reader, reply id to the reply's
+ * `updated_at` when read. The shell query reads `orchestration_v2_ask_verdicts` itself.
+ */
 export function threadShellFromProjection(
   projection: OrchestrationV2ThreadProjection,
+  readerAsks?: ReadonlyMap<string, string>,
 ): OrchestrationV2ThreadShell {
   const providerSession =
     projection.providerSessions
@@ -2663,7 +2670,7 @@ export function threadShellFromProjection(
     hasActionableProposedPlan: projection.plans.some(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
-    ...(latestReplyStillAsks(projection, latestUserAuthoredMessageAt)
+    ...(latestReplyStillAsks(projection, latestUserAuthoredMessageAt, readerAsks)
       ? { latestReplyAsks: true }
       : {}),
     pendingBackgroundTasks: [...pendingBackgroundTasks],
@@ -3034,6 +3041,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
+    // With the ask reader off, the shell query is the one before it and reads no verdicts.
+    const readerVerdicts = yield* askReaderEnabled.pipe(Effect.orElseSucceed(() => false));
+    if (readerVerdicts) yield* ensureAskVerdictsTable(sql).pipe(Effect.orDie);
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -12924,7 +12934,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
               ) AS has_actionable_proposed_plan,
-              ${latestReplyColumns(sql, awarenessOnly, latestUserAuthoredMessageAt)}
+              ${latestReplyColumns(sql, awarenessOnly, latestUserAuthoredMessageAt, readerVerdicts)}
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id

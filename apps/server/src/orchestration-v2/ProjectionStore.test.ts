@@ -35,6 +35,7 @@ import {
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -53,6 +54,13 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import {
+  awaitsAskReader,
+  readerAskVerdicts,
+  storeAskVerdict,
+  unreadAskThreadIds,
+} from "./AskReader.ts";
+import { ensureAskVerdictsTable } from "./latestReplyAsk.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
   buildBoundedThreadProjection,
@@ -99,6 +107,14 @@ const layerTest = Layer.mergeAll(
     Layer.provideMerge(SqlitePersistence.layerMemory),
   ),
   SqlitePersistence.layerMemory,
+);
+// Fresh, so neither the store nor its database is the shared one built with the reader off.
+const layerAskReaderOn = Layer.fresh(ProjectionStore.layer).pipe(
+  Layer.provide(NodeCrypto.layerDigest),
+  Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+  Layer.provide(
+    ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_ASK_READER: "true" } })),
+  ),
 );
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -9706,6 +9722,142 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         text: "Done. Is it fine? I think so.",
       });
       assert.deepEqual(yield* flags, [false, false]);
+    }),
+  );
+
+  const askVerdictHarness = Effect.fn("askVerdictHarness")(function* (suffix: string) {
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = yield* addRolledBackRecoveryCandidate(suffix);
+    const runId = RunId.make(`run:${suffix}:rolled-back`);
+    const nodeId = NodeId.make(`node:${suffix}:rolled-back`);
+    const now = yield* DateTime.now;
+    const at = (seconds: number) => DateTime.add(now, { seconds });
+    const messageId = (name: string) => MessageId.make(`message:${suffix}:${name}`);
+    const flags = Effect.gen(function* () {
+      const sqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      );
+      const memoryShell = ProjectionStore.threadShellFromProjection(
+        yield* projectionStore.getThreadProjection(threadId),
+        yield* readerAskVerdicts(sql, threadId),
+      );
+      return [sqlShell?.latestReplyAsks === true, memoryShell.latestReplyAsks === true];
+    });
+    const unread = Effect.gen(function* () {
+      const listed = (yield* unreadAskThreadIds(sql, at(-3_600))).includes(threadId);
+      assert.equal(yield* awaitsAskReader(sql, threadId), listed);
+      return listed;
+    });
+    // Stored with the reply's updated_at as it is now, as the reader stores it.
+    const verdict = Effect.fn("verdict")(function* (name: string, asks: boolean) {
+      yield* ensureAskVerdictsTable(sql);
+      const [reply] = yield* sql<{ readonly updated_at: string }>`
+        SELECT updated_at FROM orchestration_v2_projection_messages
+        WHERE message_id = ${messageId(name)}
+      `;
+      yield* storeAskVerdict(sql, {
+        messageId: messageId(name),
+        threadId,
+        asks,
+        reader: "local",
+        readAt: now,
+        replyUpdatedAt: reply!.updated_at,
+      });
+    });
+    const addMessage = (
+      name: string,
+      seconds: number,
+      message: {
+        readonly role: "assistant" | "user";
+        readonly text: string;
+        readonly createdBy?: "agent";
+      },
+      updatedAt = at(seconds),
+    ) =>
+      projectionStore.apply({
+        id: EventId.make(`event:${suffix}:${name}:${DateTime.toEpochMillis(updatedAt)}`),
+        type: "message.updated",
+        threadId,
+        runId,
+        nodeId,
+        driver,
+        occurredAt: updatedAt,
+        payload: {
+          createdBy: message.createdBy ?? (message.role === "user" ? "user" : "agent"),
+          creationSource: message.role === "user" ? "web" : "provider",
+          id: messageId(name),
+          threadId,
+          runId: message.role === "user" ? null : runId,
+          nodeId: message.role === "user" ? null : nodeId,
+          role: message.role,
+          text: message.text,
+          attachments: [],
+          streaming: false,
+          createdAt: at(seconds),
+          updatedAt,
+        },
+      });
+    return { sql, now, flags, unread, verdict, addMessage };
+  });
+
+  it.effect("flags a reply the ask reader judged to ask, under the same rules", () =>
+    Effect.gen(function* () {
+      const { now, flags, unread, verdict, addMessage } =
+        yield* askVerdictHarness("shell-reader-asks");
+
+      // Before the user has written, a verdict counts only on the newest reply.
+      yield* addMessage("press", 1, { role: "assistant", text: "Press Send now." });
+      assert.deepEqual(yield* flags, [false, false]);
+      assert.isTrue(yield* unread);
+      yield* verdict("press", true);
+      assert.deepEqual(yield* flags, [true, true]);
+      assert.isFalse(yield* unread);
+      yield* addMessage("done", 2, { role: "assistant", text: "Done." });
+      assert.deepEqual(yield* flags, [false, false]);
+
+      // After that, a verdict sticks through later replies until the user writes.
+      yield* addMessage("start", 3, { role: "user", text: "Go on." });
+      // The sweep leaves a thread whose user wrote after its newest reply.
+      assert.isFalse(yield* unread);
+      yield* addMessage("run", 4, { role: "assistant", text: "Run these two lines in a shell." });
+      assert.deepEqual(yield* flags, [false, false]);
+      assert.isTrue(yield* unread);
+      // A message an agent sent does not count as the user writing.
+      const wake = { role: "user", text: "A task ended.", createdBy: "agent" } as const;
+      yield* addMessage("wake", 4.2, wake);
+      assert.isTrue(yield* unread);
+      yield* verdict("run", true);
+      assert.deepEqual(yield* flags, [true, true]);
+      // A reply changed after it was read has no verdict until it is read again.
+      const rewrite = { role: "assistant", text: "Run these two lines, then reload." } as const;
+      yield* addMessage("run", 4, rewrite, DateTime.add(now, { milliseconds: 4_500 }));
+      assert.deepEqual(yield* flags, [false, false]);
+      assert.isTrue(yield* unread);
+      yield* verdict("run", true);
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* addMessage("report", 5, { role: "assistant", text: "Status: the build is green." });
+      yield* verdict("report", false);
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* addMessage("reply", 6, { role: "user", text: "Done, both ran." });
+      assert.deepEqual(yield* flags, [false, false]);
+      yield* addMessage("courtesy", 7, { role: "assistant", text: "Let me know if anything." });
+      yield* verdict("courtesy", false);
+      assert.deepEqual(yield* flags, [false, false]);
+    }).pipe(Effect.provide(layerAskReaderOn)),
+  );
+
+  it.effect("ignores stored verdicts while the ask reader is off", () =>
+    Effect.gen(function* () {
+      const { sql, verdict, addMessage } = yield* askVerdictHarness("shell-reader-off");
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      yield* ensureAskVerdictsTable(sql);
+      yield* addMessage("press", 1, { role: "assistant", text: "Press Send now." });
+      yield* verdict("press", true);
+      const sqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
+        (thread) => thread.id === ThreadId.make("thread:shell-reader-off:rolled-back"),
+      );
+      assert.isFalse(sqlShell?.latestReplyAsks === true);
     }),
   );
 
