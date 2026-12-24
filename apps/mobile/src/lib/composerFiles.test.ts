@@ -305,7 +305,10 @@ describe("composer file attachments", () => {
       const uri = `${mocks.cacheUri}/ImagePicker/${name}`;
       mocks.pickMedia.mockResolvedValue({
         canceled: false,
-        assets: [{ ...image, uri }, { ...image, uri: `file:///gallery/ImagePicker/${name}` }],
+        assets: [
+          { ...image, uri },
+          { ...image, uri: `file:///gallery/ImagePicker/${name}` },
+        ],
       });
       const result = await pickComposerMedia({ existingCount: 0 });
       expect(result.attachments).toHaveLength(2);
