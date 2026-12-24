@@ -1,7 +1,7 @@
 import type { LegendListRef } from "@legendapp/list/react";
 import type { AssistantCitation, MessageId, ScopedThreadRef } from "@t3tools/contracts";
 import { type M, useMessages, msg } from "gt-react";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   resolveAssistantCitationRange,
   type AssistantCitationSourceAnchor,
@@ -365,6 +365,7 @@ export function AssistantCitationSource({
   request,
   listRef,
   citedSpans,
+  onOpenCitedSpan,
   children,
 }: {
   messageId: MessageId;
@@ -373,6 +374,8 @@ export function AssistantCitationSource({
   request: AssistantCitationTarget | null;
   listRef: RefObject<LegendListRef | null>;
   citedSpans?: ReadonlyArray<CitedAssistantSpan> | undefined;
+  /** A click on a cited span; `source` is this response's element. */
+  onOpenCitedSpan?: ((citation: AssistantCitation, source: HTMLElement) => void) | undefined;
   children: ReactNode;
 }) {
   const m = useMessages();
@@ -381,16 +384,24 @@ export function AssistantCitationSource({
   const [hint, setHint] = useState<{ span: HoveredCitedSpan; open: boolean } | null>(null);
   // Matched by message id alone, as the citation jump is.
   const spans = citedSpans?.length ? JSON.stringify(citedSpans) : null;
+  const opensSpans = onOpenCitedSpan !== undefined;
+  const openSpan = useEffectEvent((citation: AssistantCitation) => {
+    if (rootRef.current) onOpenCitedSpan?.(citation, rootRef.current);
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paints the cited spans into this message's DOM through the CSS highlight registry
   useEffect(() => {
     const root = rootRef.current;
     if (!root || spans === null) return;
-    return observeCitedSpans(root, JSON.parse(spans) as ReadonlyArray<CitedAssistantSpan>, (span) =>
-      setHint((current) =>
-        span ? { span, open: true } : current?.open ? { ...current, open: false } : current,
-      ),
+    return observeCitedSpans(
+      root,
+      JSON.parse(spans) as ReadonlyArray<CitedAssistantSpan>,
+      (span) =>
+        setHint((current) =>
+          span ? { span, open: true } : current?.open ? { ...current, open: false } : current,
+        ),
+      opensSpans ? (citation) => openSpan(citation) : undefined,
     );
-  }, [spans]);
+  }, [opensSpans, spans]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes this message's DOM for a citation reveal request and scrolls the LegendList to it
   useEffect(() => {
     const root = rootRef.current;

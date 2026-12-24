@@ -885,6 +885,12 @@ export default function ChatView(props: ChatViewProps) {
       return answered;
     },
   );
+  const editCitationStable = useStableCallback(
+    (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => {
+      if (composerRef.current?.editAssistantCitation(citation, sourceAnchor)) return;
+      toastManager.add({ type: "warning", title: gt`The composer is not ready` });
+    },
+  );
   const draftCitations = useComposerDraftStore((store) =>
     draftCitationSources(store.getComposerDraft(composerDraftTarget)?.prompt ?? ""),
   );
@@ -4305,6 +4311,7 @@ export default function ChatView(props: ChatViewProps) {
                   citationHistory={citationHistory}
                   onCiteAssistantText={citeAssistantTextStable}
                   onQuickAnswer={answerAssistantTextStable}
+                  onEditCitation={editCitationStable}
                   draftCitations={draftCitations}
                   getShortcutContext={getShortcutContextStable}
                   {...(sideChat.available && sideChatDisabledReason === null

@@ -4,6 +4,7 @@ import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
   collectCitedAssistantSpans,
+  quickAnswerColor,
   expandAssistantCitationsForProvider,
   formatAssistantCitationHref,
   parseAssistantCitationHref,
@@ -150,7 +151,49 @@ describe("assistant citation references", () => {
     );
   });
 
-  it("groups cited spans by response and acks only a bare + or ok", () => {
+  it.each([
+    ["+", "yes"],
+    ["+ but only on web", "yes"],
+    ["+ but why?", "yes"],
+    ["+1", "yes"],
+    ["+15 minutes", null],
+    ["+1.5 hours", null],
+    ["+1, and more", "yes"],
+    ["++", null],
+    ["+/- the same", null],
+    ["- not yet", "no"],
+    ["\u2212 not yet", "no"],
+    ["-5 degrees", null],
+    ["-.5", null],
+    ["-$5", null],
+    ["-=> this", null],
+    ["-... no", "no"],
+    ["-> the other one", null],
+    ["--force", null],
+    ["- first\n- second", null],
+    ["- first\n- second?", "explain"],
+    ["- no\nit breaks", "no"],
+    ["? how", "explain"],
+    ["why this one? it was fine", "explain"],
+    ["really?!", "explain"],
+    ["see https://example.com/a?b=c", null],
+    ["https://example.com/?$f=1", null],
+    ["is it https://example.com/a?", "explain"],
+    ["use a?.b", null],
+    ["use a?.[0]", null],
+    ["x?: string", null],
+    ["\u4e3a\u4ec0\u4e48\uff1f", "explain"],
+    ["\u4e3a\u4ec0\u4e48?\u6211", "explain"],
+    ["\u0644\u0645\u0627\u0630\u0627\u061f", "explain"],
+    ["ok", "yes"],
+    ["ok thanks", null],
+    ["later", "later"],
+    [undefined, null],
+  ] as const)("colours the comment %j as %s", (comment, answer) => {
+    expect(quickAnswerColor(comment)).toBe(answer);
+  });
+
+  it("groups cited spans by response with the latest answer", () => {
     const quote = (comment: string | undefined, text = citation.text) =>
       serializeAssistantCitation({
         ...citation,
@@ -160,7 +203,7 @@ describe("assistant citation references", () => {
     const spans = collectCitedAssistantSpans([
       `${quote("+", "plus")} ${quote(" OK ", "upper ok")} ${quote("ok thanks", "longer")}`,
       `${quote(undefined, "bare")} ${quote("++", "double plus")} ${quote("+", "mixed")}`,
-      `${quote("why?", "mixed")} ${quote("+", "mixed")} no citations here`,
+      `${quote("not sure", "mixed")} ${quote("+", "mixed")} no citations here`,
       `${quote("later", "changed")} ${quote("-", "changed")}`,
       serializeAssistantCitation(legacyCitation),
     ]);
@@ -178,7 +221,7 @@ describe("assistant citation references", () => {
       { text: "longer", comments: ["ok thanks"], answer: null },
       { text: "bare", comments: [], answer: null },
       { text: "double plus", comments: ["++"], answer: null },
-      { text: "mixed", comments: ["+", "why?"], answer: null },
+      { text: "mixed", comments: ["+", "not sure"], answer: null },
       { text: "changed", comments: ["later", "-"], answer: "no" },
     ]);
   });

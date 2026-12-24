@@ -100,7 +100,10 @@ import {
   rememberTimelinePosition,
 } from "./timelineScrollAnchoring";
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
-import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+import {
+  resolveAssistantCitationRange,
+  type AssistantCitationSourceAnchor,
+} from "~/lib/assistantTextSelection";
 import type { ShortcutMatchContext } from "~/keybindings";
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
@@ -113,6 +116,7 @@ import {
   isTimelineMinimapTurnVisible,
   resolveTimelineMinimapVisibleRange,
   resolveTimelineMinimapHitStrip,
+  lastCitingRowIndex,
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
@@ -281,6 +285,11 @@ interface MessagesTimelineProps {
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
   onQuickAnswer?: ComponentProps<typeof QuickAnswerMarks>["onAnswer"];
+  /** Opens the unsent draft's citation of a passage for editing. */
+  onEditCitation?: (
+    citation: AssistantCitation,
+    sourceAnchor: AssistantCitationSourceAnchor,
+  ) => void;
   /** The citations in the unsent draft, painted like the sent ones. */
   draftCitations?: string;
   getShortcutContext?: (target?: EventTarget | null) => ShortcutMatchContext;
@@ -430,6 +439,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   citationHistory = CITED_HISTORY_LOADING,
   onCiteAssistantText,
   onQuickAnswer,
+  onEditCitation,
   draftCitations,
   getShortcutContext,
   onAskAssistantTextInSideChat,
@@ -934,6 +944,21 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const [attachedViewport, setAttachedViewport] = useState<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
   const restoreReady = restoringThreadPosition && rows.length > 0;
+  const openCitedSpan = useStableCallback((citation: AssistantCitation, source: HTMLElement) => {
+    const index = lastCitingRowIndex(rows, citation);
+    if (index === -1) {
+      const range = resolveAssistantCitationRange(source, citation);
+      const viewport = source.closest<HTMLElement>("[data-assistant-citation-viewport]");
+      if (range && viewport) onEditCitation?.(citation, { source, range, viewport });
+      return;
+    }
+    navigateTimeline();
+    void listRef.current?.scrollToIndex({
+      index,
+      animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+    });
+  });
   const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
   const [heldOpeningTarget, setHeldOpeningTarget] = useState<{
     readonly identity: string;
@@ -1537,6 +1562,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onRespondToApproval,
     citationRequest: readyCitationRequest,
     citedSpans,
+    onOpenCitedSpan: openCitedSpan,
     onReplyToResponse,
     listRef,
     timestampFormat,

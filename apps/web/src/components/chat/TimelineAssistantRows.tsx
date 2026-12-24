@@ -28,6 +28,7 @@ import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
+import { readAloudController } from "../../speech/readAloud";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { readEnvironmentThreadsWithFamily, readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
@@ -77,6 +78,11 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             request={ctx.citationRequest}
             listRef={ctx.listRef}
             citedSpans={ctx.citedSpans.get(row.message.id)}
+            onOpenCitedSpan={(citation, source) => {
+              // A click in a reply being read jumps the reading there.
+              if (!readAloudController.isReading(readAloudId))
+                ctx.onOpenCitedSpan(citation, source);
+            }}
           >
             <ChatMarkdown
               text={messageText}
@@ -192,6 +198,7 @@ function SentMessageText({ row }: { row: Extract<TimelineRow, { kind: "sent-mess
         request={ctx.citationRequest}
         listRef={ctx.listRef}
         citedSpans={ctx.citedSpans.get(row.id)}
+        onOpenCitedSpan={ctx.onOpenCitedSpan}
       >
         <ChatMarkdown
           text={row.text}
@@ -443,6 +450,7 @@ export function ProposedPlanTimelineRow({
           request: ctx.citationRequest,
           listRef: ctx.listRef,
           citedSpans: ctx.citedSpans.get(row.id),
+          onOpenCitedSpan: ctx.onOpenCitedSpan,
         }}
       />
     </div>

@@ -36,6 +36,17 @@ function citationIdentity(citation: AssistantCitation): string {
   return formatAssistantCitationHref(withAssistantCitationComment(citation, ""));
 }
 
+/** The last citation of the same passage in `text`, whatever its comment. */
+export function findCitationOf(text: string, citation: AssistantCitation) {
+  if (!text.includes("t3-citation:")) return null;
+  const identity = citationIdentity(citation);
+  return (
+    collectAssistantCitations(text).findLast(
+      (match) => citationIdentity(match.citation) === identity,
+    ) ?? null
+  );
+}
+
 /**
  * The change to `prompt` that gives an already cited passage `answer`, or null when the answer
  * needs a citation of its own. The answer the citation already holds takes the citation out, and

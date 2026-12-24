@@ -301,11 +301,18 @@ export function QuickAnswerMarks({
   });
   const onTap = useEffectEvent((event: MouseEvent) => {
     if (!("pointerType" in event) || event.pointerType !== "touch" || !viewport) return;
-    if (isElementOfAnyWindow(event.target) && event.target.closest("a, button, [role=button]"))
+    if (
+      isElementOfAnyWindow(event.target) &&
+      event.target.closest("a, button, input, label, summary, [role=button]")
+    ) {
       return;
+    }
+    // The tap is spent, so a cited passage under it does not open as well.
+    if (tappedAwayRef.current) event.preventDefault();
     const found = markerAt(event as PointerEvent, TOUCH_SLOP);
     if (!found || found.item === tappedAwayRef.current) return;
     if (captureQuickAnswerItem(viewport, found.item)) {
+      event.preventDefault();
       const { item, marker } = found;
       setOpen({
         item,

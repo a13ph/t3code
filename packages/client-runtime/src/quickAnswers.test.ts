@@ -2,7 +2,7 @@ import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3t
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { expect, it } from "vite-plus/test";
 
-import { findSectionNumber, quickAnswerEdit } from "./quickAnswers.ts";
+import { findCitationOf, findSectionNumber, quickAnswerEdit } from "./quickAnswers.ts";
 
 const item: AssistantCitation = {
   version: 1,
@@ -29,6 +29,15 @@ it("changes a quick answer, takes it back, and leaves written comments alone", (
   expect(answered(cite(), "explain")).toBe(cite("explain"));
   expect(answered(`${cite("why this one?")} `, "yes")).toBeNull();
   expect(answered("no citation", "yes")).toBeNull();
+  for (const written of ["+ but only on web", "- not yet", "? how"]) {
+    expect(answered(cite(written), "no")).toBeNull();
+  }
+});
+
+it("finds the last citation of the same passage, whatever its comment", () => {
+  const text = `${cite("+")} and ${cite("why?")} and ${cite("-", { ...item, start: 5 })}`;
+  expect(findCitationOf(text, { ...item, comment: "other" })?.citation.comment).toBe("why?");
+  expect(findCitationOf(text, { ...item, start: 9 })).toBeNull();
 });
 
 it("finds the number a section opens with", () => {
