@@ -12,8 +12,8 @@ export const quickAnswerHighlightName = (answer: QuickAnswer) =>
   `${CITED_SPAN_HIGHLIGHT_NAME}-${answer}`;
 // Below find matches and the citation jump flash, which register at the default priority 0.
 const CITED_SPAN_HIGHLIGHT_PRIORITY = -1;
-// The delay every other tooltip opens after.
-const COMMENTS_OPEN_DELAY_MS = 600;
+// Shorter than a control's tooltip: the comment is what the highlight is hovered for.
+const COMMENTS_OPEN_DELAY_MS = 200;
 
 type CitedSpansByMessage = ReadonlyMap<string, ReadonlyArray<CitedAssistantSpan>>;
 

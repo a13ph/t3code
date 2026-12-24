@@ -28,7 +28,13 @@ function Timeline({
       <div
         ref={setViewport}
         data-assistant-citation-viewport=""
-        style={{ height: 400, padding: 40, font: "14px/22px sans-serif" }}
+        style={{
+          height: 400,
+          overflowY: "auto",
+          position: "relative",
+          padding: 40,
+          font: "14px/22px sans-serif",
+        }}
       >
         <div data-assistant-citation-source="message">
           <h1 style={{ fontSize: 18 }}>2. Fruit</h1>
@@ -137,6 +143,37 @@ it("answers an item with the citation a selection of it makes", async () => {
     await userEvent.click(page.getByLabelText("Cite selection in composer"));
     expect(onCite.mock.lastCall![0]).toEqual(picked);
   }
+});
+
+it("answers with the mark the button is released on", async () => {
+  const onAnswer = vi.fn((_citation: AssistantCitation, _answer: QuickAnswer) => true);
+  await using _screen = await render(<Timeline onCite={() => true} onAnswer={onAnswer} />);
+  const heading = document.querySelector("h1")!;
+  const headingRect = heading.getBoundingClientRect();
+
+  hover(heading, headingRect.left + 4, headingRect.top + 10);
+  await userEvent.dragAndDrop(
+    page.getByRole("button", { name: "Yes", exact: true }).getByText("+"),
+    page.getByRole("button", { name: "Later", exact: true }).getByText("\u203A"),
+  );
+
+  expect(onAnswer.mock.calls.map(([citation, answer]) => [citation.text, answer])).toEqual([
+    ["2. Fruit", "later"],
+  ]);
+});
+
+it("keeps the marks in the scroller and drops them as it scrolls", async () => {
+  await using _screen = await render(<Timeline onCite={() => true} onAnswer={() => true} />);
+  const viewport = document.querySelector("[data-assistant-citation-viewport]")!;
+  const heading = document.querySelector("h1")!;
+  const headingRect = heading.getBoundingClientRect();
+  const marks = () => viewport.querySelector("[data-quick-answer-marks]") !== null;
+
+  hover(heading, headingRect.left + 4, headingRect.top + 10);
+  await vi.waitFor(() => expect(marks()).toEqual(true));
+  viewport.dispatchEvent(new Event("scroll"));
+
+  expect(marks()).toEqual(false);
 });
 
 it("cites from the number itself", async () => {
