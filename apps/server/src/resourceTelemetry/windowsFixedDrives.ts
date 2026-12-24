@@ -104,13 +104,12 @@ const runFixedDrivesWorker = Effect.fn("resourceTelemetry.runWindowsFixedDrivesW
       finish(null);
     });
 
-    // Do not await termination on interruption or timeout: a blocked Win32 volume query
-    // cannot abort until the kernel call returns, so detach immediately while keeping
-    // `gate.inFlight` occupied until `exit`.
+    // Detach on interruption or timeout and leave the worker to end by itself: ending it by
+    // force while the native library throws aborts the whole process. `gate.inFlight` stays
+    // occupied until `exit`, so a slow worker is the only one.
     return Effect.sync(() => {
       settled = true;
       worker.unref();
-      void worker.terminate().catch(() => {});
     });
   }).pipe(Effect.timeoutOption(NATIVE_LOOKUP_TIMEOUT), Effect.map(Option.getOrElse(() => null)));
 });

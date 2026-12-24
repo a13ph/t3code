@@ -74,9 +74,70 @@ module.exports = {
       expect(first).toBeNull();
       expect(gate.inFlight).toBe(true);
 
-      // While termination is pending, a retry returns null immediately without spawning another worker.
+      // While the worker is still busy, a retry returns null immediately without spawning another one.
       const second = yield* readWindowsFixedDrivesNative().pipe(Effect.provide(layer));
       expect(second).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("lets a helper past its time limit end by itself", () =>
+    Effect.gen(function* () {
+      // Forcing a worker to end while its native library throws aborts the whole process.
+      // Atomics.wait is a wait that terminate() would cut short.
+      const channelName = "windows-fixed-drives-slow";
+      const slowPath = yield* writeFakeKoffiModule(`
+const { BroadcastChannel } = require("node:worker_threads");
+const channel = new BroadcastChannel(${JSON.stringify(channelName)});
+module.exports = {
+  out: (type) => type,
+  pointer: (type) => type,
+  load() {
+    return {
+      func() {
+        return () => {
+          channel.postMessage("stalled");
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+          channel.postMessage("finished");
+          channel.close();
+          return 0;
+        };
+      },
+    };
+  },
+};
+`);
+      const gate = { inFlight: false };
+      const layer = Layer.mergeAll(
+        Layer.succeed(HostProcess.Platform, "win32"),
+        Layer.succeed(NativeModulePath, slowPath),
+        Layer.succeed(NativeWorkerGate, gate),
+      );
+
+      const channel = yield* Effect.acquireRelease(
+        Effect.sync(() => new NodeWorkerThreads.BroadcastChannel(channelName)),
+        (open) => Effect.sync(() => open.close()),
+      );
+      let onStalled = () => {};
+      let onFinished = () => {};
+      const stalled = new Promise<void>((resolve) => {
+        onStalled = resolve;
+      });
+      const finished = new Promise<void>((resolve) => {
+        onFinished = resolve;
+      });
+      channel.onmessage = (event) => {
+        const { data } = event as { data: string };
+        if (data === "stalled") onStalled();
+        if (data === "finished") onFinished();
+      };
+
+      const fiber = yield* Effect.forkChild(
+        readWindowsFixedDrivesNative().pipe(Effect.provide(layer)),
+      );
+      yield* Effect.promise(() => stalled);
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* Fiber.join(fiber)).toBeNull();
+      yield* Effect.promise(() => finished);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
