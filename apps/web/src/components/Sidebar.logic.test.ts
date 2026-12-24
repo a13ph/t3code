@@ -34,6 +34,7 @@ import {
   resolveSidebarDropVerb,
   groupSidebarThreadsByProject,
   threadGroupDestinations,
+  visibleSidebarSections,
   withoutRemovedCheckout,
 } from "./Sidebar.logic";
 import {
@@ -296,6 +297,27 @@ describe("resolveThreadStatusPill", () => {
       pulse: true,
     });
     expect(isSidebarThreadWorking(running)).toBe(true);
+  });
+});
+
+describe("visibleSidebarSections", () => {
+  it("keeps the open thread and threads that wait on the user listed when folded", () => {
+    const thread = (id: string, waits = false) => ({
+      ...makeThread({ id: ThreadId.make(id) }),
+      hasPendingUserInput: waits,
+    });
+    const pinned = [thread("pin"), thread("pin-asks", true), thread("pin-open")];
+    const active = [thread("idle"), thread("asks", true), thread("idle-open")];
+    const folded = (openId: string) => {
+      const route = scopedThreadKey(scopeThreadRef(localEnvironmentId, ThreadId.make(openId)));
+      const sections = visibleSidebarSections(pinned, active, false, false, route);
+      expect(sections.idleCount).toBe(2);
+      return [sections.pinnedThreads, sections.activeThreads].map((list) =>
+        list.map(({ id }) => String(id)),
+      );
+    };
+    expect(folded("pin-open")).toEqual([["pin-asks", "pin-open"], ["asks"]]);
+    expect(folded("idle-open")).toEqual([["pin-asks"], ["asks", "idle-open"]]);
   });
 });
 

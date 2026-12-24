@@ -644,6 +644,7 @@ function useSidebarThreads(input: {
     partition.activeThreads,
     pinsExpanded,
     idleExpanded,
+    routeRowThreadKey,
   );
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
@@ -1715,7 +1716,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     true,
     Schema.Boolean,
   );
-  const listedDraftIds = showThreadList && draftsExpanded ? draftIds : EMPTY_DRAFT_IDS;
+  // Folded, the section still lists the open draft.
+  const listedDraftIds = !showThreadList
+    ? EMPTY_DRAFT_IDS
+    : draftsExpanded
+      ? draftIds
+      : draftIds.filter((id) => id === routeDraftIdForRows);
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
   const orderedRowKeys = [...draftIdByRowKey.keys(), ...orderedThreadKeys];
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
