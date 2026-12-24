@@ -1,6 +1,7 @@
 import { useMessages, msg, plural, part } from "gt-react";
 
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ChatComposerProps } from "./ChatComposer";
 import {
   type ComposerContextRecord,
@@ -770,6 +771,7 @@ export function useComposerStash(input: {
       const { full, written, durable } = stashEntryToQueue({
         id: entryId,
         createdAt: new Date().toISOString(),
+        sourceThreadKey: scopedThreadKey(routeThreadRef),
         prompt,
         ...(pastedSecretReferenceFiles(prompt).length
           ? { secretEnvironmentId: environmentId }

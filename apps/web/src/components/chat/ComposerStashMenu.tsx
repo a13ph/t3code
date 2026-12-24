@@ -141,13 +141,19 @@ function stashAttachmentSummary(entry: PromptStashEntry, resolve: MessageResolve
 export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
   environmentId?: EnvironmentId | null;
   entries: ReadonlyArray<PromptStashEntry>;
+  threadKey?: string;
   stashShortcutLabel: string | null;
   composerFormRef: RefObject<HTMLFormElement | null>;
   onRestore: (entry: PromptStashEntry) => void;
   onDelete: (entry: PromptStashEntry) => void;
   onClose: () => void;
 }) {
-  const { entries, stashShortcutLabel, composerFormRef, onRestore, onDelete, onClose } = props;
+  const { stashShortcutLabel, composerFormRef, onRestore, onDelete, onClose } = props;
+  const [currentOnly, setCurrentOnly] = useState(false);
+  const entries =
+    currentOnly && props.threadKey
+      ? props.entries.filter((entry) => entry.sourceThreadKey === props.threadKey)
+      : props.entries;
   const modelKeys = useAtomValue(modelMentionKeysAtom(props.environmentId ?? ""));
   const view = useOwnerWindow();
   const gt = useGT();
@@ -216,6 +222,10 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       return;
     }
     if (event.key === "Enter") {
+      if (target.closest('input[type="checkbox"]')) {
+        event.preventDefault();
+        return;
+      }
       if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) {
         // A focused restore button would otherwise fire its native click.
         if (drawer.contains(target) && target.closest("[data-stash-restore]")) {
@@ -312,6 +322,16 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
           <ComposerBanner.ToggleIcon expanded />
         </ComposerBanner.Actions>
       </ComposerBanner.Row>
+      {props.threadKey ? (
+        <label className="flex cursor-pointer items-center gap-2 px-3 py-1 text-xs">
+          <input
+            type="checkbox"
+            checked={currentOnly}
+            onChange={(event) => setCurrentOnly(event.target.checked)}
+          />
+          <T>Current thread</T>
+        </label>
+      ) : null}
       <ComposerBanner.Scroll className="flex flex-col">
         <ComposerBanner.Children render={<ul role="list" />} aria-label={gt`Stashed prompts`}>
           {entries.length === 0 ? (

@@ -5296,6 +5296,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               {isStashMenuOpen && !composerMenuOpen && (
                 <ComposerCommandMenuLayer anchor={composerMenuAnchor} canOverflowTop>
                   <ComposerStashMenu
+                    threadKey={scopedThreadKey(routeThreadRef)}
                     environmentId={environmentId}
                     composerFormRef={composerFormRef}
                     entries={stashQueue}
