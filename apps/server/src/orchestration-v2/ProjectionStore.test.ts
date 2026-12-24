@@ -9677,7 +9677,31 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       yield* addMessage("ask-again", 4, { role: "assistant", text: "- ❓ Ship it now?" });
       assert.deepEqual(yield* flags, [true, true]);
-      yield* addMessage("answer", 5, { role: "user", text: "Yes." });
+      // Before the user has written, only the newest reply counts.
+      yield* addMessage("done", 5, { role: "assistant", text: "Done." });
+      assert.deepEqual(yield* flags, [false, false]);
+      yield* addMessage("plain-ask", 6, { role: "assistant", text: "Should I keep both?" });
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* addMessage("answer", 7, { role: "user", text: "Yes." });
+      assert.deepEqual(yield* flags, [false, false]);
+
+      // After that, an ask stays until the user writes, through later replies that ask nothing.
+      yield* addMessage("bold-ask", 8, { role: "assistant", text: "Ship it **now?**\n\n" });
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* addMessage("report", 9, { role: "assistant", text: "Status: the build is green." });
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* addMessage("emoji-prose", 10, {
+        role: "assistant",
+        text: "Done. The ❓ marker in the readme now renders.",
+      });
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* addMessage("reply", 11, { role: "user", text: "The first." });
+      assert.deepEqual(yield* flags, [false, false]);
+      yield* addMessage("crlf-ask", 12, { role: "assistant", text: "Keep both?\r\n\t" });
+      assert.deepEqual(yield* flags, [true, true]);
+      yield* addMessage("reply-2", 13, { role: "user", text: "No." });
+      assert.deepEqual(yield* flags, [false, false]);
+      yield* addMessage("report-2", 14, { role: "assistant", text: "Done. Is it fine? I think so." });
       assert.deepEqual(yield* flags, [false, false]);
     }),
   );

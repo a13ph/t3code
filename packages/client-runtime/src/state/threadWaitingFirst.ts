@@ -7,7 +7,8 @@ import { isThreadWaitingOnUser, type ThreadWaitingOnUserInput } from "./threadSt
 export const WAITING_FIRST_CACHE_WINDOW_MS = 60 * 60 * 1000;
 
 export type WaitingFirstSortInput = ThreadWaitingOnUserInput &
-  Pick<EnvironmentThreadShell, "latestUserMessageAt" | "latestRun" | "updatedAt"> & {
+  Pick<EnvironmentThreadShell, "latestUserMessageAt" | "latestRun" | "updatedAt"> &
+  Partial<Pick<EnvironmentThreadShell, "title">> & {
     readonly pendingUserInputAt?: string | null | undefined;
     readonly pendingSubagentRequestAt?: string | null | undefined;
     readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
@@ -44,42 +45,57 @@ export function resolveThreadWaitingSinceMs(
   return parseMs(activityTimestamp(thread));
 }
 
+/** A work thread: its title starts with a six-digit id or with `work-`. */
+export function isWorkThreadTitle(title: string | null | undefined): boolean {
+  const trimmed = (title ?? "").trimStart();
+  return /^\d{6}(?!\d)/.test(trimmed) || /^work-/i.test(trimmed);
+}
+
+type Waiting<T> = { readonly thread: T; readonly sinceMs: number };
+
 /**
- * Waiting threads first, the rest after in their given order. Waits under an hour lead,
- * closest to the hour first, so a reply lands while the prompt cache is warm; older
- * waits follow oldest first, undated ones last. Ties keep their given order.
+ * Waiting threads first, the rest after in their given order. Waiting work chats lead the
+ * other waiting threads. Inside each of the two, waits under an hour lead, closest to the
+ * hour first, so a reply lands while the prompt cache is warm; older waits follow oldest
+ * first, undated ones last. Ties keep their given order.
  */
 export function sortWaitingOnUserFirst<T extends WaitingFirstSortInput>(
   threads: readonly T[],
   nowMs: number,
   activityTimestamp: ActivityTimestamp,
 ): T[] {
-  const fresh: Array<{ readonly thread: T; readonly sinceMs: number }> = [];
-  const stale: Array<{ readonly thread: T; readonly sinceMs: number }> = [];
+  const groups = {
+    work: { fresh: [] as Waiting<T>[], stale: [] as Waiting<T>[] },
+    other: { fresh: [] as Waiting<T>[], stale: [] as Waiting<T>[] },
+  };
   const rest: T[] = [];
+  let waitingCount = 0;
   for (const thread of threads) {
     if (!isThreadWaitingOnUser(thread)) {
       rest.push(thread);
       continue;
     }
+    waitingCount += 1;
+    const group = isWorkThreadTitle(thread.title) ? groups.work : groups.other;
     const resolvedMs = resolveThreadWaitingSinceMs(thread, activityTimestamp);
     // A start ahead of this clock counts as now: a wait of zero.
     const sinceMs = resolvedMs === null ? null : Math.min(resolvedMs, nowMs);
     if (sinceMs !== null && nowMs - sinceMs < WAITING_FIRST_CACHE_WINDOW_MS) {
-      fresh.push({ thread, sinceMs });
+      group.fresh.push({ thread, sinceMs });
     } else {
-      stale.push({ thread, sinceMs: sinceMs ?? Number.POSITIVE_INFINITY });
+      group.stale.push({ thread, sinceMs: sinceMs ?? Number.POSITIVE_INFINITY });
     }
   }
-  if (fresh.length === 0 && stale.length === 0) return [...threads];
+  if (waitingCount === 0) return [...threads];
   // Array.prototype.sort is stable, so equal start times keep their given order.
-  const oldestFirst = (
-    left: { readonly sinceMs: number },
-    right: { readonly sinceMs: number },
-  ): number => (left.sinceMs < right.sinceMs ? -1 : left.sinceMs > right.sinceMs ? 1 : 0);
+  const oldestFirst = (left: Waiting<T>, right: Waiting<T>): number =>
+    left.sinceMs < right.sinceMs ? -1 : left.sinceMs > right.sinceMs ? 1 : 0;
+  const ordered = (list: Waiting<T>[]) => list.sort(oldestFirst).map(({ thread }) => thread);
   return [
-    ...fresh.sort(oldestFirst).map(({ thread }) => thread),
-    ...stale.sort(oldestFirst).map(({ thread }) => thread),
+    ...ordered(groups.work.fresh),
+    ...ordered(groups.work.stale),
+    ...ordered(groups.other.fresh),
+    ...ordered(groups.other.stale),
     ...rest,
   ];
 }
