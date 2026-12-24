@@ -1,7 +1,6 @@
 import {
   EnvironmentId,
   NodeId,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
@@ -91,17 +90,13 @@ interface ProbeProps {
 
 function useProbeRequests({ environmentId, projection, loading = false, draftTarget }: ProbeProps) {
   const promptRef = useRef("");
-  const composerRef = useRef(null);
   const requests = usePendingThreadRequests({
     environmentId,
     activeThreadId: projection.thread.id,
     serverProjection: loading ? null : projection,
     supportsQuestionAttachments: false,
     composerDraftTarget: draftTarget ?? { environmentId, threadId: projection.thread.id },
-    setComposerDraftPrompt: (target, prompt) =>
-      useComposerDraftStore.getState().setPrompt(target, prompt),
     promptRef,
-    composerRef,
     setThreadError: () => {},
   });
   const draft = usePendingUserInputDraft({
@@ -228,11 +223,12 @@ function PanelProbe(props: ProbeProps) {
 }
 
 it("keeps keyboard focus on the options when an answer moves to the next question", async () => {
+  const choiceOnly = questionProjection(threadRef.threadId);
+  for (const item of choiceOnly.turnItems) {
+    item.questions = item.questions.map((question) => ({ ...question, allowCustomAnswer: false }));
+  }
   await using screen = await render(
-    <PanelProbe
-      environmentId={EnvironmentId.make("focus-environment")}
-      projection={questionProjection(threadRef.threadId)}
-    />,
+    <PanelProbe environmentId={EnvironmentId.make("focus-environment")} projection={choiceOnly} />,
   );
   using _timers = fakeTimers();
   const option = screen.getByRole("button", { name: /Incremental/ });
@@ -307,73 +303,7 @@ it("isolates drafts by environment, thread and request and discards only resolve
   }
 });
 
-it.each([
-  { name: "sets the custom answer's image aside with its text", text: "Maybe this shade", held: 0 },
-  { name: "sets an image-only custom answer aside", text: "", held: 0 },
-  {
-    name: "keeps the custom answer and its image when the composer has no room for it",
-    text: "Maybe this shade",
-    held: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  },
-])("$name when an option replaces it", async ({ text, held }) => {
-  using _timers = fakeTimers();
-  const environmentId = EnvironmentId.make(
-    `displaced-attachments-environment-${held}-${text.length}`,
-  );
-  const projection = questionProjection(threadRef.threadId, ["displaced"]);
-  const threadDraft = { environmentId, threadId: projection.thread.id };
-  const questionDraft = questionAttachmentDraftId(
-    environmentId,
-    projection.thread.id,
-    "displaced",
-    "question-0",
-  );
-  await using _screen = await render(
-    <PendingRequestsProbe environmentId={environmentId} projection={projection} />,
-  );
-  if (text) {
-    await act(() => requests.onChangeActivePendingUserInputCustomAnswer("question-0", text));
-  }
-  const image = (id: string) => ({
-    type: "image" as const,
-    id,
-    name: `${id}.png`,
-    mimeType: "image/png",
-    sizeBytes: 5,
-    previewUrl: `blob:${id}`,
-    file: new File([id], `${id}.png`, { type: "image/png" }),
-  });
-  useComposerDraftStore.getState().addImages(
-    threadDraft,
-    Array.from({ length: held }, (_, index) => image(`held-${index}`)),
-  );
-  useComposerDraftStore.getState().addImages(questionDraft, [image("shade")]);
-
-  let taken = false;
-  await act(() => {
-    taken = requests.onSelectActivePendingUserInputOption("question-0", "Incremental");
-  });
-
-  const store = useComposerDraftStore.getState();
-  const ids = (draft: typeof threadDraft | typeof questionDraft) =>
-    (store.getComposerDraft(draft)?.images ?? []).map(({ id }) => id);
-  const moved = held === 0;
-  expect(taken).toBe(moved);
-  expect(store.getComposerDraft(threadDraft)?.prompt ?? "").toBe(moved ? text : "");
-  expect(ids(moved ? threadDraft : questionDraft)).toContain("shade");
-  expect(ids(moved ? questionDraft : threadDraft)).not.toContain("shade");
-  // What is submitted: the option alone, or still the custom answer with its image.
-  expect(requests.activePendingDraftAnswers["question-0"]).toMatchObject(
-    moved
-      ? { customAnswer: "", selectedOptionValues: ["Incremental"], attachmentCount: 0 }
-      : { customAnswer: text, attachmentCount: 1 },
-  );
-  if (!moved) {
-    expect(requests.activePendingDraftAnswers["question-0"]?.selectedOptionValues).toBeUndefined();
-  }
-});
-
-it("gives the image back to a custom answer restored with undo, which keeps its thread chip", async () => {
+it("keeps an image and thread chip with the answer when choosing an option", async () => {
   using _timers = fakeTimers();
   const environmentId = EnvironmentId.make("restored-attachments-environment");
   const projection = questionProjection(threadRef.threadId, ["restored"]);
@@ -408,9 +338,11 @@ it("gives the image back to a custom answer restored with undo, which keeps its 
   ]);
 
   await act(() => requests.onSelectActivePendingUserInputOption("question-0", "Incremental"));
-  expect(store.getComposerDraft(threadDraft)?.images).toHaveLength(1);
-  await act(() => requests.onChangeActivePendingUserInputCustomAnswer("question-0", answer));
-
+  expect(requests.activePendingDraftAnswers["question-0"]).toMatchObject({
+    customAnswer: answer,
+    selectedOptionValues: ["Incremental"],
+    attachmentCount: 1,
+  });
   expect(store.getComposerDraft(threadDraft)?.images ?? []).toEqual([]);
   expect(store.getComposerDraft(questionDraft)).toMatchObject({
     images: [expect.objectContaining({ id: "shade", previewUrl: "blob:shade" })],
