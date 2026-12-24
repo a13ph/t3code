@@ -2600,6 +2600,7 @@ export default function ChatView(props: ChatViewProps) {
     onComposerPageScrollKeyUpStable,
     onComposerPageScrollReleaseStable,
     scrollToEnd,
+    scrollToSubmission,
     onTimelineAnchorReadyStable,
     onTimelineAnchorSizeChangedStable,
     onTimelineFooterGrowStable,
@@ -2977,7 +2978,7 @@ export default function ChatView(props: ChatViewProps) {
     clearUsageLimitsFor,
     beginLocalDispatch,
     resetLocalDispatch,
-    scrollToEnd,
+    scrollToSubmission,
     persistThreadSettingsForNextTurn,
   });
   const originLink = (() => {
@@ -3642,7 +3643,7 @@ export default function ChatView(props: ChatViewProps) {
     composerRef,
     persistThreadSettingsForNextTurn,
     clearUsageLimitsFor,
-    scrollToEnd,
+    scrollToSubmission,
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({

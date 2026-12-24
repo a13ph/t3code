@@ -328,6 +328,22 @@ export type TimelineFollow =
   | { readonly mode: "following" }
   | { readonly mode: "released"; readonly atEnd: boolean };
 
+/** Where the list stood at one of its reports. */
+export interface TimelineMeasure {
+  readonly scroll: number;
+  readonly contentLength: number;
+}
+
+/**
+ * Whether a view now at its end got there by moving down. Rows that close below the reader
+ * bring the end up to them, and rows added above push both down alike; neither is the reader
+ * asking to follow. Nor is a thread that opened there, with nothing measured before.
+ */
+export function cameDownToEnd(before: TimelineMeasure | null, now: TimelineMeasure): boolean {
+  if (before === null) return false;
+  return now.scroll - before.scroll > Math.max(0, now.contentLength - before.contentLength);
+}
+
 export type TimelineFollowEvent =
   | { readonly type: "navigated" }
   | { readonly type: "followEnd" }
