@@ -13,7 +13,11 @@ import {
 } from "@t3tools/shared/threadSearch";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
-import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -95,7 +99,9 @@ function textKey(
         ? item.markdown
         : item.type === "user_message" || item.type === "assistant_message"
           ? item.text
-          : "",
+          : item.type === "dynamic_tool"
+            ? (sentMessageFromToolItem(item) ?? "")
+            : "",
     role:
       item.type === "proposed_plan" ? "plan" : item.type === "user_message" ? "user" : "assistant",
     streaming: item.type === "assistant_message" && item.streaming,
@@ -332,6 +338,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
   const load = Effect.fn("ThreadFind.load")(function* (
     threadId: ThreadId,
     rows: readonly FindRow[],
+    reportsOnly: boolean,
   ) {
     if (rows.length === 0) return [];
     const sources = yield* encodeSources(
@@ -355,6 +362,12 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       JOIN json_each(${sources}) AS wanted
         ON item.thread_id = json_extract(wanted.value, '$.threadId')
           AND item.turn_item_id = json_extract(wanted.value, '$.id')
+      ${
+        reportsOnly
+          ? sql`WHERE item.inline_work_output = 1 AND item.status = 'completed'
+        AND item.payload_json LIKE '%sentMessage%'`
+          : sql``
+      }
     `.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));
     const byThread = new Map<string, Map<string, (typeof payloads)[number]>>();
     for (const row of payloads) {
@@ -362,7 +375,10 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       if (!items) byThread.set(row.thread_id, (items = new Map()));
       items.set(row.turn_item_id, row);
     }
-    return yield* Effect.forEach(rows, (row) => {
+    const selected = reportsOnly
+      ? rows.filter((row) => byThread.get(row.sourceThreadId)?.has(row.sourceItemId))
+      : rows;
+    return yield* Effect.forEach(selected, (row) => {
       const payload = byThread.get(row.sourceThreadId)?.get(row.sourceItemId);
       return payload === undefined
         ? Effect.fail(new ProjectionStoreReadError({ threadId }))
@@ -461,15 +477,24 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             row.item.type,
           ),
         );
-      const loadAll = Effect.fnUntraced(function* (rows: readonly FindRow[]) {
+      const loadAll = Effect.fnUntraced(function* (rows: readonly FindRow[], reportsOnly = false) {
         const loaded: FindPayload[] = [];
         for (let start = 0; start < rows.length; start += 128) {
-          loaded.push(...(yield* load(threadId, rows.slice(start, start + 128))));
+          loaded.push(...(yield* load(threadId, rows.slice(start, start + 128), reportsOnly)));
         }
         return loaded;
       });
       const payloads = yield* loadAll(candidates);
-      // Only runs with an empty reply can hide its fallback, so other tool payloads stay unread.
+      const tools = index
+        .map((row, position) => ({ ...row, position }))
+        .filter((row) => row.item.type === "dynamic_tool");
+      // Use the inline output marker before reading tool bodies. The shared decoder checks the tool name.
+      const reports = yield* loadAll(tools, true);
+      if (reports.length) {
+        payloads.push(...reports);
+        payloads.sort((a, b) => a.position - b.position);
+      }
+      // Only runs with an empty reply can hide its fallback.
       const emptyReplyRunIds = new Set(
         payloads.flatMap((row) =>
           row.type === "assistant_message" && row.emptyText && row.runId !== null
@@ -478,14 +503,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         ),
       );
       const toolPayloads = yield* loadAll(
-        index
-          .map((row, position) => ({ ...row, position }))
-          .filter(
-            (row) =>
-              row.item.type === "dynamic_tool" &&
-              row.item.runId !== null &&
-              emptyReplyRunIds.has(row.item.runId),
-          ),
+        tools.filter((row) => row.item.runId !== null && emptyReplyRunIds.has(row.item.runId)),
       );
       const compactedRunIds = new Set(
         index.flatMap((row) =>
@@ -611,9 +629,10 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             const decoded = yield* decode(row);
             const key = textKey(decoded.item, cwd, input.skills ?? [], input.theme);
             const segments =
-              decoded.item.type === "assistant_message" &&
-              row.emptyText &&
-              embeddedResultRunIds.has(decoded.item.runId)
+              (decoded.item.type === "dynamic_tool" && !key.text) ||
+              (decoded.item.type === "assistant_message" &&
+                row.emptyText &&
+                embeddedResultRunIds.has(decoded.item.runId))
                 ? []
                 : key.text.length <= 32_768
                   ? yield* Cache.get(textCache.text, key)
