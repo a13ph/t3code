@@ -311,6 +311,7 @@ type OpenCitationComment = {
 const ComposerCitationCommentContext = createContext<{
   draftKey: string;
   citationVoiceDraft?: ComposerCitationVoiceDraft | undefined;
+  onImagePaste?: React.ClipboardEventHandler<HTMLElement> | undefined;
   openComment: OpenCitationComment | null;
   onOpenChange: (
     citeKey: string,
@@ -767,6 +768,7 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
         citation={citation}
         commentEditor={{
           open: commentTarget !== null,
+          onImagePaste: commentContext.onImagePaste,
           sourceAnchor: commentTarget?.sourceAnchor,
           speechTarget,
           onOpenChange: (open) => {
@@ -1474,6 +1476,10 @@ function ComposerPromptEditorTiptapInner(
     draftKey,
     citationVoiceDraft,
     openComment: openCitation,
+    onImagePaste: (event: React.ClipboardEvent<HTMLElement>) =>
+      onPaste(event, (plainTextOnly) =>
+        readPastedComposerClipboard(event.clipboardData, plainTextOnly),
+      ),
     onOpenChange: (
       nodeKey: string,
       open: boolean,
