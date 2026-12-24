@@ -848,6 +848,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "checkpoint.rollback.fail":
     case "thread.background-work.settle":
     case "thread.interrupt.unresponsive":
+    case "thread.ask-verdict.record":
     case "thread.stop":
     case "thread.handoff.update":
     case "thread.link-origin.adopt":
@@ -16074,6 +16075,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* closePendingLinkRequests({ ...input, threadId: thread.id });
   });
 
+  // The thread record does not change; the event makes shell subscribers read the shell again.
+  // Of the events that carry the thread, this one keeps the activity time, and the pull request,
+  // settlement, keep-awake and awareness reactors skip it.
+  const dispatchAskVerdictRecord = Effect.fn("Orchestrator.dispatchAskVerdictRecord")(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "thread.ask-verdict.record" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const thread = yield* projectionStore
+      .findThread(command.threadId)
+      .pipe(mapDispatchError(command));
+    if (thread === null || thread.deletedAt !== null) return;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.tool-overrides-updated",
+      threadId: command.threadId,
+      occurredAt: yield* DateTime.now,
+      payload: thread,
+    });
+  });
+
   const dispatchInterruptUnresponsive = Effect.fn("Orchestrator.dispatchInterruptUnresponsive")(
     function* (
       command: Extract<
@@ -19391,6 +19417,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.interrupt.unresponsive":
         yield* dispatchInterruptUnresponsive(command, events);
         break;
+      case "thread.ask-verdict.record":
+        yield* dispatchAskVerdictRecord(command, events);
+        break;
       case "thread.fork":
         yield* dispatchThreadFork(command, events);
         break;
@@ -19629,6 +19658,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.
           command.type === "thread.pull-request.watch" ||
           command.type === "thread.interrupt.unresponsive" ||
+          // A thread deleted before its verdict landed has no shell to publish.
+          command.type === "thread.ask-verdict.record" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||
           command.type === "subagent.stop" ||

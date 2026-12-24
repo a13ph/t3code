@@ -4395,6 +4395,12 @@ const OrchestrationV2InternalCommand = Schema.Union([
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
   }),
+  /** The ask reader stored a verdict on a reply; the thread's shell is published again. */
+  Schema.Struct({
+    type: Schema.Literal("thread.ask-verdict.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+  }),
   Schema.Struct({
     type: Schema.Literal("thread.background-work.settle"),
     commandId: CommandId,
