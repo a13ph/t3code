@@ -14,9 +14,9 @@ const ASK_SEARCH_DEPTH = 50;
 export const askReaderEnabled = Config.Boolean("T3CODE_ASK_READER").pipe(Config.withDefault(false));
 
 /**
- * The ask reader's verdicts, keyed by reply. `reply_updated_at` is the reply's `updated_at`
- * when read; a reply changed since then has no verdict. Not a numbered migration, since
- * upstream takes the next numbers.
+ * The ask reader's verdicts, keyed by reply. A reply whose `updated_at` is no longer
+ * `reply_updated_at` has no verdict; `published` is 1 once clients were sent the shell. Not a
+ * numbered migration, since upstream takes the next numbers.
  */
 export const ensureAskVerdictsTable = Effect.fn("ensureAskVerdictsTable")(function* (
   sql: SqlClient.SqlClient,
@@ -28,7 +28,8 @@ export const ensureAskVerdictsTable = Effect.fn("ensureAskVerdictsTable")(functi
       asks INTEGER NOT NULL,
       reader TEXT NOT NULL,
       read_at TEXT NOT NULL,
-      reply_updated_at TEXT NOT NULL
+      reply_updated_at TEXT NOT NULL,
+      published INTEGER NOT NULL
     )
   `;
   yield* sql`

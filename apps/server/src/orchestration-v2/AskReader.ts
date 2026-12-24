@@ -49,6 +49,10 @@ const SWEEP_EVERY = Duration.minutes(10);
 const MAX_PAUSE = Duration.hours(1);
 /** The sweep reads only threads active this recently, so turning the reader on reads no history. */
 const SWEEP_WINDOW_DAYS = 7;
+/** A reply counts as asking after this many failed reads of the same version. */
+const MAX_REPLY_FAILURES = 3;
+/** This many different threads failing with no success between them is an outage. */
+const OUTAGE_THREADS = 3;
 const STREAM_RESUBSCRIBE_AFTER = Duration.seconds(5);
 const TERMINAL_RUN_STATUSES = new Set(["completed", "interrupted", "failed", "cancelled"]);
 const ACTIVE_RUN_STATUSES = ["preparing", "starting", "running", "waiting"] as const;
@@ -85,7 +89,7 @@ const DISABLED: AskReaderConfig = {
   fallbackModel: "",
 };
 
-/** `unreachable` when the backend could not be reached at all, so no other thread can be read. */
+/** `unreachable` when no connection or provider was there, so no other thread can be read. */
 export class AskReaderError extends Schema.TaggedError<AskReaderError>()("AskReaderError", {
   message: Schema.String,
   unreachable: Schema.optional(Schema.Boolean),
@@ -157,7 +161,7 @@ type ReadResult =
   | { readonly _tag: "read"; readonly reader: AskReaderBackend["name"]; readonly asks: boolean }
   | { readonly _tag: "failed"; readonly unreachable: boolean };
 
-/** The first backend that gives a non-empty answer decides; `unreachable` when none answered. */
+/** The first backend that gives a non-empty answer decides. */
 const readAnswer = Effect.fn("AskReader.readAnswer")(function* (
   backends: ReadonlyArray<AskReaderBackend>,
   input: AskReaderInput,
@@ -170,11 +174,13 @@ const readAnswer = Effect.fn("AskReader.readAnswer")(function* (
         () => new AskReaderError({ message: "The reader gave an empty answer." }),
       ),
       Effect.asSome,
-      Effect.catch((error) =>
-        Effect.logInfo("ask reader unavailable", { reader: backend.name, error }).pipe(
+      // A defect counts as a failed read too, so it backs off like one.
+      Effect.catchCause((cause) =>
+        Effect.logInfo("ask reader unavailable", { reader: backend.name, cause }).pipe(
           Effect.andThen(
             Effect.sync(() => {
-              if (error.unreachable !== true) unreachable = false;
+              const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+              if (error?.unreachable !== true) unreachable = false;
             }),
           ),
           Effect.as(Option.none<string>()),
@@ -281,10 +287,7 @@ export const makeLocalAskReader = (input: {
         Effect.timeoutOption(LOCAL_TOTAL_TIMEOUT),
       );
       if (Option.isNone(reply)) {
-        return yield* new AskReaderError({
-          message: "The local reader timed out.",
-          unreachable: true,
-        });
+        return yield* new AskReaderError({ message: "The local reader timed out." });
       }
       const choice = reply.value.choices[0];
       const content = choice?.message.content ?? "";
@@ -380,8 +383,7 @@ export const makeClaudeAskReader = (input: {
     Effect.timeoutOption(CLAUDE_TIMEOUT),
     Effect.flatMap(
       Option.match({
-        onNone: () =>
-          Effect.fail(new AskReaderError({ message: "Claude timed out.", unreachable: true })),
+        onNone: () => Effect.fail(new AskReaderError({ message: "Claude timed out." })),
         onSome: Effect.succeed,
       }),
     ),
@@ -420,7 +422,8 @@ interface AskVerdict {
   readonly messageId: string;
   readonly threadId: ThreadId;
   readonly asks: boolean;
-  readonly reader: AskReaderBackend["name"];
+  /** `none` when every read of the reply failed and it counts as asking for that. */
+  readonly reader: AskReaderBackend["name"] | "none";
   readonly replyUpdatedAt: string;
 }
 
@@ -455,53 +458,69 @@ export interface AskReaderThreads {
     replyUpdatedAt: string,
   ) => Effect.Effect<boolean, AskReaderError>;
   readonly storeVerdict: (verdict: AskVerdict) => Effect.Effect<void, AskReaderError>;
+  /** Publishes stored asking verdicts whose publish has not succeeded yet. */
+  readonly publishPending: Effect.Effect<void, AskReaderError>;
   /** Recently active, idle threads whose newest reply has no fresh verdict. */
   readonly unreadThreads: Effect.Effect<ReadonlyArray<ThreadId>, AskReaderError>;
 }
 
+/** `unreachable` when no thread can be read now: no backend answers, or no verdict can be kept. */
+type ThreadOutcome =
+  | { readonly _tag: "skipped" | "stored" }
+  | { readonly _tag: "failed"; readonly reply: ReaderReply; readonly unreachable: boolean };
+
 /**
- * Reads a thread. A busy thread, one the ask rule already flags, or one whose newest reply
- * already has a fresh verdict, is skipped; otherwise the verdict is stored under the newest reply.
+ * Reads a thread and stores the verdict under its newest reply. Skips a busy thread, one the ask
+ * rule already flags, and one whose newest reply has a fresh verdict or `isWaiting`.
  */
 export const readThreadAsk = Effect.fn("AskReader.readThreadAsk")(function* (
   threads: AskReaderThreads,
   backends: ReadonlyArray<AskReaderBackend>,
   threadId: ThreadId,
-) {
+  isWaiting: (reply: ReaderReply) => boolean = () => false,
+): Effect.fn.Return<ThreadOutcome, AskReaderError> {
   const thread = yield* threads.load(threadId);
   const newest = thread?.replies[0];
   if (thread == null || thread.busy || thread.ruleAsks || newest === undefined) {
-    return "skipped" as const;
+    return { _tag: "skipped" };
   }
-  if (yield* threads.hasFreshVerdict(newest.id, newest.updatedAt)) return "skipped" as const;
+  if (isWaiting(newest)) return { _tag: "skipped" };
+  if (yield* threads.hasFreshVerdict(newest.id, newest.updatedAt)) return { _tag: "skipped" };
   const result = yield* readAnswer(backends, {
     system: ASK_READER_PROMPT,
     user: formatAskReaderInput(thread.title, thread.replies),
   });
   if (result._tag === "failed") {
-    return result.unreachable ? ("unreachable" as const) : ("unread" as const);
+    return { _tag: "failed", reply: newest, unreachable: result.unreachable };
   }
-  yield* threads.storeVerdict({
+  const verdict: AskVerdict = {
     messageId: newest.id,
     threadId,
     replyUpdatedAt: newest.updatedAt,
     reader: result.reader,
     asks: result.asks,
-  });
-  return "stored" as const;
+  };
+  return yield* threads.storeVerdict(verdict).pipe(
+    Effect.as<ThreadOutcome>({ _tag: "stored" }),
+    // Reading on would pay for answers that are lost, so this pauses all reads.
+    Effect.catchCause((cause) =>
+      Effect.logWarning("storing an ask verdict failed", { threadId, cause }).pipe(
+        Effect.as<ThreadOutcome>({ _tag: "failed", reply: newest, unreachable: true }),
+      ),
+    ),
+  );
 });
 
-/** Logs a failed step and goes on; an interruption still ends the fiber. */
+/**
+ * Logs a failed step and goes on. Interrupting this fiber skips the handler, so an interruption
+ * that reaches it came from inside the step and must not end the fiber.
+ */
 const surviving =
   (message: string, annotations: Record<string, unknown> = {}) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
       Effect.asVoid,
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.interrupt
-          : Effect.logWarning(message, { ...annotations, cause }),
-      ),
+      Effect.catchCause((cause) => Effect.logWarning(message, { ...annotations, cause })),
     );
 
 /** A wait that doubles from `SWEEP_EVERY` up to `MAX_PAUSE` each time it starts. */
@@ -510,15 +529,26 @@ interface Backoff {
   readonly next: number;
 }
 
+/** A thread's wait after failed reads of one version of its newest reply. */
+interface ThreadBackoff extends Backoff {
+  readonly reply: ReaderReply;
+  /** Failed reads that reached a backend outside an outage. */
+  readonly failures: number;
+  readonly failedAt: number;
+  /** The successful reads of any thread before the last failure. */
+  readonly successes: number;
+}
+
 const backoffFrom = (now: number, previous: Backoff | undefined): Backoff => {
   const wait = previous?.next ?? Duration.toMillis(SWEEP_EVERY);
   return { until: now + wait, next: Math.min(wait * 2, Duration.toMillis(MAX_PAUSE)) };
 };
 
 /**
- * Runs the reader on threads from `turnEnds` and from a sweep every `SWEEP_EVERY`, one at a
- * time. When no backend can be reached, all reads back off; a thread whose read fails otherwise
- * backs off alone. A stored verdict ends the backoff.
+ * Reads threads from `turnEnds` and from a sweep every `SWEEP_EVERY`, one at a time. A failed
+ * read backs off its thread, and after `MAX_REPLY_FAILURES` its reply counts as asking. All reads
+ * pause when no backend can be reached or `OUTAGE_THREADS` threads fail with no success between.
+ * A reply that fails again after another read succeeded is itself at fault, not an outage.
  */
 export const runAskReader = Effect.fn("AskReader.run")(function* (input: {
   readonly threads: AskReaderThreads;
@@ -529,7 +559,10 @@ export const runAskReader = Effect.fn("AskReader.run")(function* (input: {
   const queue = yield* Queue.unbounded<ThreadId>();
   const queued = new Set<ThreadId>();
   let pause: Backoff | undefined;
-  const threadBackoff = new Map<ThreadId, Backoff>();
+  let successes = 0;
+  const threadBackoff = new Map<ThreadId, ThreadBackoff>();
+  // Threads that failed since the last success, with the failures each was counted for.
+  const failedInARow = new Map<ThreadId, number>();
   const paused = Effect.map(Clock.currentTimeMillis, (now) => now < (pause?.until ?? 0));
   const enqueue = (threadId: ThreadId) =>
     Effect.suspend(() => {
@@ -537,31 +570,100 @@ export const runAskReader = Effect.fn("AskReader.run")(function* (input: {
       queued.add(threadId);
       return Queue.offer(queue, threadId).pipe(Effect.asVoid);
     });
+  const backoffOf = (threadId: ThreadId, reply: ReaderReply) => {
+    const entry = threadBackoff.get(threadId);
+    return entry?.reply.id === reply.id && entry.reply.updatedAt === reply.updatedAt
+      ? entry
+      : undefined;
+  };
+
+  const noteFailure = Effect.fn("AskReader.noteFailure")(function* (
+    threadId: ThreadId,
+    reply: ReaderReply,
+    unreachable: boolean,
+  ) {
+    const at = yield* Clock.currentTimeMillis;
+    const previous = backoffOf(threadId, reply);
+    const atFault = previous !== undefined && successes > previous.successes;
+    if (!unreachable && !atFault) {
+      failedInARow.set(threadId, (failedInARow.get(threadId) ?? 0) + 1);
+    }
+    if (unreachable || (!atFault && failedInARow.size >= OUTAGE_THREADS)) {
+      pause = backoffFrom(at, pause);
+      threadBackoff.set(threadId, {
+        until: pause.until,
+        next: previous?.next ?? Duration.toMillis(SWEEP_EVERY),
+        reply,
+        failures: previous?.failures ?? 0,
+        failedAt: at,
+        successes,
+      });
+      if (unreachable) return;
+      // The outage explains these failures, so they no longer count against the replies.
+      failedInARow.set(threadId, 0);
+      for (const [failedId, counted] of failedInARow) {
+        const entry = threadBackoff.get(failedId);
+        if (entry === undefined) continue;
+        const failures = Math.max(0, entry.failures - counted);
+        threadBackoff.set(failedId, { ...entry, failures });
+        failedInARow.set(failedId, 0);
+      }
+      return;
+    }
+    pause = undefined;
+    const failures = (previous?.failures ?? 0) + 1;
+    threadBackoff.set(threadId, {
+      ...backoffFrom(at, previous),
+      reply,
+      failures,
+      failedAt: at,
+      successes,
+    });
+    if (failures < MAX_REPLY_FAILURES) return;
+    // No reader can judge this reply, and a missed ask costs more than a false one.
+    yield* threads.storeVerdict({
+      messageId: reply.id,
+      threadId,
+      asks: true,
+      reader: "none",
+      replyUpdatedAt: reply.updatedAt,
+    });
+    failedInARow.delete(threadId);
+    threadBackoff.delete(threadId);
+  });
 
   // A thread dropped while backing off has no verdict, so a later sweep finds it again.
   const readOne = Effect.gen(function* () {
     const threadId = yield* Queue.take(queue);
     queued.delete(threadId);
+    if (yield* paused) return;
     const now = yield* Clock.currentTimeMillis;
-    if (now < (pause?.until ?? 0) || now < (threadBackoff.get(threadId)?.until ?? 0)) return;
     yield* Effect.gen(function* () {
-      const outcome = yield* readThreadAsk(threads, backends, threadId);
-      const at = yield* Clock.currentTimeMillis;
-      if (outcome === "stored") {
+      const isWaiting = (reply: ReaderReply) => now < (backoffOf(threadId, reply)?.until ?? 0);
+      const outcome = yield* readThreadAsk(threads, backends, threadId, isWaiting);
+      if (outcome._tag === "stored") {
         pause = undefined;
+        successes += 1;
+        failedInARow.clear();
         threadBackoff.delete(threadId);
-      } else if (outcome === "unreachable") {
-        pause = backoffFrom(at, pause);
-      } else if (outcome === "unread") {
-        pause = undefined;
-        threadBackoff.set(threadId, backoffFrom(at, threadBackoff.get(threadId)));
+      } else if (outcome._tag === "failed") {
+        yield* noteFailure(threadId, outcome.reply, outcome.unreachable);
       }
     }).pipe(surviving("ask reader failed", { threadId }));
   });
-  const sweep = Effect.gen(function* () {
+  // Threads that failed last come last, so one bad thread does not hold up the others.
+  const enqueueUnread = Effect.gen(function* () {
     if (yield* paused) return;
-    yield* Effect.forEach(yield* threads.unreadThreads, enqueue);
-  }).pipe(surviving("ask reader sweep failed"), Effect.andThen(Effect.sleep(SWEEP_EVERY)));
+    const failedAt = (threadId: ThreadId) => threadBackoff.get(threadId)?.failedAt ?? -1;
+    const byFailure = (left: ThreadId, right: ThreadId) => failedAt(left) - failedAt(right);
+    const unread = yield* threads.unreadThreads;
+    yield* Effect.forEach(unread.toSorted(byFailure), enqueue);
+  });
+  const sweep = threads.publishPending.pipe(
+    surviving("publishing pending ask verdicts failed"),
+    Effect.andThen(enqueueUnread.pipe(surviving("ask reader sweep failed"))),
+    Effect.andThen(Effect.sleep(SWEEP_EVERY)),
+  );
   const follow = Stream.runForEach(input.turnEnds, enqueue).pipe(
     surviving("ask reader event stream failed"),
     Effect.andThen(Effect.sleep(STREAM_RESUBSCRIBE_AFTER)),
@@ -582,38 +684,85 @@ export const storeAskVerdict = (
   },
 ) => sql`
   INSERT INTO orchestration_v2_ask_verdicts (
-    message_id, thread_id, asks, reader, read_at, reply_updated_at
+    message_id, thread_id, asks, reader, read_at, reply_updated_at, published
   )
   VALUES (
     ${verdict.messageId}, ${verdict.threadId}, ${verdict.asks ? 1 : 0},
-    ${verdict.reader}, ${DateTime.formatIso(verdict.readAt)}, ${verdict.replyUpdatedAt}
+    ${verdict.reader}, ${DateTime.formatIso(verdict.readAt)}, ${verdict.replyUpdatedAt}, 0
   )
   ON CONFLICT (message_id) DO UPDATE SET
     asks = excluded.asks, reader = excluded.reader, read_at = excluded.read_at,
-    reply_updated_at = excluded.reply_updated_at
+    reply_updated_at = excluded.reply_updated_at, published = excluded.published
 `;
 
-/**
- * Stores a verdict; an asking one then `publish`es the thread's shell under a key unique to this
- * read. A failed publish keeps the row: the shell query reads it, so the next event shows it.
- */
-export const recordAskVerdict = (
+type PublishShell = (threadId: ThreadId, key: string) => Effect.Effect<unknown, AskReaderError>;
+
+/** Publishes the thread's shell under `key`, then marks the verdict of that read published. */
+const publishVerdict = Effect.fn("AskReader.publishVerdict")(function* (
   sql: SqlClient.SqlClient,
-  publish: (threadId: ThreadId, key: string) => Effect.Effect<unknown, AskReaderError>,
-) =>
+  publish: PublishShell,
+  verdict: { readonly messageId: string; readonly threadId: ThreadId; readonly readAt: string },
+  key: string,
+) {
+  yield* publish(verdict.threadId, key);
+  yield* sql`
+    UPDATE orchestration_v2_ask_verdicts SET published = 1
+    WHERE message_id = ${verdict.messageId} AND read_at = ${verdict.readAt}
+  `;
+});
+
+/**
+ * Stores a verdict; an asking one then publishes the thread's shell under a key unique to this
+ * read. A failed publish leaves the row unpublished, for `publishPendingAskVerdicts` to retry.
+ */
+export const recordAskVerdict = (sql: SqlClient.SqlClient, publish: PublishShell) =>
   Effect.fn("AskReader.recordAskVerdict")(
     function* (verdict: AskVerdict) {
+      const { messageId, threadId } = verdict;
       const readAt = yield* DateTime.now;
       yield* storeAskVerdict(sql, { ...verdict, readAt });
       // A verdict of no ask cannot raise the flag, so it needs no published shell.
       if (!verdict.asks) return;
-      const key = `${verdict.messageId}:${DateTime.toEpochMillis(readAt)}`;
-      yield* publish(verdict.threadId, key).pipe(
-        surviving("publishing an ask verdict failed", { threadId: verdict.threadId }),
-      );
+      yield* publishVerdict(
+        sql,
+        publish,
+        { messageId, threadId, readAt: DateTime.formatIso(readAt) },
+        `${messageId}:${DateTime.toEpochMillis(readAt)}`,
+      ).pipe(surviving("publishing an ask verdict failed", { threadId }));
     },
     Effect.mapError((cause) => new AskReaderError({ message: "Storing a verdict failed.", cause })),
   );
+
+/**
+ * Publishes asking verdicts on unchanged replies of listed threads whose publish failed or was
+ * cut short, for as long as the sweep's window.
+ */
+export const publishPendingAskVerdicts = Effect.fn("AskReader.publishPendingAskVerdicts")(
+  function* (sql: SqlClient.SqlClient, publish: PublishShell) {
+    const now = yield* DateTime.now;
+    const retry = `retry:${DateTime.toEpochMillis(now)}`;
+    const since = DateTime.formatIso(DateTime.subtract(now, { days: SWEEP_WINDOW_DAYS }));
+    const pending = yield* sql<{
+      readonly messageId: string;
+      readonly threadId: ThreadId;
+      readonly readAt: string;
+    }>`
+      SELECT verdict.message_id AS "messageId", verdict.thread_id AS "threadId",
+        verdict.read_at AS "readAt"
+      FROM orchestration_v2_ask_verdicts verdict
+      JOIN orchestration_v2_projection_messages reply ON reply.message_id = verdict.message_id
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = verdict.thread_id
+      WHERE verdict.asks = 1 AND verdict.published = 0 AND verdict.read_at > ${since}
+        AND t.deleted_at IS NULL AND t.archived_at IS NULL
+        AND verdict.reply_updated_at = reply.updated_at
+    `;
+    yield* Effect.forEach(pending, (verdict) =>
+      publishVerdict(sql, publish, verdict, `${verdict.messageId}:${retry}`).pipe(
+        surviving("publishing an ask verdict failed", { threadId: verdict.threadId }),
+      ),
+    );
+  },
+);
 
 /** The thread's asking verdicts, reply id to its `updated_at` when read. */
 export const readerAskVerdicts = (sql: SqlClient.SqlClient, threadId: string) =>
@@ -623,10 +772,16 @@ export const readerAskVerdicts = (sql: SqlClient.SqlClient, threadId: string) =>
   `.pipe(Effect.map((rows) => new Map(rows.map((row) => [row.message_id, row.reply_updated_at]))));
 
 /**
- * Listed threads updated since `since`, with no active run, whose newest reply is finished,
- * has text, has no later user message and has no verdict on its current text.
+ * Listed, unsettled threads updated since `since`, with no active run, whose newest reply is
+ * finished, has text and no verdict on its current text, and is newer than the last message the
+ * user authored, by the condition of the shell's `latestUserAuthoredMessageAt`. With `threadId`,
+ * only that thread.
  */
-export const unreadAskThreadIds = (sql: SqlClient.SqlClient, since: DateTime.Utc) =>
+export const unreadAskThreadIds = (
+  sql: SqlClient.SqlClient,
+  since: DateTime.Utc,
+  threadId?: ThreadId,
+) =>
   sql<{ readonly thread_id: ThreadId }>`
     SELECT t.thread_id
     FROM orchestration_v2_projection_threads t
@@ -638,6 +793,8 @@ export const unreadAskThreadIds = (sql: SqlClient.SqlClient, since: DateTime.Utc
       LIMIT 1
     )
     WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+      ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
+      AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
       AND t.updated_at > ${DateTime.formatIso(since)}
       AND coalesce(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '')
         <> 'subagent'
@@ -648,7 +805,10 @@ export const unreadAskThreadIds = (sql: SqlClient.SqlClient, since: DateTime.Utc
       AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages later
         WHERE later.thread_id = t.thread_id AND later.role = 'user'
-          AND later.created_at > newest.created_at
+          AND json_extract(later.payload_json, '$.createdBy') = 'user'
+          AND json_extract(later.payload_json, '$.scheduledTaskId') IS NULL
+          AND json_extract(later.payload_json, '$.idleCompaction') IS NULL
+          AND later.updated_at >= newest.created_at
       )
       AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs run
@@ -661,6 +821,15 @@ export const unreadAskThreadIds = (sql: SqlClient.SqlClient, since: DateTime.Utc
       )
     ORDER BY t.updated_at DESC, t.thread_id
   `.pipe(Effect.map((rows) => rows.map((row) => row.thread_id)));
+
+/** The sweep still has to read the thread's newest reply; false once it leaves the window. */
+export const awaitsAskReader = Effect.fn("AskReader.awaitsAskReader")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) {
+  const since = DateTime.subtract(yield* DateTime.now, { days: SWEEP_WINDOW_DAYS });
+  return (yield* unreadAskThreadIds(sql, since, threadId)).length > 0;
+});
 
 export class AskReader extends Context.Service<
   AskReader,
@@ -685,13 +854,21 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(failed("Making the ask reader folder failed.")));
     return claudeFolder;
   });
+  const publish: PublishShell = (threadId, key) =>
+    engine
+      .dispatch({
+        type: "thread.ask-verdict.record",
+        commandId: CommandId.make(`server:ask-verdict:${key}`),
+        threadId,
+      })
+      .pipe(Effect.mapError(failed("Publishing an ask verdict failed.")));
   const threads: AskReaderThreads = {
     load: Effect.fn("AskReader.load")(
       function* (threadId: ThreadId) {
         const shell = yield* engine.getThreadShell(threadId);
         if (shell === null || !isListedThreadLineage(shell.lineage)) return null;
         const since =
-          shell.latestUserAuthoredMessageAt === null
+          shell.latestUserAuthoredMessageAt == null
             ? null
             : DateTime.formatIso(shell.latestUserAuthoredMessageAt);
         const rows = yield* sql<{
@@ -726,14 +903,9 @@ const make = Effect.gen(function* () {
         Effect.map((rows) => rows.length > 0),
         Effect.mapError(failed("Reading an ask verdict failed.")),
       ),
-    storeVerdict: recordAskVerdict(sql, (threadId, key) =>
-      engine
-        .dispatch({
-          type: "thread.ask-verdict.record",
-          commandId: CommandId.make(`server:ask-verdict:${key}`),
-          threadId,
-        })
-        .pipe(Effect.mapError(failed("Publishing an ask verdict failed."))),
+    storeVerdict: recordAskVerdict(sql, publish),
+    publishPending: publishPendingAskVerdicts(sql, publish).pipe(
+      Effect.mapError(failed("Looking for unpublished verdicts failed.")),
     ),
     unreadThreads: DateTime.now.pipe(
       Effect.flatMap((now) =>

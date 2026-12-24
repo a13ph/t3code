@@ -9,6 +9,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -29,6 +30,7 @@ import {
   makeLocalAskReader,
   newestReplies,
   parseAskVerdict,
+  publishPendingAskVerdicts,
   readAskVerdict,
   readThreadAsk,
   recordAskVerdict,
@@ -410,6 +412,7 @@ const stubThreads = (
     readonly threadId: string;
     readonly messageId: string;
     readonly replyUpdatedAt: string;
+    readonly reader: string;
   }> = [];
   const source: AskReaderThreads = {
     load: (id) => {
@@ -437,6 +440,7 @@ const stubThreads = (
           ),
       ),
     storeVerdict: (verdict) => Effect.sync(() => void stored.push(verdict)),
+    publishPending: Effect.void,
     unreadThreads: Effect.succeed(unread.map((id) => ThreadId.make(id))),
   };
   return { source, stored };
@@ -452,9 +456,13 @@ describe("readThreadAsk", () => {
     Effect.gen(function* () {
       const reader = backend("local", "ASK");
       const flagged = stubThreads({ [threadId]: { ruleAsks: true, replies } });
-      expect(yield* readThreadAsk(flagged.source, [reader.reader], threadId)).toBe("skipped");
+      expect(yield* readThreadAsk(flagged.source, [reader.reader], threadId)).toEqual({
+        _tag: "skipped",
+      });
       const busy = stubThreads({ [threadId]: { busy: true, replies } });
-      expect(yield* readThreadAsk(busy.source, [reader.reader], threadId)).toBe("skipped");
+      expect(yield* readThreadAsk(busy.source, [reader.reader], threadId)).toEqual({
+        _tag: "skipped",
+      });
       expect(reader.calls).toEqual([]);
     }),
   );
@@ -463,10 +471,14 @@ describe("readThreadAsk", () => {
     Effect.gen(function* () {
       const reader = backend("local", "ASK\tPress Send now");
       const fresh = stubThreads({ [threadId]: { replies, verdicts: ["newest@newest-v1"] } });
-      expect(yield* readThreadAsk(fresh.source, [reader.reader], threadId)).toBe("skipped");
+      expect(yield* readThreadAsk(fresh.source, [reader.reader], threadId)).toEqual({
+        _tag: "skipped",
+      });
       expect(reader.calls).toEqual([]);
       const stale = stubThreads({ [threadId]: { replies, verdicts: ["newest@newest-v0"] } });
-      expect(yield* readThreadAsk(stale.source, [reader.reader], threadId)).toBe("stored");
+      expect(yield* readThreadAsk(stale.source, [reader.reader], threadId)).toEqual({
+        _tag: "stored",
+      });
       expect(reader.calls).toEqual([
         "Thread title: Ship it\n\nReply 1:\nDone.\n\n---\n\nReply 2:\nPress Send now.",
       ]);
@@ -490,7 +502,7 @@ describe("readThreadAsk", () => {
         [backend("local", null).reader, backend("claude", null).reader],
         threadId,
       );
-      expect(outcome).toBe("unread");
+      expect(outcome).toMatchObject({ _tag: "failed", unreachable: false });
       expect(stored).toEqual([]);
     }),
   );
@@ -499,9 +511,15 @@ describe("readThreadAsk", () => {
     Effect.gen(function* () {
       const { source } = stubThreads({ [threadId]: { replies } });
       const down = [backend("local", unreachable).reader, backend("claude", unreachable).reader];
-      expect(yield* readThreadAsk(source, down, threadId)).toBe("unreachable");
+      expect(yield* readThreadAsk(source, down, threadId)).toMatchObject({
+        _tag: "failed",
+        unreachable: true,
+      });
       const mixed = [backend("local", unreachable).reader, backend("claude", null).reader];
-      expect(yield* readThreadAsk(source, mixed, threadId)).toBe("unread");
+      expect(yield* readThreadAsk(source, mixed, threadId)).toMatchObject({
+        _tag: "failed",
+        unreachable: false,
+      });
     }),
   );
 });
@@ -614,6 +632,165 @@ describe("runAskReader", () => {
     }).pipe(Effect.scoped),
   );
 
+  /** Fails each read, recording its text; `failure` picks the error by that text. */
+  const failing = (
+    reads: Queue.Queue<string>,
+    failure: (user: string) => { readonly unreachable?: boolean } | null,
+  ): AskReaderBackend => ({
+    name: "local",
+    read: ({ user }) =>
+      Queue.offer(reads, user.slice(user.lastIndexOf("\n") + 1)).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            const failed = failure(user);
+            return failed === null
+              ? Effect.succeed("NONE\t-")
+              : Effect.fail(new AskReaderError({ message: "failed", ...failed }));
+          }),
+        ),
+      ),
+  });
+  const reply = (id: string) => ({ replies: [{ id, text: id }] });
+
+  it.effect("starts with another thread after a pause", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<string>();
+      const { source } = stubThreads({ a: reply("a"), b: reply("b") }, ["a", "b"]);
+      const down = failing(reads, () => ({ unreachable: true }));
+      yield* runAskReader({ threads: source, backends: [down], turnEnds: Stream.never });
+      expect(yield* Queue.take(reads)).toBe("a");
+      yield* TestClock.adjust("10 minutes");
+      expect(yield* Queue.take(reads)).toBe("b");
+      expect(yield* Queue.size(reads)).toBe(0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("reads a new reply at once although the older one failed", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<string>();
+      const byId = { chat: reply("old") };
+      const { source } = stubThreads(byId, ["chat"]);
+      const turnEnds = yield* Queue.unbounded<ThreadId>();
+      yield* runAskReader({
+        threads: source,
+        backends: [failing(reads, () => ({}))],
+        turnEnds: Stream.fromQueue(turnEnds),
+      });
+      expect(yield* Queue.take(reads)).toBe("old");
+      byId.chat = reply("new");
+      yield* Queue.offer(turnEnds, ThreadId.make("chat"));
+      expect(yield* Queue.take(reads)).toBe("new");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("counts a reply as asking after three failed reads", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<string>();
+      const { source, stored } = stubThreads({ bad: reply("bad") }, ["bad"]);
+      const picky = failing(reads, () => ({}));
+      yield* runAskReader({ threads: source, backends: [picky], turnEnds: Stream.never });
+      yield* Queue.take(reads);
+      yield* TestClock.adjust("10 minutes");
+      yield* Queue.take(reads);
+      expect(stored).toEqual([]);
+      yield* TestClock.adjust("20 minutes");
+      yield* Queue.take(reads);
+      yield* TestClock.adjust("1 minute");
+      expect(stored).toMatchObject([{ messageId: "bad", asks: true, reader: "none" }]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("never counts a reply as asking while no backend can be reached", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<string>();
+      const { source, stored } = stubThreads({ chat: reply("chat") }, ["chat"]);
+      const down = failing(reads, () => ({ unreachable: true }));
+      yield* runAskReader({ threads: source, backends: [down], turnEnds: Stream.never });
+      yield* TestClock.adjust("6 hours");
+      expect(yield* Queue.size(reads)).toBeGreaterThan(3);
+      expect(stored).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("pauses on three threads failing in a row and flags none of them", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<string>();
+      const ids = ["a", "b", "c", "d"];
+      const byId = Object.fromEntries(ids.map((id) => [id, reply(id)]));
+      const { source, stored } = stubThreads(byId, ids);
+      let outage = true;
+      const flaky = failing(reads, () => (outage ? {} : null));
+      yield* runAskReader({ threads: source, backends: [flaky], turnEnds: Stream.never });
+      expect(yield* Queue.take(reads)).toBe("a");
+      expect(yield* Queue.take(reads)).toBe("b");
+      expect(yield* Queue.take(reads)).toBe("c");
+      yield* TestClock.adjust("9 minutes");
+      expect(yield* Queue.size(reads)).toBe(0);
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Queue.take(reads)).toBe("d");
+      yield* TestClock.adjust("12 hours");
+      expect(stored).toEqual([]);
+      outage = false;
+      yield* TestClock.adjust("3 hours");
+      expect(stored.map((verdict) => verdict.reader)).toEqual(ids.map(() => "local"));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("flags three replies that always fail once other reads succeed between", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<string>();
+      const bad = ["a", "b", "c"];
+      const byId: Record<string, StubThread> = Object.fromEntries(
+        [...bad, "good"].map((id) => [id, reply(id)]),
+      );
+      const { source, stored } = stubThreads(byId, [...bad, "good"]);
+      const picky = failing(reads, (user) => (/good\d*$/u.test(user) ? null : {}));
+      yield* runAskReader({ threads: source, backends: [picky], turnEnds: Stream.never });
+      for (const round of [1, 2, 3, 4, 5, 6]) {
+        yield* TestClock.adjust("2 hours");
+        byId.good = reply(`good${round}`);
+      }
+      const flagged = stored.filter((verdict) => verdict.reader === "none");
+      expect(flagged.map((verdict) => verdict.threadId).toSorted()).toEqual(bad);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("pauses all reads when a verdict cannot be stored", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<string>();
+      const { source } = stubThreads({ a: reply("a"), b: reply("b") }, ["a", "b"]);
+      const full = new AskReaderError({ message: "disk full" });
+      yield* runAskReader({
+        threads: { ...source, storeVerdict: () => Effect.fail(full) },
+        backends: [failing(reads, () => null)],
+        turnEnds: Stream.never,
+      });
+      expect(yield* Queue.take(reads)).toBe("a");
+      yield* TestClock.adjust("9 minutes");
+      expect(yield* Queue.size(reads)).toBe(0);
+      yield* TestClock.adjust("6 hours");
+      // One read a pause, and the pause grows to an hour.
+      expect(yield* Queue.size(reads)).toBeLessThan(9);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps reading after a read is interrupted from inside", () =>
+    Effect.gen(function* () {
+      const { source } = stubThreads({ a: reply("a"), b: reply("b") }, ["a", "b"]);
+      const watched = storedOnce(source);
+      const cut: AskReaderBackend = {
+        name: "local",
+        read: ({ user }) => (user.endsWith("a") ? Effect.interrupt : Effect.succeed("ASK")),
+      };
+      yield* runAskReader({
+        threads: watched.source,
+        backends: [cut],
+        turnEnds: Stream.never,
+      });
+      expect(yield* Deferred.await(watched.done)).toBe("b");
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("backs off only the thread whose read fails, and reads the others", () =>
     Effect.gen(function* () {
       const reads = yield* Queue.unbounded<string>();
@@ -659,6 +836,25 @@ describe("runAskReader", () => {
         turnEnds: Stream.make(ThreadId.make("ended")),
       });
       expect(yield* Deferred.await(watched.done)).toBe("ended");
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("makeLocalAskReader timeout", () => {
+  it.effect("counts a slow answer against its thread, not as unreachable", () =>
+    Effect.gen(function* () {
+      const slow = makeLocalAskReader({
+        http: HttpClient.make(() => Effect.never),
+        baseUrl: "http://127.0.0.1:8080/v1",
+        model: "local-model",
+        noThinking: false,
+        connects: () => Effect.succeed(true),
+      });
+      const reading = yield* slow.read(input).pipe(Effect.flip, Effect.forkScoped);
+      yield* TestClock.adjust("61 seconds");
+      const error = yield* Fiber.join(reading);
+      expect(error.message).toBe("The local reader timed out.");
+      expect(error.unreachable).toBeUndefined();
     }).pipe(Effect.scoped),
   );
 });
@@ -716,6 +912,46 @@ describe("recordAskVerdict", () => {
       const refused = new AskReaderError({ message: "dispatch refused" });
       yield* recordAskVerdict(sql, () => Effect.fail(refused))(verdict);
       expect(yield* storedIds).toEqual(["reply"]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("publishes a verdict again until it succeeds, while its reply is unchanged", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureAskVerdictsTable(sql);
+      yield* sql`
+        CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, updated_at TEXT)
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+        VALUES ('reply', 'reply-v1'), ('changed', 'changed-v2'), ('gone', 'gone-v1')
+      `;
+      yield* sql`
+        CREATE TABLE orchestration_v2_projection_threads (
+          thread_id TEXT, deleted_at TEXT, archived_at TEXT
+        )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads
+        VALUES (${threadId}, NULL, NULL), ('thread:deleted', 'deleted', NULL)
+      `;
+      const refused = new AskReaderError({ message: "dispatch refused" });
+      const record = recordAskVerdict(sql, () => Effect.fail(refused));
+      yield* record(verdict);
+      yield* record({ ...verdict, messageId: "changed", replyUpdatedAt: "changed-v1" });
+      yield* record({
+        ...verdict,
+        messageId: "gone",
+        threadId: ThreadId.make("thread:deleted"),
+        replyUpdatedAt: "gone-v1",
+      });
+      yield* publishPendingAskVerdicts(sql, () => Effect.fail(refused));
+      yield* TestClock.adjust("1 second");
+      const published: Array<string> = [];
+      const publish = (_id: ThreadId, key: string) => Effect.sync(() => published.push(key));
+      yield* publishPendingAskVerdicts(sql, publish);
+      yield* publishPendingAskVerdicts(sql, publish);
+      expect(published).toEqual(["reply:retry:1000"]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

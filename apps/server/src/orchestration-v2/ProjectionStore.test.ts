@@ -54,7 +54,12 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { readerAskVerdicts, storeAskVerdict, unreadAskThreadIds } from "./AskReader.ts";
+import {
+  awaitsAskReader,
+  readerAskVerdicts,
+  storeAskVerdict,
+  unreadAskThreadIds,
+} from "./AskReader.ts";
 import { ensureAskVerdictsTable } from "./latestReplyAsk.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
@@ -9739,9 +9744,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       return [sqlShell?.latestReplyAsks === true, memoryShell.latestReplyAsks === true];
     });
-    const unread = unreadAskThreadIds(sql, at(-3_600)).pipe(
-      Effect.map((threadIds) => threadIds.includes(threadId)),
-    );
+    const unread = Effect.gen(function* () {
+      const listed = (yield* unreadAskThreadIds(sql, at(-3_600))).includes(threadId);
+      assert.equal(yield* awaitsAskReader(sql, threadId), listed);
+      return listed;
+    });
     // Stored with the reply's updated_at as it is now, as the reader stores it.
     const verdict = Effect.fn("verdict")(function* (name: string, asks: boolean) {
       yield* ensureAskVerdictsTable(sql);
@@ -9761,7 +9768,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     const addMessage = (
       name: string,
       seconds: number,
-      message: { readonly role: "assistant" | "user"; readonly text: string },
+      message: {
+        readonly role: "assistant" | "user";
+        readonly text: string;
+        readonly createdBy?: "agent";
+      },
       updatedAt = at(seconds),
     ) =>
       projectionStore.apply({
@@ -9773,7 +9784,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         driver,
         occurredAt: updatedAt,
         payload: {
-          createdBy: message.role === "user" ? "user" : "agent",
+          createdBy: message.createdBy ?? (message.role === "user" ? "user" : "agent"),
           creationSource: message.role === "user" ? "web" : "provider",
           id: messageId(name),
           threadId,
@@ -9811,6 +9822,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.isFalse(yield* unread);
       yield* addMessage("run", 4, { role: "assistant", text: "Run these two lines in a shell." });
       assert.deepEqual(yield* flags, [false, false]);
+      assert.isTrue(yield* unread);
+      // A message an agent sent does not count as the user writing.
+      const wake = { role: "user", text: "A task ended.", createdBy: "agent" } as const;
+      yield* addMessage("wake", 4.2, wake);
       assert.isTrue(yield* unread);
       yield* verdict("run", true);
       assert.deepEqual(yield* flags, [true, true]);
