@@ -1,8 +1,19 @@
-import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
+import {
+  DEFAULT_HIGHLIGHTER_SETTINGS,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+  type AssistantCitation,
+} from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { expect, it } from "vite-plus/test";
 
-import { findCitationOf, findSectionNumber, quickAnswerEdit } from "./quickAnswers.ts";
+import {
+  findCitationOf,
+  findSectionNumber,
+  quickAnswerEdit,
+  quickAnswerLabel,
+} from "./quickAnswers.ts";
 
 const item: AssistantCitation = {
   version: 1,
@@ -32,6 +43,24 @@ it("changes a quick answer, takes it back, and leaves written comments alone", (
   for (const written of ["+ but only on web", "- not yet", "? how"]) {
     expect(answered(cite(written), "no")).toBeNull();
   }
+});
+
+it("writes and recognises the words the settings give an answer", () => {
+  const { actions: defaults } = DEFAULT_HIGHLIGHTER_SETTINGS;
+  const actions = {
+    ...defaults,
+    yes: { ...defaults.yes, comment: "sure", synonyms: ["fine"] },
+  };
+  const edit = (comment: string, answer: "yes" | "no") =>
+    quickAnswerEdit(cite(comment), item, answer, actions)?.text;
+
+  expect(edit("-", "yes")).toBe(cite("sure"));
+  expect(edit("Fine", "no")).toBe(cite("-"));
+  expect(edit("fine", "yes")).toBe("");
+  // No longer a word of any answer, so it is the user's own comment.
+  expect(edit("ok", "no")).toBeUndefined();
+  const label = (answer: "yes" | "no") => quickAnswerLabel(answer, actions, () => "default");
+  expect([label("yes"), label("no")]).toEqual(["sure", "default"]);
 });
 
 it("finds the last citation of the same passage, whatever its comment", () => {

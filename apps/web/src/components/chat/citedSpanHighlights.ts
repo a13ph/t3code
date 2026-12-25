@@ -3,7 +3,11 @@ import {
   type CitedAssistantSpan,
   type QuickAnswer,
 } from "@t3tools/shared/assistantCitations";
-import type { AssistantCitation } from "@t3tools/contracts";
+import {
+  DEFAULT_HIGHLIGHTER_SETTINGS,
+  type AssistantCitation,
+  type QuickAnswerActions,
+} from "@t3tools/contracts";
 import { useState } from "react";
 import { resolveAssistantCitationRange } from "~/lib/assistantTextSelection";
 import { isElementOfAnyWindow } from "../../lib/ownerWindow";
@@ -38,14 +42,22 @@ const NO_CITED_SPANS: CitedSpansByMessage = new Map();
 export function useStableCitedSpans(
   entries: ReadonlyArray<TimelineEntry>,
   draftCitations = "",
+  actions: QuickAnswerActions = DEFAULT_HIGHLIGHTER_SETTINGS.actions,
 ): CitedSpansByMessage {
   const [state, setState] = useState<{
     readonly source: ReadonlyArray<TimelineEntry> | null;
     readonly draftCitations: string;
+    readonly actions: QuickAnswerActions;
     readonly signature: string;
     readonly value: CitedSpansByMessage;
-  }>({ source: null, draftCitations: "", signature: "", value: NO_CITED_SPANS });
-  if (state.source === entries && state.draftCitations === draftCitations) return state.value;
+  }>({ source: null, draftCitations: "", actions, signature: "", value: NO_CITED_SPANS });
+  if (
+    state.source === entries &&
+    state.draftCitations === draftCitations &&
+    state.actions === actions
+  ) {
+    return state.value;
+  }
   const texts = entries.flatMap((entry) =>
     entry.kind === "message" &&
     entry.message.role === "user" &&
@@ -56,12 +68,12 @@ export function useStableCitedSpans(
   if (draftCitations) texts.push(draftCitations);
   const signature = texts.join("\u0000");
   const value =
-    signature === state.signature
+    signature === state.signature && actions === state.actions
       ? state.value
       : texts.length === 0
         ? NO_CITED_SPANS
-        : collectCitedAssistantSpans(texts);
-  setState({ source: entries, draftCitations, signature, value });
+        : collectCitedAssistantSpans(texts, actions);
+  setState({ source: entries, draftCitations, actions, signature, value });
   return value;
 }
 

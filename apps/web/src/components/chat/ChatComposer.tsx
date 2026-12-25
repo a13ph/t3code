@@ -84,6 +84,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { findCitationOf, quickAnswerEdit } from "@t3tools/client-runtime/quick-answers";
+import { getClientSettings } from "../../hooks/useSettings";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import {
   detectPastedSecrets,
@@ -320,11 +321,7 @@ import { toastManager } from "../ui/toast";
 
 import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import {
-  assistantCitationLabel,
-  QUICK_ANSWER_COMMENTS,
-  type QuickAnswer,
-} from "@t3tools/shared/assistantCitations";
+import { assistantCitationLabel, type QuickAnswer } from "@t3tools/shared/assistantCitations";
 import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
 import { closeOpenPopups } from "../ui/open-popups";
@@ -4667,10 +4664,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           { ensureLeadingBoundary: true, citationCommentAnchor: sourceAnchor },
         ),
       answerAssistantText: (citation, answer) => {
-        const edit = quickAnswerEdit(promptRef.current, citation, answer);
+        const { actions } = getClientSettings().highlighter;
+        const edit = quickAnswerEdit(promptRef.current, citation, answer, actions);
         if (!edit) {
           return insertComposerTextStable(
-            formatAssistantCitationForComposer(citation, QUICK_ANSWER_COMMENTS[answer]),
+            formatAssistantCitationForComposer(citation, actions[answer].comment),
             "cursor",
             { ensureLeadingBoundary: true, focus: false },
           );

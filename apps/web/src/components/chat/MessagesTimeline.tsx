@@ -52,6 +52,7 @@ const EMPTY_RESPONDING_REQUEST_IDS: TimelineRowSharedState["respondingRequestIds
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
+import { highlighterStyle } from "../../lib/highlighterStyle";
 import { useStableCitedSpans } from "./citedSpanHighlights";
 import { QuickAnswerMarks } from "./QuickAnswerMarks";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
@@ -831,7 +832,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     revealedMessageId,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
-  const citedSpans = useStableCitedSpans(timelineEntries, draftCitations);
+  const highlighter = useClientSettings((settings) => settings.highlighter);
+  const citedSpans = useStableCitedSpans(timelineEntries, draftCitations, highlighter.actions);
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
@@ -1964,6 +1966,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           <TooltipScrollDismissArea
             ref={attachTimelineViewportElement}
             className="relative h-full min-h-0 @container-size"
+            style={highlighterStyle(highlighter)}
             data-assistant-citation-viewport="true"
             data-thread-find-key={listIdentityKey}
             data-timeline-loading={loading ? "true" : undefined}

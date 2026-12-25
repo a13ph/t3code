@@ -608,6 +608,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.citeOnSelection !== DEFAULT_UNIFIED_SETTINGS.citeOnSelection
       ? [gt`Cite on selection`]
       : []),
+    ...(!Equal.equals(settings.highlighter, DEFAULT_UNIFIED_SETTINGS.highlighter)
+      ? [gt`Highlighter`]
+      : []),
     ...(settings.sendShortcut !== DEFAULT_UNIFIED_SETTINGS.sendShortcut ? [gt`Send shortcut`] : []),
     ...(resizeImageAttachments !== DEFAULT_RESIZE_IMAGE_ATTACHMENTS
       ? [gt`Resize image attachments`]
@@ -757,6 +760,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       showSkillsInSlashMenu: DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu,
       composerRichTextEnabled: DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled,
       citeOnSelection: DEFAULT_UNIFIED_SETTINGS.citeOnSelection,
+      highlighter: DEFAULT_UNIFIED_SETTINGS.highlighter,
       sendShortcut: DEFAULT_UNIFIED_SETTINGS.sendShortcut,
       followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
       sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
