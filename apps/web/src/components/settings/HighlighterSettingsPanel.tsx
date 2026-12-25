@@ -12,7 +12,11 @@ import * as Equal from "effect/Equal";
 import { msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 
-import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import {
+  updateClientSettings,
+  useClientSettings,
+  useClientSettingsHydrated,
+} from "../../hooks/useSettings";
 import {
   highlightBackground,
   THEME_HIGHLIGHT_COLORS,
@@ -71,6 +75,7 @@ export function HighlighterSettingsPanel() {
   const gt = useGT();
   const m = useMessages();
   const setting = useSearchableSetting();
+  const hydrated = useClientSettingsHydrated();
   const highlighter = useClientSettings((settings) => settings.highlighter);
   const update = (patch: Partial<HighlighterSettings>) =>
     void updateClientSettings({ highlighter: { ...highlighter, ...patch } });
@@ -84,143 +89,146 @@ export function HighlighterSettingsPanel() {
   };
 
   return (
-    <SettingsPageContainer>
-      <SettingsSection
-        id="highlighter"
-        title={gt`Buttons`}
-        description={gt`Shown around a number, bullet or paragraph of a reply.`}
-      >
-        <SettingsRow
-          devicePreference
-          {...setting("highlighter-size")}
-          resetAction={
-            highlighter.size === DEFAULTS.size ? null : (
-              <SettingResetButton
-                ariaLabel={gt`Reset button size to default`}
-                onClick={() => update({ size: DEFAULTS.size })}
+    // A change saves the whole highlighter, so one made on the defaults would replace the saved one.
+    <div className="contents" inert={!hydrated}>
+      <SettingsPageContainer>
+        <SettingsSection
+          id="highlighter"
+          title={gt`Buttons`}
+          description={gt`Shown around a number, bullet or paragraph of a reply.`}
+        >
+          <SettingsRow
+            devicePreference
+            {...setting("highlighter-size")}
+            resetAction={
+              highlighter.size === DEFAULTS.size ? null : (
+                <SettingResetButton
+                  ariaLabel={gt`Reset button size to default`}
+                  onClick={() => update({ size: DEFAULTS.size })}
+                />
+              )
+            }
+            control={
+              <PercentSlider
+                id="highlighter-size-slider"
+                label={gt`Button size`}
+                value={highlighter.size}
+                min={MIN_HIGHLIGHTER_SIZE}
+                max={MAX_HIGHLIGHTER_SIZE}
+                onChange={(size) => update({ size })}
               />
-            )
-          }
-          control={
-            <PercentSlider
-              id="highlighter-size-slider"
-              label={gt`Button size`}
-              value={highlighter.size}
-              min={MIN_HIGHLIGHTER_SIZE}
-              max={MAX_HIGHLIGHTER_SIZE}
-              onChange={(size) => update({ size })}
-            />
-          }
-        />
-        {ACTION_ROWS.map(([answer, id]) => {
-          const place = m(PLACE_LABELS[answer]);
-          const { actions } = highlighter;
-          return (
-            <SettingsRow
-              key={answer}
-              devicePreference
-              {...setting(id)}
-              resetAction={
-                Equal.equals(actions[answer], DEFAULTS.actions[answer]) ? null : (
-                  <SettingResetButton
-                    ariaLabel={gt`Reset ${{ place }} button to default`}
-                    onClick={() => updateWords(answer, withDefaultQuickAnswer(actions, answer))}
+            }
+          />
+          {ACTION_ROWS.map(([answer, id]) => {
+            const place = m(PLACE_LABELS[answer]);
+            const { actions } = highlighter;
+            return (
+              <SettingsRow
+                key={answer}
+                devicePreference
+                {...setting(id)}
+                resetAction={
+                  Equal.equals(actions[answer], DEFAULTS.actions[answer]) ? null : (
+                    <SettingResetButton
+                      ariaLabel={gt`Reset ${{ place }} button to default`}
+                      onClick={() => updateWords(answer, withDefaultQuickAnswer(actions, answer))}
+                    />
+                  )
+                }
+                control={
+                  <Switch
+                    checked={actions[answer].shown}
+                    onCheckedChange={(checked) =>
+                      update({
+                        actions: {
+                          ...actions,
+                          [answer]: { ...actions[answer], shown: Boolean(checked) },
+                        },
+                      })
+                    }
+                    aria-label={gt`Show the ${{ place }} button`}
                   />
-                )
-              }
-              control={
-                <Switch
-                  checked={actions[answer].shown}
-                  onCheckedChange={(checked) =>
+                }
+              >
+                <ActionFields
+                  answer={answer}
+                  place={place}
+                  highlighter={highlighter}
+                  taken={(refused?.answer === answer ? refused.taken : []).filter(
+                    ({ word, owner }) => quickAnswerWordOwner(actions, answer, word) === owner,
+                  )}
+                  onChange={(next) => update({ actions: next })}
+                  onWordsChange={(edit) => updateWords(answer, edit)}
+                />
+              </SettingsRow>
+            );
+          })}
+        </SettingsSection>
+        <SettingsSection id="highlighter-highlights" title={gt`Highlights`}>
+          <SettingsRow
+            devicePreference
+            {...setting("highlighter-plain")}
+            description={gt`Cited text whose comment is not one of the actions.`}
+            resetAction={
+              highlighter.plainColor === DEFAULTS.plainColor &&
+              highlighter.plainStrength === DEFAULTS.plainStrength ? null : (
+                <SettingResetButton
+                  ariaLabel={gt`Reset plain highlight to default`}
+                  onClick={() =>
                     update({
-                      actions: {
-                        ...actions,
-                        [answer]: { ...actions[answer], shown: Boolean(checked) },
-                      },
+                      plainColor: DEFAULTS.plainColor,
+                      plainStrength: DEFAULTS.plainStrength,
                     })
                   }
-                  aria-label={gt`Show the ${{ place }} button`}
                 />
-              }
-            >
-              <ActionFields
-                answer={answer}
-                place={place}
-                highlighter={highlighter}
-                taken={(refused?.answer === answer ? refused.taken : []).filter(
-                  ({ word, owner }) => quickAnswerWordOwner(actions, answer, word) === owner,
-                )}
-                onChange={(next) => update({ actions: next })}
-                onWordsChange={(edit) => updateWords(answer, edit)}
-              />
-            </SettingsRow>
-          );
-        })}
-      </SettingsSection>
-      <SettingsSection id="highlighter-highlights" title={gt`Highlights`}>
-        <SettingsRow
-          devicePreference
-          {...setting("highlighter-plain")}
-          description={gt`Cited text whose comment is not one of the actions.`}
-          resetAction={
-            highlighter.plainColor === DEFAULTS.plainColor &&
-            highlighter.plainStrength === DEFAULTS.plainStrength ? null : (
-              <SettingResetButton
-                ariaLabel={gt`Reset plain highlight to default`}
-                onClick={() =>
-                  update({
-                    plainColor: DEFAULTS.plainColor,
-                    plainStrength: DEFAULTS.plainStrength,
-                  })
-                }
-              />
-            )
-          }
-          control={
-            <div className="flex w-full items-center gap-3 sm:w-auto">
-              <Sample highlighter={highlighter} kind="plain" />
-              <ColorButton
-                label={gt`Plain highlight color`}
-                kind="plain"
-                color={highlighter.plainColor}
-                onChange={(plainColor) => update({ plainColor })}
-              />
+              )
+            }
+            control={
+              <div className="flex w-full items-center gap-3 sm:w-auto">
+                <Sample highlighter={highlighter} kind="plain" />
+                <ColorButton
+                  label={gt`Plain highlight color`}
+                  kind="plain"
+                  color={highlighter.plainColor}
+                  onChange={(plainColor) => update({ plainColor })}
+                />
+                <PercentSlider
+                  id="highlighter-plain-strength"
+                  label={gt`Plain highlight strength`}
+                  value={highlighter.plainStrength}
+                  min={MIN_HIGHLIGHT_STRENGTH}
+                  max={MAX_HIGHLIGHT_STRENGTH}
+                  onChange={(plainStrength) => update({ plainStrength })}
+                />
+              </div>
+            }
+          />
+          <SettingsRow
+            devicePreference
+            {...setting("highlighter-strength")}
+            description={gt`How strongly the four action colors tint cited text.`}
+            resetAction={
+              highlighter.answerStrength === DEFAULTS.answerStrength ? null : (
+                <SettingResetButton
+                  ariaLabel={gt`Reset action highlight strength to default`}
+                  onClick={() => update({ answerStrength: DEFAULTS.answerStrength })}
+                />
+              )
+            }
+            control={
               <PercentSlider
-                id="highlighter-plain-strength"
-                label={gt`Plain highlight strength`}
-                value={highlighter.plainStrength}
+                id="highlighter-answer-strength"
+                label={gt`Action highlight strength`}
+                value={highlighter.answerStrength}
                 min={MIN_HIGHLIGHT_STRENGTH}
                 max={MAX_HIGHLIGHT_STRENGTH}
-                onChange={(plainStrength) => update({ plainStrength })}
+                onChange={(answerStrength) => update({ answerStrength })}
               />
-            </div>
-          }
-        />
-        <SettingsRow
-          devicePreference
-          {...setting("highlighter-strength")}
-          description={gt`How strongly the four action colors tint cited text.`}
-          resetAction={
-            highlighter.answerStrength === DEFAULTS.answerStrength ? null : (
-              <SettingResetButton
-                ariaLabel={gt`Reset action highlight strength to default`}
-                onClick={() => update({ answerStrength: DEFAULTS.answerStrength })}
-              />
-            )
-          }
-          control={
-            <PercentSlider
-              id="highlighter-answer-strength"
-              label={gt`Action highlight strength`}
-              value={highlighter.answerStrength}
-              min={MIN_HIGHLIGHT_STRENGTH}
-              max={MAX_HIGHLIGHT_STRENGTH}
-              onChange={(answerStrength) => update({ answerStrength })}
-            />
-          }
-        />
-      </SettingsSection>
-    </SettingsPageContainer>
+            }
+          />
+        </SettingsSection>
+      </SettingsPageContainer>
+    </div>
   );
 }
 
