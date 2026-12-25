@@ -110,10 +110,14 @@ function listMarker(item: HTMLElement, line: DOMRect): QuickAnswerMarker | null 
   const textLeft = item.getBoundingClientRect().left;
   const { top, bottom } = line;
   if (BULLET_STYLES.has(style.listStyleType)) {
-    // Blink's outside bullet: two thirds of the ascent plus 8px before the text, half as wide.
-    const offset = (measureContext.measureText("x").fontBoundingBoxAscent * 2) / 3;
-    const left = textLeft - offset - 7;
-    return { left, right: left + (offset + 1) / 2, top, bottom, textLeft };
+    // Blink's outside bullet, in whole device pixels: two thirds of the ascent plus 7 before the
+    // text, half as wide. The 7 does not grow with the display's scale or the zoom.
+    const scale = item.ownerDocument.defaultView?.devicePixelRatio ?? 1;
+    const ascent = Math.round(measureContext.measureText("x").fontBoundingBoxAscent * scale);
+    const offset = Math.trunc((ascent * 2) / 3);
+    const left = textLeft - (offset + 7) / scale;
+    const right = left + Math.trunc((offset + 1) / 2) / scale;
+    return { left, right, top, bottom, textLeft };
   }
   const value =
     list.tagName === "OL" ? (list as HTMLOListElement).start + [...list.children].indexOf(item) : 1;
