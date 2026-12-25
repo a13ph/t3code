@@ -11,7 +11,7 @@ export const THEME_HIGHLIGHT_COLORS: Readonly<Record<HighlightKind, string>> = {
   later: "var(--info)",
 };
 
-export function highlightColor(highlighter: HighlighterSettings, kind: HighlightKind): string {
+function highlightColor(highlighter: HighlighterSettings, kind: HighlightKind): string {
   const color = kind === "plain" ? highlighter.plainColor : highlighter.actions[kind].color;
   return color ?? THEME_HIGHLIGHT_COLORS[kind];
 }
