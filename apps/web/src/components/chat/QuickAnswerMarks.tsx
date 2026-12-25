@@ -1,10 +1,11 @@
 import { MessageId, type AssistantCitation, type ScopedThreadRef } from "@t3tools/contracts";
-import { QUICK_ANSWER_GLYPHS, QUICK_ANSWER_LABELS } from "@t3tools/client-runtime/quick-answers";
+import { quickAnswerLabel } from "@t3tools/client-runtime/quick-answers";
 import { QUICK_ANSWERS, type QuickAnswer } from "@t3tools/shared/assistantCitations";
 import { useGT, useMessages } from "gt-react";
 import { QuoteIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
+import { useClientSettings } from "../../hooks/useSettings";
 import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelection";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import {
@@ -22,8 +23,8 @@ const BLOCK_OPEN_DELAY_MS = 300;
 const CLOSE_DELAY_MS = 160;
 const TOUCH_SIZE = 112;
 const TOUCH_SLOP = 12;
-/** From a block's marker to the left end of its marks. */
-const BLOCK_REACH = 13;
+/** From a block's marker to the left end of its marks, which are `size` times as large. */
+const blockReach = (size: number) => 7 + 6 * size;
 /** The start of a block that opens its marks where there is no room beside it. */
 const BLOCK_START = 24;
 
@@ -56,12 +57,12 @@ interface OpenMarks {
 }
 
 /** Keeps a block's marks in the timeline: beside it if they fit, else over its start. */
-function placeMarker(marker: QuickAnswerMarker, viewport: HTMLElement) {
+function placeMarker(marker: QuickAnswerMarker, viewport: HTMLElement, size: number) {
   if (!marker.block || marker.row) return { marker, over: false };
   const edge = viewport.getBoundingClientRect();
-  const right = Math.max(0, edge.left + BLOCK_REACH + 2 - marker.left);
+  const right = Math.max(0, edge.left + blockReach(size) + 2 - marker.left);
   // A tall block can start above the timeline.
-  const down = Math.max(0, edge.top + 16 - marker.top);
+  const down = Math.max(0, edge.top + 6 + 10 * size - marker.top);
   return {
     marker: {
       ...marker,
@@ -93,19 +94,22 @@ function layoutRow({ left, right, top, bottom }: QuickAnswerMarker) {
 }
 
 /** The marks around the number or bullet, or beside the block, each sharing the area nearest to it. */
-function layoutMarks({ marker, touch, host: { visible } }: OpenMarks) {
+function layoutMarks({ marker, touch, host: { visible } }: OpenMarks, size: number) {
+  const touchSize = TOUCH_SIZE * size;
   if (marker.row && !touch) return layoutRow(marker);
   let x = (marker.left + marker.right) / 2;
   let y = (marker.top + marker.bottom) / 2;
   if (touch) {
-    const margin = TOUCH_SIZE / 2 + 4;
+    const margin = touchSize / 2 + 4;
     x = Math.max(visible.left + margin, Math.min(x, visible.right - margin));
     y = Math.max(visible.top + margin, Math.min(y, visible.bottom - margin));
   }
   // Clear of the digits, which are taller in a heading.
-  const rise = touch ? TOUCH_SIZE * 0.35 : Math.max(10, (marker.bottom - marker.top) / 2 - 1);
-  const reach = touch ? TOUCH_SIZE / 2 : rise + 13;
-  const left = touch ? x - reach : marker.left - (marker.block ? BLOCK_REACH : 16);
+  const rise = touch
+    ? touchSize * 0.35
+    : Math.max(10, (marker.bottom - marker.top) / 2 - 1) + 5 * (size - 1);
+  const reach = touch ? touchSize / 2 : rise + 8 + 5 * size;
+  const left = touch ? x - reach : marker.left - (marker.block ? blockReach(size) : 10 + 6 * size);
   const right = touch
     ? x + reach
     : marker.block
@@ -118,7 +122,11 @@ function layoutMarks({ marker, touch, host: { visible } }: OpenMarks) {
   const marks: Record<QuickAnswer, { x: number; y: number; area: string }> = {
     yes: { x, y: y - rise, area: `${center}, 0 0, ${width}px 0` },
     no: { x, y: y + rise, area: `${center}, 0 ${height}px, ${width}px ${height}px` },
-    explain: { x: touch ? x - rise : marker.left - 6, y, area: `${center}, 0 0, 0 ${height}px` },
+    explain: {
+      x: touch ? x - rise : marker.left - 3 - 3 * size,
+      y,
+      area: `${center}, 0 0, 0 ${height}px`,
+    },
     later: {
       x: touch ? x + rise : (marker.right + marker.textLeft) / 2,
       y,
@@ -126,12 +134,12 @@ function layoutMarks({ marker, touch, host: { visible } }: OpenMarks) {
     },
   };
   const cite = touch
-    ? { left: x - 22, top: y - 22, width: 44, height: 44 }
+    ? { left: x - 22 * size, top: y - 22 * size, width: 44 * size, height: 44 * size }
     : {
         left: marker.left,
-        top: y - rise + 4,
+        top: y - rise + 5 * size - 1,
         width: marker.right - marker.left,
-        height: rise * 2 - 8,
+        height: rise * 2 - 10 * size + 2,
       };
   return { box: { left, top, width, height }, marks, cite };
 }
@@ -191,6 +199,8 @@ export function QuickAnswerMarks({
   const gt = useGT();
   const m = useMessages();
   const view = useOwnerWindow();
+  const { actions, size: percent } = useClientSettings((settings) => settings.highlighter);
+  const size = percent / 100;
   const [open, setOpen] = useState<OpenMarks | null>(null);
   // The mark under a held button: the browser gives :hover to none but the one pressed.
   const [aim, setAim] = useState<string | undefined>(undefined);
@@ -219,14 +229,14 @@ export function QuickAnswerMarks({
     if (!isElementOfAnyWindow(event.target)) return null;
     const item = findQuickAnswerItem(event.target, event.clientY);
     if (!item) return null;
-    const marker = measureQuickAnswerMarker(item);
+    const marker = measureQuickAnswerMarker(item, size);
     if (marker?.block && viewport) {
       if (marker.row) {
         // Scrolled under the timeline's edge, the row has no place clear of text.
         const fits = slop > 0 || marker.top >= viewport.getBoundingClientRect().top;
         return fits ? { item, marker } : null;
       }
-      const { over } = placeMarker(marker, viewport);
+      const { over } = placeMarker(marker, viewport, size);
       const atStart =
         event.clientX <= marker.textLeft + BLOCK_START && event.clientY <= marker.bottom + slop;
       return atStart || (slop === 0 && !over) ? { item, marker } : null;
@@ -260,7 +270,7 @@ export function QuickAnswerMarks({
       block &&
       event.type !== "pointerleave" &&
       event.buttons === 0 &&
-      event.clientX >= block.left - 40 &&
+      event.clientX >= block.left - 40 * size &&
       event.clientX <= block.right &&
       event.clientY >= block.top - 12 &&
       event.clientY <= block.bottom
@@ -286,11 +296,11 @@ export function QuickAnswerMarks({
         clearTimer();
         if (!found.item.isConnected || !viewport) return;
         // Measured again: a streaming reply can move the item during the delay.
-        const marker = measureQuickAnswerMarker(found.item);
+        const marker = measureQuickAnswerMarker(found.item, size);
         if (marker && captureQuickAnswerItem(viewport, found.item)) {
           setOpen({
             item: found.item,
-            ...placeMarker(marker, viewport),
+            ...placeMarker(marker, viewport, size),
             host: findMarksHost(found.item, viewport, view, insetEnd),
             touch: false,
           });
@@ -381,7 +391,7 @@ export function QuickAnswerMarks({
       { source: captured.source, range: captured.range, viewport },
     );
   };
-  const { box, marks, cite } = layoutMarks(open);
+  const { box, marks, cite } = layoutMarks(open, size);
   const pick = (mark: string | undefined) => {
     const answer = QUICK_ANSWERS.find((known) => known === mark);
     if (answer) act((citation) => onAnswer(citation, answer));
@@ -417,32 +427,35 @@ export function QuickAnswerMarks({
         )
       }
     >
-      {QUICK_ANSWERS.map((answer) => (
+      {QUICK_ANSWERS.filter((answer) => actions[answer].shown).map((answer) => (
         <SharedTooltipTrigger
           key={answer}
-          label={m(QUICK_ANSWER_LABELS[answer])}
+          label={quickAnswerLabel(answer, actions, m)}
           className="pointer-events-none"
           render={
             <button
               type="button"
-              aria-label={m(QUICK_ANSWER_LABELS[answer])}
+              aria-label={quickAnswerLabel(answer, actions, m)}
               data-quick-answer={answer}
               data-aimed={aim === answer || undefined}
               className={cn(
                 "group absolute inset-0 cursor-pointer font-extrabold outline-none",
-                open.touch ? "text-xl" : "text-2xs",
                 MARK_COLORS[answer],
               )}
-              style={{ clipPath: `polygon(${marks[answer].area})` }}
+              style={{
+                clipPath: `polygon(${marks[answer].area})`,
+                fontSize: `calc(var(${open.touch ? "--text-xl" : "--text-2xs"}) * ${size})`,
+                ...(actions[answer].color ? { color: actions[answer].color } : {}),
+              }}
             />
           }
         >
           <span
             aria-hidden="true"
-            className="absolute -translate-1/2 leading-none transition-transform group-hover:scale-145 group-focus-visible:scale-145 group-data-aimed:scale-145"
+            className="absolute -translate-1/2 leading-none whitespace-nowrap transition-transform group-hover:scale-145 group-focus-visible:scale-145 group-data-aimed:scale-145"
             style={{ left: marks[answer].x - box.left, top: marks[answer].y - box.top }}
           >
-            {QUICK_ANSWER_GLYPHS[answer]}
+            {actions[answer].sign}
           </span>
         </SharedTooltipTrigger>
       ))}
@@ -462,7 +475,7 @@ export function QuickAnswerMarks({
         }
       >
         {open.touch || open.marker.block ? (
-          <QuoteIcon aria-hidden="true" className={open.touch ? "size-4" : "size-2"} />
+          <QuoteIcon aria-hidden="true" size={`${(open.touch ? 1 : 0.5) * size}rem`} />
         ) : null}
       </SharedTooltipTrigger>
     </div>,

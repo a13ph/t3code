@@ -11,7 +11,7 @@ import { normalizeProviderAccentColor } from "../../providerInstances";
 
 const FALLBACK_ACCENT_COLOR = "#2563eb";
 
-function ProviderCustomColorPanel(props: {
+export function CustomColorPanel(props: {
   readonly value: string;
   readonly onPreview: (value: string) => void;
   readonly onCommit: (value: string) => void;
@@ -152,7 +152,7 @@ function ProviderCustomColorPicker(props: {
         }
       />
       <PopoverPopup side="bottom" align="start" sideOffset={6} padding="none">
-        <ProviderCustomColorPanel
+        <CustomColorPanel
           value={normalized ?? FALLBACK_ACCENT_COLOR}
           onPreview={props.onPreview}
           onCommit={props.onCommit}

@@ -1,13 +1,15 @@
 import {
   draftCitationSources,
-  QUICK_ANSWER_GLYPHS,
   QUICK_ANSWER_LABELS,
   quickAnswerEdit,
 } from "@t3tools/client-runtime/quick-answers";
-import type { AssistantCitation, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  DEFAULT_HIGHLIGHTER_SETTINGS,
+  type AssistantCitation,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import {
   collectCitedAssistantSpans,
-  QUICK_ANSWER_COMMENTS,
   QUICK_ANSWERS,
   serializeAssistantCitation,
   withAssistantCitationComment,
@@ -45,6 +47,7 @@ import {
 } from "../../state/use-composer-drafts";
 import { useTimelineVisibleTurnItems } from "../../state/use-thread-detail";
 
+const { actions: ACTIONS } = DEFAULT_HIGHLIGHTER_SETTINGS;
 const PAD_SIZE = 168;
 const BUTTON_SIZE = 56;
 const PAD_MARGIN = 8;
@@ -170,7 +173,7 @@ export function QuickAnswerText(props: {
     if (edit) {
       insertComposerDraftText(draftKey, edit.text, { text, start: edit.start, end: edit.end });
     } else {
-      onCite?.({ ...citation, comment: QUICK_ANSWER_COMMENTS[picked] }, { focus: false });
+      onCite?.({ ...citation, comment: ACTIONS[picked].comment }, { focus: false });
     }
   };
 
@@ -316,7 +319,7 @@ function QuickAnswerPad(props: PadProps) {
                 className="font-t3-semibold text-2xl"
                 style={{ color: `rgb(${ANSWER_RGB[answer]})` }}
               >
-                {QUICK_ANSWER_GLYPHS[answer]}
+                {ACTIONS[answer].sign}
               </Text>
             </Pressable>
           ))}
