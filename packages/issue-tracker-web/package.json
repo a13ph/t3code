@@ -1,0 +1,23 @@
+{
+  "name": "@t3tools/issue-tracker-web",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server/redmine": "./src/server/redmine.ts",
+    "./server/trac": "./src/server/trac.ts"
+  },
+  "scripts": {
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "@t3tools/contracts": "workspace:*",
+    "@t3tools/source-control-core": "workspace:*",
+    "effect": "catalog:",
+    "parse5": "7.3.0"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

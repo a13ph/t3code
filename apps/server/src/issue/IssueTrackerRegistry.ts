@@ -41,6 +41,8 @@ export function fromTrackers(
 const STANDALONE_TRACKERS = new Map([
   [IssueTrackerKind.make("linear"), () => import("@t3tools/issue-tracker-linear/server/driver")],
   [IssueTrackerKind.make("jira"), () => import("@t3tools/issue-tracker-jira/server/driver")],
+  [IssueTrackerKind.make("redmine"), () => import("@t3tools/issue-tracker-web/server/redmine")],
+  [IssueTrackerKind.make("trac"), () => import("@t3tools/issue-tracker-web/server/trac")],
 ]);
 
 const make = Effect.gen(function* () {
