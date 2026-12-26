@@ -24,19 +24,39 @@ function withoutQuestions(text: string): string {
     .join(" ");
 }
 
+// One cache per run or folded turn. A later projection sees fresh text.
+export function makeReplyComparator() {
+  let statements: Map<string, ReadonlySet<string>> | undefined;
+  let fullText: Map<string, ReadonlySet<string>> | undefined;
+  const pairs = (text: string, includeQuestions: boolean) => {
+    const cache = includeQuestions ? (fullText ??= new Map()) : (statements ??= new Map());
+    const cached = cache.get(text);
+    if (cached !== undefined) return cached;
+    const value = wordPairs(includeQuestions ? text : withoutQuestions(text));
+    cache.set(text, value);
+    return value;
+  };
+  return (later: string, earlier: string, sameAsk: boolean) =>
+    replyTextRestates(later, earlier, sameAsk, pairs);
+}
+
 /**
  * Whether `later` replaces `earlier`: it carries 80% of `earlier`'s adjacent word pairs outside
  * questions, or, written for the same ask, 10% of them at half the length or more, as a reworded
  * lead-in after a refused call does.
  */
-export function replyTextRestates(later: string, earlier: string, sameAsk: boolean): boolean {
-  let earlierPairs = wordPairs(withoutQuestions(earlier));
-  let laterPairs = wordPairs(withoutQuestions(later));
-  if (earlierPairs.size === 0) {
-    earlierPairs = wordPairs(earlier);
-    laterPairs = wordPairs(later);
-  }
+export function replyTextRestates(
+  later: string,
+  earlier: string,
+  sameAsk: boolean,
+  pairs: (text: string, includeQuestions: boolean) => ReadonlySet<string> = (text, include) =>
+    wordPairs(include ? text : withoutQuestions(text)),
+): boolean {
+  let earlierPairs = pairs(earlier, false);
+  const includeQuestions = earlierPairs.size === 0;
+  if (includeQuestions) earlierPairs = pairs(earlier, true);
   if (earlierPairs.size === 0) return later.trim() === earlier.trim();
+  const laterPairs = pairs(later, includeQuestions);
   let shared = 0;
   for (const pair of earlierPairs) if (laterPairs.has(pair)) shared += 1;
   if (shared * 5 >= earlierPairs.size * 4) return true;
@@ -107,6 +127,8 @@ export function restatedFinalAnswers(
   for (const runReplies of runRepliesById(steps).values()) {
     const firstFinalIndex = runReplies.findIndex((reply) => reply.finalAnswer);
     if (firstFinalIndex < 0) continue;
+    if (runReplies.length < 2) continue;
+    const restates = makeReplyComparator();
     const inView: RunReply[] = [];
     for (let index = runReplies.length - 1; index >= firstFinalIndex; index -= 1) {
       const reply = runReplies[index]!;
@@ -114,7 +136,7 @@ export function restatedFinalAnswers(
       if (!reply.finalAnswer && !reply.sent && !isLast) continue;
       const copy = inView.find((later) =>
         // A sent report also folds as a refused question's lead-in, under the looser rule.
-        replyTextRestates(later.text, reply.text, reply.sent || later.sentBackIds.has(reply.id)),
+        restates(later.text, reply.text, reply.sent || later.sentBackIds.has(reply.id)),
       );
       if (copy === undefined) {
         if (reply.completed) inView.push(reply);

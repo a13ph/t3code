@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ReplyTimelineStep } from "./questionLeadIns.js";
 import { replacedReplyIds, restatedFinalAnswers, showUncopiedAnswers } from "./replacedReplies.js";
@@ -49,6 +49,18 @@ describe("restatedFinalAnswers", () => {
   const stopHook = { kind: "stop-hook" as const, runId: "run-1" };
   const userMessage = { kind: "user" as const, runId: "run-1" };
   const reworded = "Line four broke the parser, and two tests fail on the old fixture.";
+
+  it("reads each reply's words once however many replies it compares them with", () => {
+    const steps = Array.from({ length: 10 }, (_, index) =>
+      candidate(`r${index}`, "run-1", `Answer ${index} covers part ${index} alone.`, true),
+    );
+    // Splitting a text into word pairs lowercases it once.
+    const lowered = vi.spyOn(String.prototype, "toLowerCase");
+    restatedFinalAnswers(steps);
+    const reads = lowered.mock.calls.length;
+    lowered.mockRestore();
+    expect(reads).toBe(10);
+  });
 
   it("marks a final answer that a later reply of its run restates", () => {
     expect([

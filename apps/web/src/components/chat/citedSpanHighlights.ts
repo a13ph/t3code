@@ -157,13 +157,20 @@ export function observeCitedSpans(
       hover(null);
       return;
     }
-    const under = painted.flatMap((span) => {
+    // The first commented hit also establishes that the pointer is over a citation.
+    let hit = false;
+    for (const span of painted) {
+      if (!span.comments && (!onOpen || hit)) continue;
       const line = lineAt(span, event);
-      return line ? [{ span, line }] : [];
-    });
-    if (onOpen) root.style.cursor = under.length > 0 ? "pointer" : "";
-    const commented = under.find(({ span }) => span.comments.length > 0);
-    hover(commented?.span ?? null, commented?.line);
+      if (!line) continue;
+      hit = true;
+      if (!span.comments) continue;
+      if (onOpen) root.style.cursor = "pointer";
+      hover(span, line);
+      return;
+    }
+    if (onOpen) root.style.cursor = hit ? "pointer" : "";
+    hover(null);
   };
   const onPointerDown = (event: PointerEvent) => {
     hover(null);

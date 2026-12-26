@@ -1,5 +1,5 @@
 import type { TurnFoldReplyEntry } from "@t3tools/shared/turnFoldReplies";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { selectTurnFoldReplies } from "./foldReplies.js";
 import type { ReplyTimelineStep } from "./questionLeadIns.js";
@@ -31,6 +31,19 @@ describe("selectTurnFoldReplies", () => {
     });
     expect([...asked.retainedIds]).toEqual(["b", "request"]);
     expect([...asked.restatedIds]).toEqual(["a"]);
+  });
+
+  it("reads each reply's words once across a turn of refused questions", () => {
+    const steps = Array.from({ length: 6 }, (_, index) => [
+      reply(`r${index}`, `Answer ${index} covers part ${index} alone.`),
+      refused,
+    ]).flat();
+    // Splitting a text into word pairs lowercases it once.
+    const lowered = vi.spyOn(String.prototype, "toLowerCase");
+    select(...steps);
+    const reads = lowered.mock.calls.length;
+    lowered.mockRestore();
+    expect(reads).toBe(6);
   });
 
   it("keeps a refused question's lead-in when its copy is itself replaced", () => {

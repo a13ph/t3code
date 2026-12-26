@@ -8,7 +8,7 @@ import {
   refusedLeadInRetryIds,
   type ReplyTimelineStep,
 } from "./questionLeadIns.ts";
-import { replacedReplyIds, replyTextRestates } from "./replacedReplies.ts";
+import { makeReplyComparator, replacedReplyIds } from "./replacedReplies.ts";
 
 interface TurnFoldReplies {
   /** Replies, and the questions they led into, that stay in view when the turn folds. */
@@ -32,7 +32,8 @@ export function selectTurnFoldReplies(
   restatedFinals: ReadonlyMap<string, string>,
 ): TurnFoldReplies {
   const retainedIds = new Set(selectRetainedTurnFoldAssistantIds(replies));
-  for (const id of questionLeadInIds(steps)) retainedIds.add(id);
+  const restates = makeReplyComparator();
+  for (const id of questionLeadInIds(steps, restates)) retainedIds.add(id);
   const replacedIds = replacedReplyIds(steps);
 
   const terminal = replies[findTerminalTurnFoldAssistantIndex(replies)];
@@ -55,9 +56,7 @@ export function selectTurnFoldReplies(
       foldsWhenRestated || (finalAnswerIds.has(step.id) && !restatedFinals.has(step.id));
     const restated =
       showsUnlessRestated &&
-      inView.some((later) =>
-        replyTextRestates(later.text, step.text, retryIds?.has(later.id) ?? false),
-      );
+      inView.some((later) => restates(later.text, step.text, retryIds?.has(later.id) ?? false));
     if (retryIds !== undefined && !restated) retainedIds.add(step.id);
     if (foldsWhenRestated && restated && !retainedIds.has(step.id)) restatedIds.add(step.id);
     if (retainedIds.has(step.id) || step.id === terminalId || (showsUnlessRestated && !restated)) {

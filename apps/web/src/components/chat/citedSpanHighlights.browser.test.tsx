@@ -122,6 +122,62 @@ describe("observeCitedSpans", () => {
     expect(CSS.highlights.has(CITED_SPAN_HIGHLIGHT_NAME)).toBe(false);
   });
 
+  it("measures on a pointer move only the cited spans it still needs", () => {
+    const root = document.createElement("div");
+    root.style.cssText = "width: 600px; font: 16px/20px serif;";
+    root.innerHTML = `<p>Plan the deploy first. <strong>Then run the tests.</strong> Ask before the restart.</p>`;
+    document.body.append(root);
+    onTestFinished(() => root.remove());
+    const spans = collectCitedAssistantSpans([
+      `${cite("Plan the deploy first.")} ${cite("Then run the tests.", "all of them")}`,
+      cite("Ask before the restart.", "after tests"),
+    ]).get("response")!;
+    const stop = observeCitedSpans(root, spans, () => {});
+    onTestFinished(stop);
+    const measured = vi.spyOn(Range.prototype, "getClientRects");
+    onTestFinished(() => measured.mockRestore());
+    const moveTo = (clientX: number, clientY: number) =>
+      root.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY }));
+
+    // The shortest span is tried first; a comment under the pointer ends the search.
+    const strong = root.querySelector("strong")!.getBoundingClientRect();
+    moveTo(strong.left + strong.width / 2, strong.top + strong.height / 2);
+    expect(measured).toHaveBeenCalledTimes(1);
+
+    // Off the text, a span with no comment and nothing to open is never measured.
+    measured.mockClear();
+    moveTo(-10, -10);
+    expect(measured).toHaveBeenCalledTimes(2);
+  });
+
+  it("points at a cited span with no comment when it can be opened", () => {
+    const root = document.createElement("div");
+    root.style.cssText = "width: 600px; font: 16px/20px serif;";
+    root.innerHTML = `<p>${RESPONSE}</p>`;
+    document.body.append(root);
+    onTestFinished(() => root.remove());
+    const spans = collectCitedAssistantSpans([
+      `${cite("Plan the deploy first.")} ${cite("Then run the tests.", "all of them")}`,
+    ]).get("response")!;
+    const stop = observeCitedSpans(
+      root,
+      spans,
+      () => {},
+      () => {},
+    );
+    onTestFinished(stop);
+    const paragraph = root.querySelector("p")!.getBoundingClientRect();
+    const moveTo = (clientX: number) =>
+      root.dispatchEvent(
+        new PointerEvent("pointermove", { clientX, clientY: paragraph.top + paragraph.height / 2 }),
+      );
+
+    moveTo(paragraph.left + 5);
+    expect(root.style.cursor).toBe("pointer");
+    moveTo(paragraph.right - 5);
+    expect(root.style.cursor).toBe("");
+  });
+
   it("repaints a span after the response's markdown re-renders", async () => {
     const root = document.createElement("div");
     root.innerHTML = `<p>${RESPONSE}</p>`;
