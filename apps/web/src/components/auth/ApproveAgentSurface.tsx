@@ -145,7 +145,7 @@ export function ApproveAgentSurface() {
           title={gt`Connecting to T3 Connect`}
           description={gt`One moment while your account loads.`}
         />
-        <Spinner className="mt-6" size="lg" tone="muted" />
+        <Spinner wrapperClassName="mt-6" size="lg" tone="muted" />
       </StandalonePage>
     );
   }

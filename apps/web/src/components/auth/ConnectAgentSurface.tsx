@@ -236,7 +236,7 @@ export function McpConsent({
           title={gt`Checking the sign-in request`}
           description={gt`One moment while this environment verifies the agent's request.`}
         />
-        <Spinner className="mt-6" size="lg" tone="muted" />
+        <Spinner wrapperClassName="mt-6" size="lg" tone="muted" />
       </StandalonePage>
     );
   }

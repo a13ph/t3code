@@ -111,7 +111,7 @@ export function DesktopUpdateStatusIcon({
 }: {
   readonly downloadPercent?: number | null;
   readonly isCheckAnimating?: boolean;
-  readonly onCheckAnimationIteration?: AnimationEventHandler<SVGSVGElement>;
+  readonly onCheckAnimationIteration?: AnimationEventHandler<HTMLSpanElement>;
   readonly status: DesktopUpdateStatusIconState;
 }) {
   if (status === "available") return <DesktopUpdateAvailableIcon />;

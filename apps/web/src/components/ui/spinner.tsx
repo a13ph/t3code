@@ -1,11 +1,11 @@
 import { useGT } from "gt-react";
 import { LoaderCircleIcon } from "lucide-react";
 import { cva, type VariantProps } from "class-variance-authority";
-import { observeVisibleAnimation } from "~/lib/visibleAnimation";
+import { SpinBox } from "./spin-box";
 import { cn } from "~/lib/utils";
 
 // No default size: inside a Button the parent's svg rule sizes the glyph.
-const spinnerVariants = cva("motion-safe:visible-animate-spin", {
+const spinnerVariants = cva("", {
   variants: {
     size: {
       xs: "size-3",
@@ -21,21 +21,25 @@ const spinnerVariants = cva("motion-safe:visible-animate-spin", {
   defaultVariants: { tone: "current" },
 });
 
+// `className` styles the icon; `wrapperClassName` places the turning box around it.
 function Spinner({
   className,
+  wrapperClassName,
   size,
   tone,
   ...props
-}: React.ComponentPropsWithoutRef<typeof LoaderCircleIcon> & VariantProps<typeof spinnerVariants>) {
+}: React.ComponentPropsWithoutRef<typeof LoaderCircleIcon> &
+  VariantProps<typeof spinnerVariants> & { wrapperClassName?: string }) {
   const gt = useGT();
   return (
-    <LoaderCircleIcon
-      aria-label={gt`Loading`}
-      ref={observeVisibleAnimation}
-      className={cn(spinnerVariants({ size, tone }), className)}
-      role="status"
-      {...props}
-    />
+    <SpinBox className={wrapperClassName}>
+      <LoaderCircleIcon
+        aria-label={gt`Loading`}
+        className={cn(spinnerVariants({ size, tone }), className)}
+        role="status"
+        {...props}
+      />
+    </SpinBox>
   );
 }
 
