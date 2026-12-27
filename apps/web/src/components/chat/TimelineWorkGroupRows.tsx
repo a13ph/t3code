@@ -632,6 +632,11 @@ function LiveActivityContent({
   const gt = useGT();
   const showTrailingFailureMark =
     failed && iconName !== undefined && !toolIconAcceptsTint(toolIcon);
+  const text = (
+    <span className={cn("block truncate", highlighted && "text-foreground")} dir={dir}>
+      {label}
+    </span>
+  );
 
   return (
     <WorkLogRow
@@ -663,16 +668,18 @@ function LiveActivityContent({
         ) : null
       }
       label={
-        <span
-          className={cn(
-            "block truncate",
-            highlighted && "text-foreground",
-            active && "live-tool-shine",
-          )}
-          dir={dir}
-        >
-          {label}
-        </span>
+        active ? (
+          <span className="relative block overflow-hidden">
+            {text}
+            <ActivityShimmerOverlay>
+              <span className="block truncate" dir={dir}>
+                {label}
+              </span>
+            </ActivityShimmerOverlay>
+          </span>
+        ) : (
+          text
+        )
       }
       trailing={
         showTrailingFailureMark ? (
