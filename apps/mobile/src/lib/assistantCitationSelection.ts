@@ -1,7 +1,11 @@
 import { type M, mSource } from "gt-react-native";
 import { markdownMathRanges } from "@t3tools/shared/markdownMath";
 import { findSectionNumber } from "@t3tools/client-runtime/quick-answers";
-import { createAssistantTextSelector } from "@t3tools/shared/assistantCitations";
+import {
+  createAssistantTextSelector,
+  findAssistantCitationText,
+  type CitedAssistantSpan,
+} from "@t3tools/shared/assistantCitations";
 import {
   splitCodexArtifactTemplateMarkdown,
   renderCodexInlineDirectivesAsMarkdown,
@@ -153,6 +157,40 @@ function citationSegments(
           ]
         : [],
     );
+  });
+}
+
+/**
+ * The spans the view at `path` may show: without those the whole reply places in another view,
+ * whose words this one can hold too.
+ */
+export function citationsOfView(
+  markdown: string,
+  path: string,
+  spans: ReadonlyArray<CitedAssistantSpan>,
+  m: M = mSource,
+): ReadonlyArray<CitedAssistantSpan> {
+  // Only a fold or an artifact card splits a reply into views, and parsing a long one is slow.
+  if (!/<details\b|::artifact-template/i.test(markdown)) return spans;
+  const segments = citationSegments(markdown, undefined, undefined, m).filter(
+    (segment) => segment.text.trim().length > 0,
+  );
+  const index = segments.findIndex((segment) => segment.path === path);
+  if (segments.length < 2 || index === -1) return spans;
+  const normalize = (value: string) => value.replace(/\s+/g, " ");
+  const through = (count: number) =>
+    normalize(
+      segments
+        .slice(0, count)
+        .map((segment) => segment.text)
+        .join("\n"),
+    );
+  const whole = through(segments.length);
+  const end = through(index + 1).length;
+  const start = end - normalize(segments[index]!.text).length;
+  return spans.filter(({ citation }) => {
+    const match = findAssistantCitationText(whole, citation);
+    return !match || (match.start < end && match.end > start);
   });
 }
 

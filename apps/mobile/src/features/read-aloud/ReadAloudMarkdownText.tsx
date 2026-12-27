@@ -12,7 +12,7 @@ import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { SelectableMarkdownTextProps } from "../../native/SelectableMarkdownText.types";
 import { alertReadAloudError, useReadAloudHighlight } from "./ReadAloudButton";
 import { useReadAloudSettings } from "./useReadAloudSettings";
-import { followReadAloud } from "./readAloudFollow";
+import { followReadAloud, readAloudRect } from "./readAloudFollow";
 import { readAloudSelectionSource, readAloudTapSource } from "./readAloudTap";
 import { readAloudController } from "./playback";
 
@@ -84,7 +84,7 @@ export function ReadAloudMarkdownText(
       ]
     : (markdownProps.highlights ?? NO_HIGHLIGHTS);
   const onHighlightLayout = ({ highlights: rects }: HighlightLayoutEvent) => {
-    const target = rects.at(-1);
+    const target = readAloudRect(rects, markdownProps.highlights?.length ?? 0);
     if (!target) return;
     container.current?.measureInWindow((_x, y) =>
       followReadAloud(readAloud.id, { top: y + target.y, height: target.height }),
