@@ -45,7 +45,7 @@ export function makeReplyComparator() {
  * questions, or, written for the same ask, 10% of them at half the length or more, as a reworded
  * lead-in after a refused call does.
  */
-export function replyTextRestates(
+function replyTextRestates(
   later: string,
   earlier: string,
   sameAsk: boolean,
