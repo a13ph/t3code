@@ -16,6 +16,18 @@ export interface ReadAloudFeed {
   readonly scrollBy: (delta: number) => void;
 }
 
+/**
+ * The box of the text being read: the last highlight's, unless it is one of the `others` that come
+ * before read aloud's own and mark something else.
+ */
+export function readAloudRect<Rect extends { readonly index: number }>(
+  rects: ReadonlyArray<Rect>,
+  others: number,
+): Rect | undefined {
+  const last = rects.at(-1);
+  return last && last.index >= others ? last : undefined;
+}
+
 /** Which way the word read lies when it is outside the feed's visible area. */
 export type ReadAloudAway = "above" | "below";
 

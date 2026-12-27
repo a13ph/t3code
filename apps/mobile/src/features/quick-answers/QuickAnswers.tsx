@@ -34,10 +34,11 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
 import { assistantCitationDraftWithinLimit } from "../../lib/composerContext";
 import {
-  findShownCitation,
+  citedSpanHighlights,
   findTappedCodeBlock,
   findTappedQuickAnswerItem,
 } from "../../lib/quickAnswerItems";
+import { citationsOfView } from "../../lib/assistantCitationSelection";
 import { useStableCallback } from "../../lib/useStableCallback";
 import type { SelectableMarkdownTextProps } from "../../native/SelectableMarkdownText.types";
 import {
@@ -46,6 +47,7 @@ import {
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 import { useTimelineVisibleTurnItems } from "../../state/use-thread-detail";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 
 const { actions: ACTIONS } = DEFAULT_HIGHLIGHTER_SETTINGS;
 const PAD_SIZE = 168;
@@ -58,6 +60,12 @@ const ANSWER_RGB: Record<QuickAnswer, string> = {
   no: "251, 65, 74",
   explain: "245, 158, 11",
   later: "59, 130, 246",
+};
+const ANSWER_TINT: Record<QuickAnswer, string> = {
+  yes: `rgba(${ANSWER_RGB.yes}, 0.24)`,
+  no: `rgba(${ANSWER_RGB.no}, 0.24)`,
+  explain: `rgba(${ANSWER_RGB.explain}, 0.24)`,
+  later: `rgba(${ANSWER_RGB.later}, 0.24)`,
 };
 const MIDDLE = (PAD_SIZE - BUTTON_SIZE) / 2;
 const BUTTON_PLACES: Record<QuickAnswer, { left: number; top: number }> = {
@@ -76,7 +84,7 @@ const QuickAnswerContext = createContext<{
   readonly onCite: Cite | undefined;
 } | null>(null);
 
-/** Collects a thread's quick answers, sent and in the draft, for the replies below it. */
+/** Collects the passages a thread and its draft cite, for the replies below it. */
 export function QuickAnswerProvider(props: {
   readonly detailRef: ScopedThreadRef | null;
   readonly draftKey: string | null;
@@ -104,7 +112,7 @@ export const QuickAnswerSourceContext = createContext<
   | null
 >(null);
 
-/** Adds the tap on an item or block, and the colors of answered ones, to one markdown view. */
+/** Adds the tap on an item or block, and the colors of cited passages, to one markdown view. */
 export function QuickAnswerText(props: {
   readonly path: string;
   readonly textProps: SelectableMarkdownTextProps;
@@ -114,23 +122,24 @@ export function QuickAnswerText(props: {
   const m = useMessages();
   const answers = useContext(QuickAnswerContext);
   const source = useContext(QuickAnswerSourceContext);
+  const { themeVariables } = useAppearancePreferences();
   const [shown, setShown] = useState<RenderedTextChangeEvent | null>(null);
   const [pad, setPad] = useState<Pick<PadProps, "label" | "citation"> | null>(null);
   const [commenting, setCommenting] = useState<AssistantCitation | null>(null);
   const touchRef = useRef({ x: 0, y: 0 });
   const spans = source ? answers?.spans.get(source.messageId) : undefined;
-  const highlights = useMemo(
-    () =>
-      shown && spans
-        ? spans.flatMap(({ citation, answer }) => {
-            const range = answer && findShownCitation(shown.text, citation);
-            return range
-              ? [{ ...range, color: `rgba(${ANSWER_RGB[answer]}, 0.24)`, borderRadius: 4 }]
-              : [];
-          })
-        : undefined,
-    [shown, spans],
-  );
+  const replyMarkdown = source?.markdown;
+  const highlights = useMemo(() => {
+    if (!shown || !spans || replyMarkdown === undefined) return undefined;
+    // The theme's hex can carry an alpha of its own.
+    const muted = themeVariables["--color-foreground-muted"].slice(0, 7);
+    return citedSpanHighlights(shown, citationsOfView(replyMarkdown, path, spans, m), {
+      ...ANSWER_TINT,
+      // 40%, as on the web, and 20% where the tint covers the text.
+      plain: `${muted}66`,
+      plainBlock: `${muted}33`,
+    });
+  }, [shown, spans, replyMarkdown, path, m, themeVariables]);
   const openPad = (found: ReturnType<typeof findTappedCodeBlock>) => {
     if (!found || !source) return;
     void Haptics.selectionAsync();
