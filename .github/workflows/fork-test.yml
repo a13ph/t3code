@@ -1,0 +1,29 @@
+name: Fork tests
+
+# One short job: the cited-passage tests pass, and fail when a fix is undone.
+on:
+  push:
+    branches: ["ci/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  negative:
+    name: Tests catch each undone fix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+      - name: Run the tests with each fix undone
+        run: python3 -u fork/negative-check.py
