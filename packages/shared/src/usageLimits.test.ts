@@ -1267,6 +1267,22 @@ describe("/usage-limits", () => {
       accountId: "oss",
       creditId: "oss-credit",
     });
+
+    const offline = collectProviderUsageLimits(
+      selected.instanceId,
+      [selected],
+      hubs,
+      now,
+      null,
+      false,
+    );
+    expect(offline?.accounts.map((account) => account.id)).toEqual(
+      report?.accounts.map((account) => account.id),
+    );
+    for (const account of offline?.accounts ?? []) {
+      expect(account.resetCreditInput).toBeUndefined();
+      expect(account.limits.resetCredits).toBeUndefined();
+    }
   });
 
   it("keeps unidentified custom instances separate, filtering by driver", () => {

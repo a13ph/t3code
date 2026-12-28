@@ -473,7 +473,11 @@ function redeemableLimits(
   limits: ServerProviderUsageLimits,
 ): ServerProviderUsageLimits {
   const phase = presentation.connection?.phase;
-  if (phase === undefined || phase === "connected" || !limits.resetCredits) return limits;
+  return phase === undefined || phase === "connected" ? limits : withoutResetCredits(limits);
+}
+
+function withoutResetCredits(limits: ServerProviderUsageLimits): ServerProviderUsageLimits {
+  if (!limits.resetCredits) return limits;
   const { resetCredits: _cached, ...rest } = limits;
   return rest;
 }
@@ -1184,6 +1188,8 @@ export function collectProviderUsageLimits(
   sources: UsageLimitSourceSnapshots,
   now: number,
   model: string | null = null,
+  /** False while the environment that reported these, and would redeem, is not connected. */
+  connected = true,
 ): UsageLimitsReport | null {
   const selected = providers.find((provider) => provider.instanceId === instanceId);
   if (!selected) return null;
@@ -1330,9 +1336,13 @@ export function collectProviderUsageLimits(
   const withAnnouncedReset = announcedResets(sources);
   return {
     createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
-    accounts: accounts.map((account) => ({
+    accounts: accounts.map(({ resetCreditInput, ...account }) => ({
       ...account,
-      limits: withAnnouncedReset(account.driver, account.limits),
+      ...(connected && resetCreditInput ? { resetCreditInput } : {}),
+      limits: withAnnouncedReset(
+        account.driver,
+        connected ? account.limits : withoutResetCredits(account.limits),
+      ),
     })),
     notices,
   };

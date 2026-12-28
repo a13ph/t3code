@@ -22,6 +22,7 @@ const noLiveProvidersAtom = Atom.make<ReadonlyArray<ServerProvider> | null>(null
 export function useUsageLimitsPanel(input: {
   readonly environmentId: EnvironmentId;
   readonly providerEnvironmentId: EnvironmentId | undefined;
+  readonly connected: boolean;
   readonly threadKey: string;
   readonly panelKey: string | null;
   readonly providerInstanceId: ProviderInstanceId | null;
@@ -33,6 +34,7 @@ export function useUsageLimitsPanel(input: {
   const {
     environmentId,
     providerEnvironmentId,
+    connected,
     threadKey,
     panelKey,
     providerInstanceId,
@@ -71,6 +73,7 @@ export function useUsageLimitsPanel(input: {
           sources,
           activePanel.now,
           model,
+          connected,
         )
       : null;
   const banner =
