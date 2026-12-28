@@ -249,6 +249,8 @@ export type LimitPresentations = ReadonlyMap<
   EnvironmentId,
   {
     readonly entry: { readonly target: { readonly label: string } };
+    /** Absent where the reader is the server itself. */
+    readonly connection?: { readonly phase: string };
     readonly serverConfig: {
       readonly providers: readonly ServerProvider[];
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
@@ -462,6 +464,20 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
   }));
 }
 
+/**
+ * An environment that is not connected shows its cached reading. Its reset credits may
+ * be spent or expired by now, and it cannot redeem them, so they are left out.
+ */
+function redeemableLimits(
+  presentation: { readonly connection?: { readonly phase: string } },
+  limits: ServerProviderUsageLimits,
+): ServerProviderUsageLimits {
+  const phase = presentation.connection?.phase;
+  if (phase === undefined || phase === "connected" || !limits.resetCredits) return limits;
+  const { resetCredits: _cached, ...rest } = limits;
+  return rest;
+}
+
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
@@ -553,7 +569,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         environments: [{ environmentId, label }],
         sourceLabel: null,
         redeem: { environmentId, input: { instanceId: provider.instanceId } },
-        limits: provider.usageLimits,
+        limits: redeemableLimits(presentation, provider.usageLimits),
       });
     }
   }
@@ -565,6 +581,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         : source.label;
       for (const account of source.accounts) {
         if (limitsNotice(account.usageLimits) !== null) continue;
+        const limits = redeemableLimits(presentation, account.usageLimits);
         const resolved = resolveKey(account);
         // A resolved account already has an identity; its public key must stay distinct from others'.
         const hub = resolved ? `${environmentId}:${source.id}` : hubIdentity(environmentId, source);
@@ -578,17 +595,17 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           accentColor: undefined,
           environments: [],
           sourceLabel,
-          redeem: account.usageLimits.resetCredits?.nextCreditId
+          redeem: limits.resetCredits?.nextCreditId
             ? {
                 environmentId,
                 input: {
                   sourceId: source.id,
                   accountId: account.id,
-                  creditId: account.usageLimits.resetCredits.nextCreditId,
+                  creditId: limits.resetCredits.nextCreditId,
                 },
               }
             : null,
-          limits: account.usageLimits,
+          limits,
         });
       }
     }
