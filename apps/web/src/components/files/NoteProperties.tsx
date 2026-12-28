@@ -1,3 +1,4 @@
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { type FrontmatterProperty, propertyMarkdown } from "@t3tools/shared/markdownFrontmatter";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
@@ -34,6 +35,7 @@ function withOccurrenceKeys<A>(
 export function NoteProperties(props: {
   readonly properties: ReadonlyArray<FrontmatterProperty>;
   readonly noteLinks: NoteLinks;
+  readonly threadRef: ScopedThreadRef;
   readonly renderValue: (markdown: string) => ReactNode;
 }) {
   const gt = useGT();
@@ -78,7 +80,7 @@ export function NoteProperties(props: {
                   label={link.label || link.path}
                   href={link.path}
                   copyMarkdown={`[${(link.label || link.path).replace(/[\\[\]]/g, "\\$&")}](<${link.path}>)`}
-                  threadRef={undefined}
+                  threadRef={props.threadRef}
                   theme={resolvedTheme}
                 />
               ))}
