@@ -1402,9 +1402,7 @@ function deriveFoldRetainedAssistantEntryIds(
     // already written again stay folded meanwhile.
     const streaming = turnGroupIsStreaming(group);
     const written = streaming
-      ? group.entries.filter(
-          (entry) => entry.kind !== "message" || !entry.message.streaming,
-        )
+      ? group.entries.filter((entry) => entry.kind !== "message" || !entry.message.streaming)
       : group.entries;
     const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
     const wakeIndexes = new Set(group.wakeSegments.map((segment) => segment.startIndex));
