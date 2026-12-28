@@ -1599,3 +1599,6 @@ export function threadGroupDestinations(input: {
       machines.size > 1 ? input.environmentLabel(destination.projectRef.environmentId) : null,
   }));
 }
+
+/** Pointer travel in px before a press in the sidebar counts as a drag. */
+export const SIDEBAR_DRAG_DISTANCE = 6;

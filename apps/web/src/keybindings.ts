@@ -446,6 +446,16 @@ export function shortcutLabelForCommand(
   return shortcut ? formatShortcutLabel(shortcut, platform) : null;
 }
 
+/** The command's bound key without its modifiers, for a hint with no room for the chord. */
+export function shortcutKeyForCommand(
+  keybindings: ResolvedKeybindingsConfig,
+  command: KeybindingCommand,
+  platform = navigator.platform,
+): string | null {
+  const shortcut = findEffectiveShortcutForCommand(keybindings, command, { platform });
+  return shortcut ? formatShortcutKeyLabel(shortcut.key) : null;
+}
+
 export function threadJumpCommandForIndex(index: number): ThreadJumpKeybindingCommand | null {
   return THREAD_JUMP_KEYBINDING_COMMANDS[index] ?? null;
 }
