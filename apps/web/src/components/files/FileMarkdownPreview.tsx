@@ -69,6 +69,7 @@ export function FileMarkdownPreview(props: {
           <NoteProperties
             properties={properties}
             noteLinks={noteLinks}
+            threadRef={threadRef}
             renderValue={(text) => <ChatMarkdown text={text} {...markdownProps} />}
           />
         ) : null}

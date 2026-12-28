@@ -245,6 +245,30 @@ describe("FileMarkdownPreview note links", () => {
     expect(assets.asked).not.toContainEqual([ENVIRONMENT, "/home/u/vault/plan.png"]);
   });
 
+  it.each(["Up there", "Child one, renamed"])(
+    "follows the properties block link %s on a plain click",
+    async (label) => {
+      setup();
+      notes.backlinks = [
+        { path: "/home/u/vault/up.md", label: "Up there", mark: "", tone: "normal", tooltip: "" },
+      ];
+      const onFollowLink = vi.fn();
+      await using screen = await renderNote(onFollowLink);
+      const details = screen.container.querySelector<HTMLDetailsElement>("[data-note-properties]")!;
+      details.open = true;
+      await vi.waitFor(() => expect(chipLabels(details)).toContain(label));
+      const chips = [...details.querySelectorAll<HTMLElement>(".chat-markdown-file-link")];
+      chips.find((chip) => chip.textContent?.includes(label))!.click();
+      await vi.waitFor(() =>
+        expect(onFollowLink).toHaveBeenCalledWith(
+          label === "Up there" ? "up.md" : "child one.md",
+          undefined,
+          ENVIRONMENT,
+        ),
+      );
+    },
+  );
+
   it("lists the notes that link here in the properties summary and block", async () => {
     setup();
     notes.backlinks = [
