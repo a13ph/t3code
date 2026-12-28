@@ -300,7 +300,7 @@ export function clearQuestionAttachmentDraft(
  * ids that arrived. One the destination has no room for, or already holds a copy of, is
  * released. Thread chips stay behind: an answer restored with undo still references them.
  */
-export function moveDraftAttachments(
+function moveDraftAttachments(
   from: ComposerThreadTarget,
   to: ComposerThreadTarget,
   ids?: ReadonlySet<string>,
