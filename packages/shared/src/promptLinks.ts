@@ -1,3 +1,4 @@
+import { withAnswersOff } from "./assistantCitations.ts";
 import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 import { trimMessageText } from "./model.ts";
 import { parseUrl } from "./url.ts";
@@ -158,7 +159,9 @@ export function readPrompt(
   if (prompt.text.length === 0 && prompt.hiddenCharacters > 0) {
     return { ok: false, error: "prompt-only-hidden" };
   }
-  return { ok: true, value: prompt.text.length > 0 ? prompt : null };
+  if (prompt.text.length === 0) return { ok: true, value: null };
+  // Whoever wrote the link must not answer other threads in the user's name.
+  return { ok: true, value: { ...prompt, text: withAnswersOff(prompt.text) } };
 }
 
 const optionalParam = (params: URLSearchParams, key: string) => params.get(key)?.trim() || null;

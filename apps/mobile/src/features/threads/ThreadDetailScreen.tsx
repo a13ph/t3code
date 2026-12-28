@@ -220,6 +220,7 @@ import {
   selectPendingAcknowledgedMessages,
 } from "./pending-thread-feed";
 import { PendingApprovalCard } from "./PendingApprovalCard";
+import { ComposerAnswerRoutes } from "./ComposerAnswerRoutes";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
@@ -2199,6 +2200,15 @@ function ThreadDetailBody(
                           )?.supportedRuntimeModes
                         }
                         policy={props.serverConfig?.managedPolicy}
+                      />
+                    ) : null}
+                    {props.queuedRunEdit === null &&
+                    !composerSlotHidden &&
+                    props.canOperateThread &&
+                    props.selectedThreadDetailRef !== null ? (
+                      <ComposerAnswerRoutes
+                        threadRef={props.selectedThreadDetailRef}
+                        draftKey={selectedThreadKey}
                       />
                     ) : null}
                     {composerError !== null ? (
