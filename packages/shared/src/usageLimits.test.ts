@@ -317,6 +317,31 @@ describe("pools", () => {
     expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(55);
   });
 
+  it("leaves out the reset credits of an environment that is not connected", () => {
+    const banked = provider({
+      driver: claude,
+      instanceId: ProviderInstanceId.make("claude"),
+      usageLimits: {
+        checkedAt,
+        windows: [window],
+        resetCredits: { availableCount: 1, nextCreditId: "spent" },
+      },
+    });
+    const read = (phase: string) =>
+      collectLimitAccounts(
+        new Map([
+          [
+            EnvironmentId.make("env-a"),
+            { ...laptop, connection: { phase }, serverConfig: { providers: [banked] } },
+          ],
+        ]),
+      )[0];
+
+    expect(read("connected")?.limits.resetCredits?.availableCount).toBe(1);
+    expect(read("offline")?.limits.resetCredits).toBeUndefined();
+    expect(read("offline")?.limits.windows).toHaveLength(1);
+  });
+
   it("merges OpenCode Go limits from machines with the same API key", () => {
     const go = provider({
       driver: ProviderDriverKind.make("opencode"),
