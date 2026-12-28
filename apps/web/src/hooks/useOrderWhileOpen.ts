@@ -33,8 +33,16 @@ export function useOrderWhileOpen<T>(
   items: ReadonlyArray<T>,
   key: (item: T) => string,
   open: boolean,
+  /** A new value drops the held order, for a move the user made in the open list. */
+  resetKey: unknown = null,
 ): T[] {
   const [order, setOrder] = useState<ReadonlyArray<string> | null>(null);
+  const [heldResetKey, setHeldResetKey] = useState(resetKey);
+  if (heldResetKey !== resetKey) {
+    setHeldResetKey(resetKey);
+    setOrder(null);
+    return [...items];
+  }
   if (!open) {
     if (order !== null) setOrder(null);
     return [...items];
