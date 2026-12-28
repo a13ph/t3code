@@ -1749,6 +1749,8 @@ export default function ChatView(props: ChatViewProps) {
   } = useUsageLimitsPanel({
     environmentId,
     providerEnvironmentId,
+    connected:
+      (activeThread ? activeEnvironment : primaryEnvironment)?.connection.phase === "connected",
     threadKey: routeThreadKey,
     panelKey: usageLimitsKey,
     providerInstanceId: activeProviderInstanceId,
