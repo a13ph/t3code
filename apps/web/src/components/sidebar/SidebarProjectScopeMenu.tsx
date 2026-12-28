@@ -10,6 +10,7 @@ import { CheckIcon, FolderIcon, FolderPlusIcon, ListFilterIcon, SettingsIcon } f
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useReducer,
   useRef,
@@ -18,7 +19,11 @@ import {
 
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
-import { projectScopeJumpCommandForIndex, shortcutLabelForCommand } from "~/keybindings";
+import {
+  projectScopeJumpCommandForIndex,
+  shortcutKeyForCommand,
+  shortcutLabelForCommand,
+} from "~/keybindings";
 import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
 import { textDirection } from "~/textDirection";
 import { SidebarEnvironmentFilter } from "./SidebarEnvironmentFilter";
@@ -26,7 +31,11 @@ import { ProjectRowActions } from "../ProjectComboboxRow";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
-import { ADD_PROJECT_SCOPE_ITEM_VALUE, reduceSidebarProjectScopeMenuState } from "../Sidebar.logic";
+import {
+  ADD_PROJECT_SCOPE_ITEM_VALUE,
+  reduceSidebarProjectScopeMenuState,
+  SIDEBAR_DRAG_DISTANCE,
+} from "../Sidebar.logic";
 import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import { Button } from "../ui/button";
 import {
@@ -38,7 +47,7 @@ import {
   ComboboxTrigger,
 } from "../ui/combobox";
 import { Kbd } from "../ui/kbd";
-import { TooltipScrollDismissArea } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "../ui/tooltip";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 
 const ALL_PROJECTS_SCOPE_VALUE = "all";
@@ -159,6 +168,11 @@ export function SidebarProjectScopeMenu({
   // Pinning from a row keeps rows in place while the menu is open.
   const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent, manualProjectOrder);
   const draggedKeyRef = useRef<string | null>(null);
+  const pressPointRef = useRef({ x: 0, y: 0 });
+  // A click that slips onto the next row is not a drag.
+  const dragTravelled = (event: ReactPointerEvent) =>
+    Math.hypot(event.clientX - pressPointRef.current.x, event.clientY - pressPointRef.current.y) >=
+    SIDEBAR_DRAG_DISTANCE;
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   // Pinned projects sort ahead of the rest, so a row only moves within its own section.
   const movableOnto = (target: SidebarProjectSnapshot) => {
@@ -210,7 +224,8 @@ export function SidebarProjectScopeMenu({
           const command = projectScopeJumpCommandForIndex(index);
           const label = command ? shortcutLabelForCommand(keybindings, command) : null;
           // The row shows only the number, so a long chord never cuts off the name.
-          return label ? [[project.projectKey, { digit: String(index + 1), label }] as const] : [];
+          const digit = command ? shortcutKeyForCommand(keybindings, command) : null;
+          return label && digit ? [[project.projectKey, { digit, label }] as const] : [];
         }),
       )
     : EMPTY_LABEL_MAP;
@@ -467,14 +482,17 @@ export function SidebarProjectScopeMenu({
                 onPointerDown={(event) => {
                   if (project && event.pointerType === "mouse" && event.button === 0) {
                     draggedKeyRef.current = key;
+                    pressPointRef.current = { x: event.clientX, y: event.clientY };
                   }
                 }}
-                onPointerEnter={(event) => {
+                onPointerMove={(event) => {
                   if ((event.buttons & 1) === 0) draggedKeyRef.current = null;
-                  setDropTargetKey(project && movableOnto(project) ? key : null);
+                  const droppable = project && movableOnto(project) && dragTravelled(event);
+                  setDropTargetKey(droppable ? key : null);
                 }}
-                onPointerUp={() => {
-                  const dragged = project ? movableOnto(project) : null;
+                onPointerLeave={() => setDropTargetKey(null)}
+                onPointerUp={(event) => {
+                  const dragged = project && dragTravelled(event) ? movableOnto(project) : null;
                   draggedKeyRef.current = null;
                   setDropTargetKey(null);
                   if (project && dragged) onMoveProject(dragged, project);
@@ -501,9 +519,13 @@ export function SidebarProjectScopeMenu({
                   {label}
                 </span>
                 {jumpLabelByKey.has(key) ? (
-                  <Kbd className="shrink-0" title={jumpLabelByKey.get(key)!.label}>
-                    {jumpLabelByKey.get(key)!.digit}
-                  </Kbd>
+                  // Kbd takes no pointer events, so the tooltip sits on a wrapper.
+                  <Tooltip>
+                    <TooltipTrigger render={<span className="flex shrink-0" />}>
+                      <Kbd>{jumpLabelByKey.get(key)!.digit}</Kbd>
+                    </TooltipTrigger>
+                    <TooltipPopup>{jumpLabelByKey.get(key)!.label}</TooltipPopup>
+                  </Tooltip>
                 ) : null}
                 {project && showProjectEnvironments ? (
                   <ProjectEnvironmentBadge

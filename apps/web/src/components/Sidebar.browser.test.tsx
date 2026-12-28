@@ -376,6 +376,16 @@ describe("sidebar project filter order", () => {
     const before = rows();
     // The badge is the number alone.
     expect(before[0]).not.toContain("Ctrl");
+    await userEvent.hover(screen.getByText("1", { exact: true }));
+    await expect.element(screen.getByText("Ctrl+Alt+1")).toBeInTheDocument();
+    // A press that slips a few pixels onto the next row reorders nothing.
+    const [first, second] = document.querySelectorAll('[role="option"][data-project-row]');
+    const mouse = { bubbles: true, pointerType: "mouse", button: 0, buttons: 1, clientX: 10 };
+    second!.dispatchEvent(new PointerEvent("pointerdown", { ...mouse, clientY: 100 }));
+    first!.dispatchEvent(new PointerEvent("pointerup", { ...mouse, clientY: 97 }));
+    expect(getClientSettings().sidebarProjectSortOrder).toBe(
+      DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder,
+    );
     await userEvent.dragAndDrop(
       screen.getByRole("option", { name: /web/ }),
       screen.getByRole("option", { name: /api/ }),
