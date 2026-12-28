@@ -45,7 +45,7 @@ const ALL_PROJECTS_SCOPE_VALUE = "all";
 
 const EMPTY_PROJECT_GROUP_MAP: ReadonlyMap<string, SidebarProjectSnapshot> = new Map();
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
-const EMPTY_LABEL_MAP: ReadonlyMap<string, string> = new Map();
+const EMPTY_LABEL_MAP: ReadonlyMap<string, { digit: string; label: string }> = new Map();
 
 function identityKey(value: string) {
   return value;
@@ -80,6 +80,9 @@ export interface SidebarProjectScopeMenuProps {
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly onSetProjectScopeKeys: (keys: readonly string[]) => void;
   readonly onToggleProjectScopeKey: (key: string) => void;
+  /** Changes when the user rearranges projects, so the open list takes the new order. */
+  readonly manualProjectOrder: readonly string[] | null;
+  readonly onMoveProject: (dragged: SidebarProjectSnapshot, target: SidebarProjectSnapshot) => void;
   readonly onOpenProjectSettings: (projectGroup: SidebarProjectSnapshot) => void;
   readonly onOpenAddProject: () => void;
 }
@@ -101,6 +104,8 @@ export function SidebarProjectScopeMenu({
   keybindings,
   onSetProjectScopeKeys,
   onToggleProjectScopeKey,
+  manualProjectOrder,
+  onMoveProject,
   onOpenProjectSettings,
   onOpenAddProject,
 }: SidebarProjectScopeMenuProps) {
@@ -152,7 +157,14 @@ export function SidebarProjectScopeMenu({
     : EMPTY_PROJECT_GROUP_MAP;
 
   // Pinning from a row keeps rows in place while the menu is open.
-  const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent);
+  const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent, manualProjectOrder);
+  const draggedKeyRef = useRef<string | null>(null);
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  // Pinned projects sort ahead of the rest, so a row only moves within its own section.
+  const movableOnto = (target: SidebarProjectSnapshot) => {
+    const dragged = scopeGroups.find((group) => group.projectKey === draggedKeyRef.current);
+    return dragged && dragged !== target && dragged.pinned === target.pinned ? dragged : null;
+  };
 
   const projectScopeKeySet: ReadonlySet<string> = hasPopupContent
     ? new Set(projectScopeKeys)
@@ -192,12 +204,13 @@ export function SidebarProjectScopeMenu({
     ? shortcutLabelForCommand(keybindings, "thread.pin")
     : null;
 
-  const jumpLabelByKey: ReadonlyMap<string, string> = hasPopupContent
+  const jumpLabelByKey: ReadonlyMap<string, { digit: string; label: string }> = hasPopupContent
     ? new Map(
         scopeGroups.flatMap((project, index) => {
           const command = projectScopeJumpCommandForIndex(index);
           const label = command ? shortcutLabelForCommand(keybindings, command) : null;
-          return label ? [[project.projectKey, label] as const] : [];
+          // The row shows only the number, so a long chord never cuts off the name.
+          return label ? [[project.projectKey, { digit: String(index + 1), label }] as const] : [];
         }),
       )
     : EMPTY_LABEL_MAP;
@@ -449,6 +462,25 @@ export function SidebarProjectScopeMenu({
                 onContextMenu={(event) => {
                   if (project) handleProjectSettings(event, project);
                 }}
+                // Base UI cancels the press on a row, so native drag never starts here.
+                // Mouse only: a touch drag scrolls the list.
+                onPointerDown={(event) => {
+                  if (project && event.pointerType === "mouse" && event.button === 0) {
+                    draggedKeyRef.current = key;
+                  }
+                }}
+                onPointerEnter={(event) => {
+                  if ((event.buttons & 1) === 0) draggedKeyRef.current = null;
+                  setDropTargetKey(project && movableOnto(project) ? key : null);
+                }}
+                onPointerUp={() => {
+                  const dragged = project ? movableOnto(project) : null;
+                  draggedKeyRef.current = null;
+                  setDropTargetKey(null);
+                  if (project && dragged) onMoveProject(dragged, project);
+                }}
+                data-project-row={project ? key : undefined}
+                dropTarget={dropTargetKey === key}
               >
                 <ProjectScopeRowIcon isSelected={isSelected}>
                   {project ? (
@@ -469,7 +501,9 @@ export function SidebarProjectScopeMenu({
                   {label}
                 </span>
                 {jumpLabelByKey.has(key) ? (
-                  <Kbd className="shrink-0">{jumpLabelByKey.get(key)}</Kbd>
+                  <Kbd className="shrink-0" title={jumpLabelByKey.get(key)!.label}>
+                    {jumpLabelByKey.get(key)!.digit}
+                  </Kbd>
                 ) : null}
                 {project && showProjectEnvironments ? (
                   <ProjectEnvironmentBadge

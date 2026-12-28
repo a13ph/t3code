@@ -351,6 +351,41 @@ describe("sidebar project filter", () => {
   });
 });
 
+describe("sidebar project filter order", () => {
+  it("moves a dragged project in the open list and switches to manual order", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    const previousState = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(previousState, true));
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    vi.mocked(useProjects).mockReturnValue([project("api"), project("web")]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await userEvent.click(screen.getByRole("combobox", { name: /^Projects/ }));
+    const rows = () =>
+      [...document.querySelectorAll('[role="option"][data-project-row]')].map(
+        (row) => row.textContent ?? "",
+      );
+    await vi.waitFor(() => expect(rows()).toHaveLength(2));
+    const before = rows();
+    // The badge is the number alone.
+    expect(before[0]).not.toContain("Ctrl");
+    await userEvent.dragAndDrop(
+      screen.getByRole("option", { name: /web/ }),
+      screen.getByRole("option", { name: /api/ }),
+    );
+    await vi.waitFor(() => expect(rows()[0]).toContain("web"));
+    expect(getClientSettings().sidebarProjectSortOrder).toBe("manual");
+    expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
+  });
+});
+
 function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShell {
   return makeThreadFixture({
     environmentId: EnvironmentId.make("local"),

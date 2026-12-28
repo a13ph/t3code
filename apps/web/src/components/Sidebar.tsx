@@ -152,7 +152,7 @@ import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
-import { useClientSettings } from "../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import {
@@ -1444,6 +1444,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     setDraggedProjectKey(null);
   });
+  const projectOrder = useUiStateStore((store) => store.projectOrder);
+  // A drag in the project filter is a choice of order, so it also turns on manual sorting.
+  const moveProject = useStableCallback(
+    (dragged: SidebarProjectSnapshot, target: SidebarProjectSnapshot) => {
+      useUiStateStore
+        .getState()
+        .reorderProjects(
+          projectGroups,
+          projectGroups.indexOf(dragged),
+          projectGroups.indexOf(target),
+        );
+      if (!manualProjectOrder) void updateClientSettings({ sidebarProjectSortOrder: "manual" });
+    },
+  );
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
     const [entry] = buildSidebarProjectPickerEntries({
@@ -3932,6 +3946,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   keybindings={keybindings}
                   onSetProjectScopeKeys={setProjectScopeKeys}
                   onToggleProjectScopeKey={toggleProjectScopeKey}
+                  manualProjectOrder={manualProjectOrder ? projectOrder : null}
+                  onMoveProject={moveProject}
                   onOpenProjectSettings={openProjectSettings}
                   onOpenAddProject={openAddProjectCommandPalette}
                 />
