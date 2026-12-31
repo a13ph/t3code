@@ -371,7 +371,11 @@ export const make = Effect.gen(function* () {
       const answer = yield* get(operation, `/query?${params.toString()}`, saved);
       const items = parseQuery(answer.body, answer.base);
       if (items === null) return yield* web.unreadable(operation);
-      return { items, nextCursor: items.length === input.limit ? String(page + 1) : null };
+      // Trac answers a page past the last with an error, so only its own link leads to another.
+      const more = Html.all(Html.parsePage(answer.body), "link").some(
+        (link) => Html.attr(link, "rel") === "next",
+      );
+      return { items, nextCursor: more ? String(page + 1) : null };
     }),
 
     getIssue: Effect.fn("TracIssueTracker.getIssue")(function* (input) {

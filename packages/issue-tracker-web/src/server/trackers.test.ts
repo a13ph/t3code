@@ -165,6 +165,36 @@ it.effect("signs in to Trac once and reads its ticket list", () => {
   }).pipe(Effect.provide(site.layer));
 });
 
+it.effect("follows a Trac ticket list only as far as its next link", () => {
+  const row = `<tr><td class="id">#4</td><td class="summary">Fix the form</td>
+    <td class="status">new</td><td class="time">${when("2026-03-02T11:00:00.000Z")}</td>
+    <td class="changetime">${when("2026-03-02T14:04:00.000Z")}</td></tr>`;
+  const site = fake(TRAC, {
+    "GET /trac/proj/login": () =>
+      new Response("", { headers: cookies("trac_form_token=abc; Path=/") }),
+    "POST /trac/proj/login": () =>
+      new Response("", { status: 303, headers: cookies("trac_auth=xyz; Path=/") }),
+    // Two full pages; Trac answers the third with an error.
+    "GET /trac/proj/query": (url) => {
+      const page = Number(url.searchParams.get("page"));
+      if (page > 2) return new Response("", { status: 500 });
+      const next = page === 1 ? `<link rel="next" href="/trac/proj/query?page=2" />` : "";
+      return new Response(`<html><head>${next}</head><body><a href="/trac/proj/logout">out</a>
+        <div id="content"><table class="listing tickets"><tbody>${row}</tbody></table></div>
+        </body></html>`);
+    },
+  });
+  const input = { ...LIST_INPUT, host: "trac", scope: "proj", limit: 1 };
+  return Effect.gen(function* () {
+    const tracker = yield* Trac.make;
+    const first = yield* tracker.listIssues(input);
+    expect(first.nextCursor).toBe("2");
+    const second = yield* tracker.listIssues({ ...input, cursor: "2" });
+    expect(second.items).toHaveLength(1);
+    expect(second.nextCursor).toBeNull();
+  }).pipe(Effect.provide(site.layer));
+});
+
 it("reads ticket and issue links", () => {
   expect(Trac.parseTracTicketUrl(new URL("https://example.com/trac/proj/ticket/4"))).toEqual({
     host: "trac",
