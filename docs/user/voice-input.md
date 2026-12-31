@@ -52,21 +52,38 @@ or in the command palette. This arms only the open thread.
 Choose a transcription destination in Voice settings first.
 Use the regular microphone for **Raw audio**.
 
-Hold **Hold to speak** with the pointer or focus it and hold Space.
-Wait for **Release to send**, then speak. Releasing sends only the
-transcript. Your typed draft and its attachments stay in the composer.
-Pauses do nothing. Pressing during playback stops it.
+Hold **Hold to speak** with the pointer, or focus it and hold Space.
+The dictation shortcut (`mod+shift+d`) also holds to speak while voice
+mode is on. Wait for **Release to send**, then speak. Releasing sends
+only the transcript. Your typed draft and its attachments stay in the
+composer. Pauses do nothing. Pressing during playback stops it.
+
+A spoken message is sent like a typed one: it uses an armed `/clear`,
+and a Claude thread that would be compacted first is compacted first.
 
 Voice mode reads only the final answer to a voice message from this
-window. It uses your Read Aloud settings or the system voice.
+window. It uses your Read Aloud settings, or the system voice when
+Read Aloud is off. An approval or a question stops the voice, and the
+answer is read once you have decided.
 The microphone stays closed until the next press.
 
-If focus changes, another turn starts or a decision arrives, the
-recording stops and its transcript waits for **Send** or **Discard**.
-Use **Retry transcription** to recover a failed take, then review it.
-**End voice mode** or leaving the thread turns the mode off.
-Reopen voice mode in the same tab to recover a pending draft.
-Closing or reloading the tab loses unsent voice drafts.
+Once you let go, the words are sent when their transcript arrives, even
+if you switch windows or it takes a while. They wait for **Send** or
+**Discard** instead, and voice mode says why, when:
+
+- you switch windows while still holding
+- another turn starts, or an approval or a question arrives
+- you leave the thread or end voice mode
+- transcription takes five tries
+- the thread is not connected
+
+If the connection drops before a message is confirmed, voice mode says
+it may already have been sent. **Send** does not send it twice.
+
+**Discard** also gives up a recording that is still being transcribed.
+**End voice mode** or leaving the thread turns the mode off. A notice
+then names the thread your unsent words wait in, and **Open** takes you
+back to them. Closing or reloading the tab loses unsent voice drafts.
 
 ## Improve recognition and cleanup
 
