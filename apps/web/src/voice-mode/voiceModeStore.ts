@@ -70,9 +70,11 @@ function readShell(ref: ScopedThreadRef) {
   return appAtomRegistry.get(environmentThreadShells.quietThreadShellAtom(ref));
 }
 
-function blocked(ref: ScopedThreadRef) {
+function blocked(ref: ScopedThreadRef, completedRunId?: string) {
   const shell = readShell(ref);
   if (!shell || shell.hasPendingApprovals || shell.hasPendingUserInput) return true;
+  // Detail can finish this exact run before its shell catches up.
+  if (completedRunId && shell.latestRun?.runId === completedRunId) return false;
   return ["preparing", "queued", "starting", "running", "waiting"].includes(
     shell.latestRun?.status ?? "",
   );
@@ -203,7 +205,7 @@ function watchReply(live: Active, id: MessageId) {
         if (
           !reply ||
           !settings ||
-          blocked(ref) ||
+          blocked(ref, run.id) ||
           reading.status !== "idle" ||
           live.host.source()?.session.state.phase !== "idle"
         ) {

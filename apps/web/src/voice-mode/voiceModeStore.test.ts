@@ -389,3 +389,35 @@ it("keeps a take when a short word produced an empty transcript", async () => {
   expect(send).not.toHaveBeenCalled();
   mode.discardVoiceDraft(ref);
 });
+
+it("reads the matching completed run even if the shell still says it is running", async () => {
+  const press = mode.pressVoiceMode(ref)!;
+  await flush();
+  mode.releaseVoiceMode(ref, press);
+  await flush();
+  const id = send.mock.calls[0]![1];
+  emit("shell", shell("local"));
+  emit("rows", [
+    {
+      item: {
+        type: "assistant_message",
+        phase: "final_answer",
+        runId: "local",
+        messageId: "reply",
+        text: "done",
+      },
+    },
+  ]);
+  emit("detail", {
+    data: Option.some({ runs: [{ id: "local", userMessageId: id, status: "completed" }] }),
+  });
+  await flush();
+  emit("shell", shell("local", "completed"));
+  await flush();
+  expect(fixture.play).toHaveBeenCalledExactlyOnceWith(
+    "env:thread:reply",
+    "done",
+    expect.anything(),
+  );
+  expect(fixture.record).toHaveBeenCalledOnce();
+});
