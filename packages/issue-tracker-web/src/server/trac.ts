@@ -90,10 +90,19 @@ export function parseQuery(body: string, base: string): TrackerIssueSummary[] | 
   const table = Html.first(content, "table.tickets");
   if (table === undefined) return null;
   const items: TrackerIssueSummary[] = [];
-  for (const row of Html.all(Html.first(table, "tbody"), "tr")) {
+  const rows = Html.all(Html.first(table, "tbody"), "tr");
+  for (const row of rows) {
     const cell = (name: string) => Html.first(row, `td.${name}`);
-    // The single cell of "No tickets found".
-    if (cell("summary") === undefined) continue;
+    if (cell("summary") === undefined) {
+      // The empty query has one cell spanning the result columns.
+      const cells = Html.all(row, "td");
+      return rows.length === 1 &&
+        cells.length === 1 &&
+        cell("id") === undefined &&
+        Html.attr(cells[0], "colspan") !== undefined
+        ? []
+        : null;
+    }
     const key = /(\d+)/u.exec(Html.text(cell("id")))?.[1];
     const title = Html.text(cell("summary"));
     const status = Html.text(cell("status"));
