@@ -56,6 +56,7 @@ let releaseWatchers: (() => void) | null = null;
 let releaseDictation: (() => void) | null = null;
 let clock: ReturnType<typeof setInterval> | null = null;
 let lastDictation: VoiceModeDictation | null = null;
+let withdrawAutomaticSend: (() => void) | null = null;
 // The recording voice mode follows, which the composer stops owning once it shows another thread.
 let followed: { readonly session: VoiceInputSession; readonly ownerKey: string } | null = null;
 // The draft voice mode last started a recording for, known before that recording has a session.
@@ -78,6 +79,11 @@ function dispatch(event: VoiceModeEvent) {
   const current = host;
   const transition = transitionVoiceMode(state, event);
   state = transition.state;
+  if (state.phase !== "sending" && withdrawAutomaticSend) {
+    const withdraw = withdrawAutomaticSend;
+    withdrawAutomaticSend = null;
+    withdraw();
+  }
   if (state.phase !== "working" || !state.settled) {
     pendingReply?.abort();
     pendingReply = null;
@@ -369,9 +375,13 @@ function runEffect(effect: VoiceModeEffect, current: VoiceModeHost) {
       });
       return;
     }
-    case "submit":
+    case "submit": {
+      const recording = followed;
+      if (!recording || recording.ownerKey !== current.ownerKey()) return;
       current.submit();
+      withdrawAutomaticSend = recording.session.bindSubmissionWithdrawal(recording.ownerKey);
       return;
+    }
     case "cancel-listening": {
       // A first recording gets its session while it starts, after there was one to follow.
       const session = followed?.session ?? current.session();

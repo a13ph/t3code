@@ -89,3 +89,50 @@ it("reports an unconfirmed turn without telling the user to send twice", async (
     }),
   );
 });
+
+it("withdraws an automatic send on End without discarding the transcript", async () => {
+  let phase = "recording";
+  let level = 0;
+  let changed = () => {};
+  let sample = () => {};
+  const withdraw = vi.fn();
+  const cancel = vi.fn();
+  const session = {
+    ownerKey: "draft",
+    getSnapshot: () => ({
+      target: { ownerKey: "draft" },
+      state: { phase },
+      sendPending: phase === "transcribing",
+    }),
+    subscribe: (run: () => void) => {
+      changed = run;
+      return () => {};
+    },
+    subscribeLevel: (run: () => void) => {
+      sample = run;
+      return () => {};
+    },
+    getLevelHistory: () => [level],
+    getActivity: () => ({ preview: null }),
+    bindSubmissionWithdrawal: () => withdraw,
+    cancel,
+  } as unknown as VoiceInputSession;
+  using _host = mount(session, () => {
+    phase = "transcribing";
+    changed();
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  sample();
+  level = 0.5;
+  sample();
+  await vi.advanceTimersByTimeAsync(300);
+  sample();
+  level = 0;
+  sample();
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(phase).toBe("transcribing");
+  expect(withdraw).not.toHaveBeenCalled();
+  disableVoiceMode();
+  expect(withdraw).toHaveBeenCalledOnce();
+  expect(cancel).not.toHaveBeenCalled();
+});
