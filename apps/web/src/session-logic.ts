@@ -558,6 +558,23 @@ export interface TimelineEntriesProjection {
   readonly entries: TimelineEntry[];
 }
 
+const citationsByTimeline = new WeakMap<ReadonlyArray<TimelineEntry>, readonly string[]>();
+
+/** Only user messages contribute citations, so streamed work can reuse the same texts. */
+export function timelineCitationTexts(entries: ReadonlyArray<TimelineEntry>): readonly string[] {
+  const cached = citationsByTimeline.get(entries);
+  if (cached) return cached;
+  const texts = entries.flatMap((entry) =>
+    entry.kind === "message" &&
+    entry.message.role === "user" &&
+    entry.message.text.includes("t3-citation:")
+      ? [entry.message.text]
+      : [],
+  );
+  citationsByTimeline.set(entries, texts);
+  return texts;
+}
+
 export function deriveTimelineEntriesFromVisibleTurnItems(
   input: TimelineEntriesInput,
   reusableWorkEntries?: ReadonlyMap<OrchestrationV2ProjectedTurnItem, WorkLogEntry>,
@@ -1102,6 +1119,16 @@ function reuseTimelineEntries(
       }),
     );
   }
+  // Existing user messages never change in place. Only appended rows can add one.
+  const sent = citationsByTimeline.get(previous.entries);
+  if (
+    sent &&
+    (!appended ||
+      !entries
+        .slice(previous.entries.length)
+        .some((entry) => entry.kind === "message" && entry.message.role === "user"))
+  )
+    citationsByTimeline.set(entries, sent);
   return entries;
 }
 

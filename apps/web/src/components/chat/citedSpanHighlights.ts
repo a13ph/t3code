@@ -11,7 +11,7 @@ import {
 import { useState } from "react";
 import { resolveAssistantCitationRange } from "~/lib/assistantTextSelection";
 import { isElementOfAnyWindow } from "../../lib/ownerWindow";
-import type { TimelineEntry } from "../../session-logic";
+import { timelineCitationTexts, type TimelineEntry } from "../../session-logic";
 
 export const CITED_SPAN_HIGHLIGHT_NAME = "t3-assistant-cited";
 export const quickAnswerHighlightName = (answer: QuickAnswer) =>
@@ -44,36 +44,27 @@ export function useStableCitedSpans(
   draftCitations = "",
   actions: QuickAnswerActions = DEFAULT_HIGHLIGHTER_SETTINGS.actions,
 ): CitedSpansByMessage {
+  const sent = timelineCitationTexts(entries);
   const [state, setState] = useState<{
-    readonly source: ReadonlyArray<TimelineEntry> | null;
+    readonly sent: readonly string[];
     readonly draftCitations: string;
     readonly actions: QuickAnswerActions;
-    readonly signature: string;
     readonly value: CitedSpansByMessage;
-  }>({ source: null, draftCitations: "", actions, signature: "", value: NO_CITED_SPANS });
+  } | null>(null);
   if (
-    state.source === entries &&
+    state &&
+    state.actions === actions &&
     state.draftCitations === draftCitations &&
-    state.actions === actions
+    (state.sent === sent ||
+      (state.sent.length === sent.length &&
+        sent.every((text, index) => text === state.sent[index])))
   ) {
+    if (state.sent !== sent) setState({ ...state, sent });
     return state.value;
   }
-  const texts = entries.flatMap((entry) =>
-    entry.kind === "message" &&
-    entry.message.role === "user" &&
-    entry.message.text.includes("t3-citation:")
-      ? [entry.message.text]
-      : [],
-  );
-  if (draftCitations) texts.push(draftCitations);
-  const signature = texts.join("\u0000");
-  const value =
-    signature === state.signature && actions === state.actions
-      ? state.value
-      : texts.length === 0
-        ? NO_CITED_SPANS
-        : collectCitedAssistantSpans(texts, actions);
-  setState({ source: entries, draftCitations, actions, signature, value });
+  const texts = draftCitations ? [...sent, draftCitations] : sent;
+  const value = texts.length === 0 ? NO_CITED_SPANS : collectCitedAssistantSpans(texts, actions);
+  setState({ sent, draftCitations, actions, value });
   return value;
 }
 
