@@ -978,6 +978,9 @@ it("recovers an unconfirmed transcript after reload and retries only on request"
   });
   send.mockResolvedValueOnce({ kind: "unknown" });
   const first = await speak();
+  // Without a place no dictation is stored, so a reload cannot bring these words back twice.
+  expect(session.ownerKey).toContain("voice-mode:");
+  expect(session.getSnapshot().target?.place).toBeUndefined();
   window.dispatchEvent(new Event("pagehide"));
   vi.resetModules();
   const reloaded = await import("./voiceModeStore");
