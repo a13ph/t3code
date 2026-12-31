@@ -159,6 +159,9 @@ export function citedThreadLinks(
   const { text, blocks } = readBlocks((parser ??= createParser()).parse(markdown));
   const match = findAssistantCitationText(text, selector);
   const quote = normalize(selector.text).trim();
+  // A repeated quote with no matching context is ambiguous. Ignoring link labels
+  // would discard the unlinked occurrences and could send to the wrong thread.
+  if (!match && normalize(text).includes(quote)) return [];
   const quoted = match
     ? blocks.filter((block) => block.start < match.end && block.end > match.start)
     : blocks.filter(

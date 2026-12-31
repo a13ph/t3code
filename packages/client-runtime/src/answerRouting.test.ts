@@ -162,6 +162,29 @@ it("only offers a thread when the comment may be meant for this one", () => {
   expect(summary(cite("Shall we tell the others?", "yes"))).toEqual([["app", false]]);
 });
 
+it("does not forward an ambiguous repeated question after a link title changes", () => {
+  const reply = "[Build](t3-thread://v1/app) Proceed?\n\nProceed?";
+  const shown = "Build the app Proceed?\nProceed?";
+  const start = shown.lastIndexOf("Proceed?");
+  const citation = {
+    version: 1 as const,
+    ...here,
+    messageId: MessageId.make("reply"),
+    ...createAssistantTextSelector(shown, start, shown.length)!,
+  };
+  const routes = planAnswerRoutes({
+    prompt: serializeAssistantCitation(withDraftAnswer(citation, "yes", actions)),
+    threadRef: here,
+    readReply: () => reply,
+    resolveThread: (link) => ({
+      ref: { environmentId, threadId: link.threadId },
+      title: "Build the app",
+      status: "ready",
+    }),
+  });
+  expect(sentAnswerThreads(routes)).toEqual([]);
+});
+
 it("counts two links to one thread as one thread", () => {
   expect(summary(cite("Ship the app and its fix: merge?", "yes"))).toEqual([["app", true]]);
 });
