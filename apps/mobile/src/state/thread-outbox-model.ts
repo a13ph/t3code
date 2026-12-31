@@ -27,6 +27,7 @@ import {
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
 import * as Schema from "effect/Schema";
+import { withoutAnswerRouteChoices } from "@t3tools/shared/assistantCitations";
 import { normalizeQueuedCodexEffort } from "@t3tools/shared/model";
 
 export {
@@ -44,6 +45,8 @@ import { scopedThreadKey } from "../lib/scopedEntities";
 
 // v4 file-backed writes require native baselines with embedded readers and storage guards.
 const THREAD_OUTBOX_SCHEMA_VERSION = 4;
+// Older readers leave unsupported files in place. Reading these as v4 would lose their recipients.
+const ANSWER_OUTBOX_SCHEMA_VERSION = 5;
 
 const QueuedThreadCreationSchema = Schema.Struct({
   projectId: ProjectId,
@@ -69,7 +72,13 @@ const RoutedAnswerMessageSchema = Schema.Struct({
 });
 
 export const QueuedThreadMessageSchema = Schema.Struct({
-  schemaVersion: Schema.Literals([1, 2, 3, THREAD_OUTBOX_SCHEMA_VERSION]),
+  schemaVersion: Schema.Literals([
+    1,
+    2,
+    3,
+    THREAD_OUTBOX_SCHEMA_VERSION,
+    ANSWER_OUTBOX_SCHEMA_VERSION,
+  ]),
   environmentId: EnvironmentId,
   threadId: ThreadId,
   messageId: MessageId,
@@ -190,8 +199,13 @@ export function modelSelectionsEqual(left: ModelSelectionType, right: ModelSelec
 
 export function encodeQueuedThreadMessage(message: QueuedThreadMessage): unknown {
   return encodeStoredQueuedThreadMessage({
-    schemaVersion: THREAD_OUTBOX_SCHEMA_VERSION,
     ...message,
+    schemaVersion:
+      message.answers?.length ||
+      message.answerTo !== undefined ||
+      withoutAnswerRouteChoices(message.text) !== message.text
+        ? ANSWER_OUTBOX_SCHEMA_VERSION
+        : THREAD_OUTBOX_SCHEMA_VERSION,
   });
 }
 

@@ -107,6 +107,25 @@ function queuedMessage(input: {
 }
 
 describe("thread outbox", () => {
+  it("reserves the new version for messages an older app would damage", () => {
+    const message = queuedMessage({ messageId: "source", createdAt: new Date(0).toISOString() });
+    expect(encodeQueuedThreadMessage(message)).toMatchObject({ schemaVersion: 4 });
+    const { attachments: _attachments, ...fields } = message;
+    const answer = { ...fields, threadTitle: "Question" };
+    for (const queued of [
+      { ...message, answers: [answer] },
+      { ...message, answerTo: "Question" },
+      {
+        ...message,
+        text: "[Assistant quote](t3-citation://v1/env/thread/reply?text=Build%3F&start=0&end=6&prefix=&suffix=&comment=defer&meaning=later)",
+      },
+    ]) {
+      const encoded = encodeQueuedThreadMessage(queued);
+      expect(encoded).toMatchObject({ schemaVersion: 5 });
+      expect(decodeQueuedThreadMessage(encoded)).toMatchObject(queued);
+    }
+  });
+
   it.each(["read", "json", "schema"] as const)(
     "recovers usable messages without permitting cleanup after a record %s failure",
     async (failure) => {
