@@ -262,6 +262,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     ),
   );
 
+  it.effect("keeps the model presets of a newer app when it saves another setting", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const modelPresets = [
+        { provider: "claude", model: "opus", options: [{ id: "effort", value: "low" }] },
+      ];
+      yield* fs.writeFileString(
+        config.settingsPath,
+        `{ "modelPresets": ${JSON.stringify(modelPresets)} }`,
+      );
+      yield* service.updateSettings({ responseStreamingMode: "turn" });
+      const saved = JSON.parse(yield* fs.readFileString(config.settingsPath));
+      assert.equal(saved.responseStreamingMode, "turn");
+      assert.deepEqual(saved.modelPresets, modelPresets);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("migrates saved token delivery to paragraph buffering without resetting settings", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

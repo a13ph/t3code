@@ -1552,6 +1552,8 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  // Only a newer app reads the presets; they are kept for when it runs again.
+  modelPresets: Schema.optionalKey(Schema.Unknown),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
