@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import * as Option from "effect/Option";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
 import type { SpeechPlayback } from "@t3tools/client-runtime/read-aloud";
 
 import { readAloudController } from "../speech/readAloud";
 import {
   backgroundVoiceInput,
+  hasPresentedActiveVoiceInput,
   retainVoiceInputSession,
   VoiceInputSession,
   type VoiceInputTarget,
@@ -273,6 +274,18 @@ it("does not start late when released before the recorder is ready", async () =>
   await flush();
   expect(fixture.record).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
+  expect(noticed()).toEqual(["Nothing was recorded"]);
+});
+
+it("says so when a hold ends before the recorder is ready", async () => {
+  const pending = Promise.withResolvers<void>();
+  fixture.prepare.mockReturnValue(pending.promise);
+  mode.pressVoiceMode(ref);
+  await flush();
+  window.dispatchEvent(new Event("blur"));
+  pending.resolve();
+  await flush();
+  expect(session.state.phase).toBe("idle");
   expect(noticed()).toEqual(["Nothing was recorded"]);
 });
 
@@ -634,6 +647,70 @@ it.each(["end", "escape", "approval", "stop"])("keeps hold of its own voice (%s)
   expect(fixture.speak).toHaveBeenCalledOnce();
 });
 
+it.each(["jump", "dictation"])(
+  "reads on or gives way during the first of two (%s)",
+  async (how) => {
+    const parts: Array<() => void> = [];
+    fixture.speak.mockImplementation(async () => {
+      const part = Promise.withResolvers<void>();
+      parts.push(part.resolve);
+      return playback(part.promise);
+    });
+    const { messageId } = await speak();
+    emit("rows", [
+      answer("mine", "the plan", { phase: "final_answer" }),
+      { item: { type: "user_message", runId: "mine", messageId: "steer", text: "and?" } },
+      answer("mine", "the rest"),
+    ]);
+    thread({ id: "mine", userMessageId: messageId, status: "completed" });
+    await flush();
+    if (how === "jump") {
+      void readAloudController.jump(readAloudController.getSnapshot().id!, 0);
+      await flush();
+      parts[1]!();
+      await flush();
+      expect(fixture.speak.mock.calls).toEqual([["the plan"], ["the plan"], ["the rest"]]);
+    } else {
+      void session.start({
+        ownerKey: "typed",
+        label: null,
+        persistent: true,
+        open: null,
+        readContext: () => ({ cleanup: false }) as VoiceRecordingContext,
+        readDraft: () => ({ text: "", selection: { start: 0, end: 0 } }),
+        commitDraft: () => {},
+      });
+      await flush();
+      expect(readAloudController.getSnapshot().status).toBe("idle");
+      expect(fixture.speak).toHaveBeenCalledOnce();
+      session.cancel();
+    }
+  },
+);
+
+it("ends a reading still being prepared after an earlier one failed", async () => {
+  const { messageId } = await speak();
+  fixture.speak.mockRejectedValueOnce(new Error("No voice server"));
+  await readAloudController.start("other", "theirs", {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "system",
+  });
+  const speaking = Promise.withResolvers<void>();
+  const unsubscribe = mode.subscribeVoiceMode(() => {
+    if (mode.getVoiceModeView().phase === "speaking") speaking.resolve();
+  });
+  // An emoji's words take a moment to load.
+  emit("rows", [answer("mine", "party 🎉")]);
+  thread({ id: "mine", userMessageId: messageId, status: "completed" });
+  await speaking.promise;
+  unsubscribe();
+  expect(fixture.speak).toHaveBeenCalledOnce();
+  mode.disableVoiceMode(ref);
+  await vi.dynamicImportSettled();
+  await flush();
+  expect(fixture.speak).toHaveBeenCalledOnce();
+});
+
 it("reports a reading that failed", async () => {
   fixture.speak.mockRejectedValueOnce(new Error("No voice server"));
   const { messageId } = await speak();
@@ -690,7 +767,9 @@ it("keeps words that arrive after leaving, and opens their thread from the notic
   await flush();
   leave();
   // The pill for recordings out of sight takes over, and names the thread.
-  expect(backgroundVoiceInput()).toBe(session);
+  expect(hasPresentedActiveVoiceInput()).toBe(false);
+  // Escape in the thread shown now belongs to that thread, not to words already let go.
+  expect(backgroundVoiceInput()).toBeNull();
   expect(session.getSnapshot().target?.label).toBe("Garden plans");
   words.resolve("water them");
   await flush();

@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type PointerE
 
 import { Button } from "../components/ui/button";
 import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
+import { toastManager } from "../components/ui/toast";
 import { VOICE_LEVEL_PILL_SURFACE } from "../components/chat/VoiceInputPill";
 import { isSideChatShortcutTarget } from "../components/chat/useChatShortcuts";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -106,11 +107,28 @@ export function useVoiceModeHost(input: {
 
 /** Voice mode as the composer shows it; null when it runs on another thread or is off. */
 export function useComposerVoiceMode(threadRef: ScopedThreadRef | null) {
+  const gt = useGT();
   const owner = useOwnerWindow();
   const view = useSyncExternalStore(subscribeVoiceMode, () => getVoiceModeView(owner));
   if (view.phase === "off" || threadRef === null || view.threadKey !== scopedThreadKey(threadRef))
     return null;
-  return { view, threadRef };
+  /** What the dictation key does while voice mode is on. */
+  const hold = {
+    press: () => {
+      const blocked = holdBlockText(gt, view);
+      if (blocked === null) return pressVoiceMode(threadRef, owner);
+      // The hold button shows this in its tooltip; the key has nowhere else to.
+      toastManager.add({
+        type: "warning",
+        title: gt`Could not start voice input`,
+        description: blocked,
+      });
+      return null;
+    },
+    release: (press: symbol) => releaseVoiceMode(threadRef, press),
+    cancel: (press: symbol) => cancelVoicePress(threadRef, press),
+  };
+  return { view, threadRef, hold };
 }
 
 export function ComposerVoiceModeButton(props: {

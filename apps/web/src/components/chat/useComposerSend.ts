@@ -25,6 +25,7 @@ import {
   makeThreadErrorSetter,
 } from "../ChatView.logic";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
+import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
@@ -2210,6 +2211,7 @@ export function useComposerSend(input: ComposerSendInput) {
               ...shared,
               commandId,
               message: { messageId, role: "user", text: prompt, attachments: [] },
+              titleSeed: deriveThreadTitleSeed({ text, attachments: [] }, m),
               dispatchMode: plan.compactBeforeSend ? "queue" : "start",
               onSent: () => {
                 left = true;

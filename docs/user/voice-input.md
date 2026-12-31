@@ -56,7 +56,8 @@ Hold **Hold to speak** with the pointer, or focus it and hold Space.
 The dictation shortcut (`mod+shift+d`) also holds to speak while voice
 mode is on. Wait for **Release to send**, then speak. Releasing sends
 only the transcript. Your typed draft and its attachments stay in the
-composer. Pauses do nothing. Pressing during playback stops it.
+composer. Pauses do nothing. Pressing during playback stops it, and so
+does dictating with the regular microphone.
 
 A spoken message is sent like a typed one: it uses an armed `/clear`,
 and a Claude thread that would be compacted first is compacted first.

@@ -1472,10 +1472,14 @@ it.each([
     armed: false,
     sends: [
       { text: "/compact", idleCompaction: "onReturn" },
-      { text: "carry on", dispatchMode: { type: "queue_after_active" } },
+      {
+        text: "carry on",
+        titleSeed: "carry on",
+        dispatchMode: { type: "queue_after_active" },
+      },
     ],
   },
-  { armed: true, sends: [{ text: "carry on", freshContext: true }] },
+  { armed: true, sends: [{ text: "carry on", titleSeed: "carry on", freshContext: true }] },
 ])(
   "a spoken message to a cold Claude thread takes the steps of a typed one (armed /clear: $armed)",
   async ({ armed, sends }) => {

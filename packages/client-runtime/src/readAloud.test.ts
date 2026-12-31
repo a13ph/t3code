@@ -537,7 +537,7 @@ it("reads a speed change made while speech is prepared from where that speech st
     });
   };
   const settings = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "local" as const };
-  const runs: Array<Promise<unknown> | null> = [];
+  const runs: Array<Promise<void> | null> = [];
   const first = "The first reply reads on for a good while before it stops.";
   runs.push(controller.start("1", first, settings));
   play(0);

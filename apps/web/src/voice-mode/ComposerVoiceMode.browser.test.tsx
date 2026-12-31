@@ -6,20 +6,27 @@ import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../test/render";
 import { __setClientSettingsForTests } from "../hooks/useSettings";
 import { chooseAudioDestination } from "../speech/voiceConsent";
-import { ComposerVoiceModeButton, ComposerVoiceModeStatus } from "./ComposerVoiceMode";
+import { toastManager } from "../components/ui/toast";
+import {
+  ComposerVoiceModeButton,
+  ComposerVoiceModeStatus,
+  useComposerVoiceMode,
+} from "./ComposerVoiceMode";
 import * as mode from "./voiceModeStore";
 
 vi.mock("./voiceModeStore", () => ({
   pressVoiceMode: vi.fn(() => Symbol()),
   releaseVoiceMode: vi.fn(),
   cancelVoicePress: vi.fn(),
+  subscribeVoiceMode: () => () => {},
+  getVoiceModeView: vi.fn(),
 }));
 
 const ref = scopeThreadRef(EnvironmentId.make("env"), ThreadId.make("thread"));
 type ShownView = Extract<mode.VoiceModeView, { canHold: boolean }>;
 
-function status(change: Partial<ShownView> = {}) {
-  const voiceMode: ShownView = {
+function shownView(change: Partial<ShownView> = {}): ShownView {
+  return {
     phase: "ready",
     text: "",
     threadKey: scopedThreadKey(ref),
@@ -31,7 +38,12 @@ function status(change: Partial<ShownView> = {}) {
     silent: false,
     ...change,
   };
-  return <ComposerVoiceModeStatus threadRef={ref} voiceMode={voiceMode} shortcutLabel={null} />;
+}
+
+function status(change: Partial<ShownView> = {}) {
+  return (
+    <ComposerVoiceModeStatus threadRef={ref} voiceMode={shownView(change)} shortcutLabel={null} />
+  );
 }
 
 const key = (target: Element, type: string, code: string, repeat = false) =>
@@ -74,6 +86,25 @@ it("keeps the focused hold button through a turn, so Space never reaches the dra
   await screen.rerender(status());
   key(button, "keydown", "Space");
   expect(mode.pressVoiceMode).toHaveBeenCalledOnce();
+});
+
+it("says why a hold with the dictation key records nothing", async () => {
+  vi.clearAllMocks();
+  using notices = vi.spyOn(toastManager, "add").mockReturnValue("notice");
+  vi.mocked(mode.getVoiceModeView).mockReturnValue(
+    shownView({ phase: "working", canHold: false, blocked: "working" }),
+  );
+  let press: (() => symbol | null) | undefined;
+  function Probe() {
+    press = useComposerVoiceMode(ref)?.hold.press;
+    return null;
+  }
+  await using _screen = await render(<Probe />);
+  expect(press?.()).toBeNull();
+  expect(mode.pressVoiceMode).not.toHaveBeenCalled();
+  expect(notices).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ description: "Wait until the agent is done." }),
+  );
 });
 
 it("shows why kept words did not go out and why they cannot go now", async () => {

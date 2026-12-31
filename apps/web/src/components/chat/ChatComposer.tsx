@@ -210,9 +210,6 @@ import {
   useVoiceModeHost,
 } from "../../voice-mode/ComposerVoiceMode";
 import {
-  cancelVoicePress,
-  pressVoiceMode,
-  releaseVoiceMode,
   voiceModeTakesEscape,
   type VoiceSendOutcome,
   type VoiceTurn,
@@ -2573,13 +2570,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     keybindings,
     speech: speechInput,
     escape: () => voiceModeThreadRef !== null && voiceModeTakesEscape(voiceModeThreadRef, view),
-    voice: voiceMode
-      ? {
-          press: () => pressVoiceMode(voiceMode.threadRef, view),
-          release: (press) => releaseVoiceMode(voiceMode.threadRef, press),
-          cancel: (press) => cancelVoicePress(voiceMode.threadRef, press),
-        }
-      : null,
+    voice: voiceMode?.hold ?? null,
     menuOpen: composerSuggestionsVisible,
     disabled: dictationDisabled,
     terminalOpen,

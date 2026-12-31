@@ -28,6 +28,7 @@ import {
   hasActiveVoiceInputMatching,
   presentVoiceOwner,
   retainVoiceInputSession,
+  subscribeVoiceInputs,
   type VoiceInputSession,
   type VoiceInputTarget,
   type VoiceRecordingContext,
@@ -359,9 +360,10 @@ function stopReply(live: Active) {
   const id = live.reading;
   live.reading = null;
   if (id === null) return;
-  // While a reply's words are prepared, the reader does not name it yet.
+  // While a reply's words are prepared, the reader names none, or one that failed before it.
   const reading = readAloudController.getSnapshot();
-  if (reading.id === id || reading.id === null) readAloudController.stop();
+  if (reading.id === id || reading.id === null || reading.status === "error")
+    readAloudController.stop();
 }
 
 /** Reads one reply; true once it was read to the end. */
@@ -374,24 +376,21 @@ async function readReply(
 ) {
   live.reading = id;
   publish();
-  const finished = await readAloudController.start(id, text, settings).catch(() => false);
+  await readAloudController.start(id, text, settings).catch(() => {});
   // Moving to another sentence starts the reply again under the same id. It publishes an empty
   // state first, so look once that start has gone through.
-  if (!finished) {
-    const over = () => {
+  await until(
+    [(listener) => readAloudController.subscribe(() => queueMicrotask(listener))],
+    () => {
       const { id: now, status } = readAloudController.getSnapshot();
       return now !== id || status === "idle" || status === "error";
-    };
-    await until(
-      [(listener) => readAloudController.subscribe(() => queueMicrotask(listener))],
-      over,
-      signal,
-    );
-  }
+    },
+    signal,
+  );
   const { id: failed, status, error } = readAloudController.getSnapshot();
   if (failed === id && status === "error")
     notify((m) => ({ type: "error", title: m(msg("Could not read aloud")), description: error }));
-  return finished;
+  return readAloudController.wasReadToEnd(id);
 }
 
 async function readAnswer(live: Active, runId: string, controller: AbortController) {
@@ -579,8 +578,14 @@ function interrupt(live: Active, reason: VoiceHoldBack) {
   take.heldBack ??= reason;
   take.draft.interrupt();
   if (take.session.ownerKey !== take.target.ownerKey) return;
-  if (take.session.state.phase === "preparing" && take.phase === "preparing") take.session.cancel();
-  else if (take.session.state.phase === "recording") void take.session.stop();
+  if (take.session.state.phase === "preparing" && take.phase === "preparing") {
+    notify((m) => ({
+      type: "info",
+      title: m(msg("Nothing was recorded")),
+      description: m(msg("Keep holding, and speak once it says “Release to send”.")),
+    }));
+    take.session.cancel();
+  } else if (take.session.state.phase === "recording") void take.session.stop();
 }
 
 /** Once let go, a take is on its way whatever this window does next. */
@@ -630,6 +635,7 @@ export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): sy
   const target: VoiceInputTarget = {
     ownerKey: "voice-mode:" + key,
     keepEmptyRecording: true,
+    keepOnEscape: true,
     label: live.host.label(),
     persistent: true,
     open: () => openTake(key, take),
@@ -723,14 +729,8 @@ export function releaseVoiceMode(ref: ScopedThreadRef, press: symbol) {
   if (!live || !take || !take.draft.release(press)) return;
   const block = blockOf(ref);
   const { phase } = take.session.state;
-  if (phase === "preparing") {
-    notify((m) => ({
-      type: "info",
-      title: m(msg("Nothing was recorded")),
-      description: m(msg("Keep holding, and speak once it says “Release to send”.")),
-    }));
-    interrupt(live, "stopped");
-  } else if (block) interrupt(live, block);
+  if (phase === "preparing") interrupt(live, "stopped");
+  else if (block) interrupt(live, block);
   // A recording that reached its time limit is being transcribed already.
   else if (phase === "recording") void take.session.stop();
 }
@@ -827,6 +827,7 @@ export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
       offShell();
       offDetail();
       offReading();
+      offInput();
       win.removeEventListener("blur", blur);
       win.removeEventListener("pagehide", hide);
       win.document?.removeEventListener("visibilitychange", visibility);
@@ -847,6 +848,12 @@ export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
     changed,
   );
   const offReading = readAloudController.subscribe(() => syncReading(live));
+  // Dictating into the draft opens the microphone too, and it would hear the answer.
+  const offInput = subscribeVoiceInputs(() => {
+    if (live.reading === null || !hasActiveVoiceInputMatching(() => true)) return;
+    stopReply(live);
+    publish();
+  });
   win.addEventListener("blur", blur);
   win.addEventListener("pagehide", hide);
   win.document?.addEventListener("visibilitychange", visibility);
