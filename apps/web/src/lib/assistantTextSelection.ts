@@ -20,6 +20,8 @@ export type AssistantCitationSourceAnchor = {
   viewport: HTMLElement;
   /** Where Cite was clicked, relative to `source`. */
   clickedAt?: { x: number; y: number };
+  /** The user had selected this text, rather than picked its paragraph. */
+  selected?: boolean;
 };
 
 export function findAssistantCitationSourceAnchor(

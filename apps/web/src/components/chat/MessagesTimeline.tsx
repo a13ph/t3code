@@ -54,6 +54,7 @@ const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import { highlighterStyle } from "../../lib/highlighterStyle";
 import { useStableCitedSpans } from "./citedSpanHighlights";
+import { MouseGestures } from "./MouseGestures";
 import { QuickAnswerMarks } from "./QuickAnswerMarks";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import {
@@ -1987,13 +1988,23 @@ const ConversationTimeline = memo(function ConversationTimeline({
               />
             ) : null}
             {onCiteAssistantText && onQuickAnswer && citationThreadRef ? (
-              <QuickAnswerMarks
-                viewport={timelineViewportElement}
-                insetEnd={contentInsetEndAdjustment}
-                threadRef={citationThreadRef}
-                onCite={onCiteAssistantText}
-                onAnswer={onQuickAnswer}
-              />
+              <>
+                <QuickAnswerMarks
+                  viewport={timelineViewportElement}
+                  insetEnd={contentInsetEndAdjustment}
+                  threadRef={citationThreadRef}
+                  onCite={onCiteAssistantText}
+                  onAnswer={onQuickAnswer}
+                />
+                <MouseGestures
+                  viewport={timelineViewportElement}
+                  threadRef={citationThreadRef}
+                  onCite={onCiteAssistantText}
+                  onAnswer={onQuickAnswer}
+                  onAskInSideChat={onAskAssistantTextInSideChat}
+                  readFromHere={readFromHere}
+                />
+              </>
             ) : null}
             <LegendList<MessagesTimelineRow>
               ref={setTimelineList}

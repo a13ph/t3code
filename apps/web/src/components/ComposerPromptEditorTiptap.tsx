@@ -175,6 +175,7 @@ import {
   ComposerContextRecordsContext,
 } from "./composerContextPresentation";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+import { takesBackSelection } from "~/lib/keptSelection";
 import { ComposerCodeBlockNodeView } from "./chat/ComposerCodeBlockNodeView";
 import {
   findAssistantCitationOccurrence,
@@ -1782,6 +1783,7 @@ function ComposerPromptEditorTiptapInner(
           // Composer commands keep precedence; otherwise true skips the editor's keymaps without
           // preventDefault, so a bound app command still runs.
           keydown: (view, event) => {
+            if (takesBackSelection(event, view.dom)) view.focus();
             lastKeydownRef.current = {
               code: event.code,
               shiftKey: event.key === "Enter" && event.shiftKey,

@@ -39,6 +39,7 @@ import {
 } from "./environment.ts";
 import { HighlighterSettings } from "./highlighter.ts";
 import { KeybindingShortcut } from "./keybindings.ts";
+import { MouseGestureSettings } from "./mouseGestures.ts";
 import {
   CustomModelSetting,
   DEFAULT_TEXT_GENERATION_MODEL,
@@ -588,7 +589,10 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   sharedPanelWidth: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   citeOnSelection: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Whether text cited from a selection is selected again once its comment closes. */
+  keepSelectionAfterCite: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   highlighter: HighlighterSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  mouseGestures: MouseGestureSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 
   favorites: ModelFavorites.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   providerModelPreferences: ProviderModelPreferences.pipe(
