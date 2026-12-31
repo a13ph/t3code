@@ -21,7 +21,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Parking from "./ClaudeWakeParking.ts";
 
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
-/** After a failed delivery pass, the next one runs this much later. */
+/** The pause after a failed delivery pass, and between two offers of one wakeup. */
 const DELIVERY_RETRY_MS = 60_000;
 /** The delivery loop wakes at least this often, so a clock jump cannot strand a row. */
 const DELIVERY_MAX_SLEEP_MS = 60 * 60_000;
@@ -235,10 +235,16 @@ export const layer = Layer.effect(
     const inFlight = new Set<string>();
     // Kept in memory only: after a restart the recorded refusals count up again.
     const refusals = new Map<string, number>();
+    const offeredAt = new Map<string, number>();
     const deleteDelivery = (messageId: string) =>
       sql`DELETE FROM claude_wake_deliveries WHERE message_id = ${messageId}`.pipe(
         Effect.mapError(sqlError("acknowledge wakeup")),
-        Effect.andThen(Effect.sync(() => void refusals.delete(messageId))),
+        Effect.andThen(
+          Effect.sync(() => {
+            refusals.delete(messageId);
+            offeredAt.delete(messageId);
+          }),
+        ),
         Effect.catch(logFailure("acknowledge")),
       );
     const countRefusal = Effect.fn("ClaudeWakeParking.countRefusal")(function* (
@@ -260,9 +266,14 @@ export const layer = Layer.effect(
       }>`SELECT * FROM claude_wake_deliveries ORDER BY rowid`.pipe(
         Effect.mapError(sqlError("read pending wakeups")),
       );
+      const now = yield* Clock.currentTimeMillis;
       for (const row of pending) {
         const id = row.message_id;
         if (inFlight.has(id)) continue;
+        // Another thread's wakeup also starts a pass, which must not use up this one's attempts.
+        const sinceOfferMs = now - (offeredAt.get(id) ?? Number.NEGATIVE_INFINITY);
+        if (sinceOfferMs >= 0 && sinceOfferMs < DELIVERY_RETRY_MS) continue;
+        offeredAt.set(id, now);
         inFlight.add(id);
         const release = () => Effect.sync(() => void inFlight.delete(id));
         yield* continuations
