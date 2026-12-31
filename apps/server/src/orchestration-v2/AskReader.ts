@@ -612,8 +612,8 @@ export const runAskReader = Effect.fn("AskReader.run")(function* (input: {
         if (entry === undefined) continue;
         const failures = Math.max(0, entry.failures - counted);
         threadBackoff.set(failedId, { ...entry, failures });
-        failedInARow.set(failedId, 0);
       }
+      failedInARow.clear();
       return;
     }
     pause = undefined;
