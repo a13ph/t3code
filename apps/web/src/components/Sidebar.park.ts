@@ -55,7 +55,8 @@ export function resolveOldestWaitingThread<
   readonly isWorking: (thread: T) => boolean;
   readonly returnedAt?: (thread: T) => number | undefined;
 }): T | null {
-  const order = inboxActiveOrder(input.returnedAt);
+  // A defined return bypasses manual placement while retaining the run's timestamps.
+  const order = inboxActiveOrder<T>((thread) => input.returnedAt?.(thread) ?? 0);
   let oldest: { readonly thread: T; readonly key: string } | null = null;
   for (const thread of input.inboxThreads) {
     if (input.skip(thread) || input.isWorking(thread)) continue;
