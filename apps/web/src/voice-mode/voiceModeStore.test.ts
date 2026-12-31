@@ -451,3 +451,21 @@ it.each(["settle", "runtime", "queue", "compact"])(
     mode.discardVoiceDraft(ref);
   },
 );
+
+it("keeps a frozen page's take even if release arrives after resume", async () => {
+  const page = new EventTarget();
+  Object.assign(window, { document: page });
+  mode.enableVoiceMode(ref);
+  const press = mode.pressVoiceMode(ref)!;
+  await flush();
+  expect(session.state.phase).toBe("recording");
+  page.dispatchEvent(new Event("freeze"));
+  const stopped = session.state.phase;
+  page.dispatchEvent(new Event("resume"));
+  mode.releaseVoiceMode(ref, press);
+  await flush();
+  expect(stopped).not.toBe("recording");
+  expect(send).not.toHaveBeenCalled();
+  expect(mode.getVoiceModeView()).toMatchObject({ phase: "draft", text: "yes" });
+  mode.discardVoiceDraft(ref);
+});

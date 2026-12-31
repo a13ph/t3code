@@ -486,6 +486,8 @@ export function enableVoiceMode(ref: ScopedThreadRef) {
       win.removeEventListener("blur", blur);
       win.removeEventListener("pagehide", hide);
       win.document?.removeEventListener("visibilitychange", visibility);
+      win.document?.removeEventListener("freeze", blur);
+      win.document?.removeEventListener("resume", blur);
     },
   };
   active = live;
@@ -502,6 +504,8 @@ export function enableVoiceMode(ref: ScopedThreadRef) {
   win.addEventListener("blur", blur);
   win.addEventListener("pagehide", hide);
   win.document?.addEventListener("visibilitychange", visibility);
+  win.document?.addEventListener("freeze", blur);
+  win.document?.addEventListener("resume", blur);
   publish();
 }
 
