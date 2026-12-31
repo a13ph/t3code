@@ -500,7 +500,10 @@ export function sidebarThreadKeyAtY(list: HTMLElement, y: number): string | null
   return key;
 }
 
-/** A folded section keeps the open thread and every thread that is at work or waits on the user. */
+/**
+ * Folded Idle hides every thread in it, whatever its status. Folded Pinned keeps threads that are
+ * at work or wait on the user. Both keep the open thread.
+ */
 export function visibleSidebarSections<
   T extends ThreadListStatusInput & Pick<SidebarThreadSummary, "environmentId" | "id">,
 >(
@@ -510,14 +513,14 @@ export function visibleSidebarSections<
   idleExpanded: boolean,
   routeThreadKey: string | null,
 ) {
-  const isIdle = (thread: T) => resolveThreadListStatus(thread) === "ready";
-  const staysListed = (thread: T) =>
-    !isIdle(thread) ||
+  const isOpen = (thread: T) =>
     scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === routeThreadKey;
   return {
-    pinnedThreads: pinsExpanded ? pinned : pinned.filter(staysListed),
-    activeThreads: idleExpanded ? active : active.filter(staysListed),
-    idleCount: active.filter(isIdle).length,
+    pinnedThreads: pinsExpanded
+      ? pinned
+      : pinned.filter((thread) => resolveThreadListStatus(thread) !== "ready" || isOpen(thread)),
+    activeThreads: idleExpanded ? active : active.filter(isOpen),
+    idleCount: active.length,
   };
 }
 

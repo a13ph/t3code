@@ -301,7 +301,7 @@ describe("resolveThreadStatusPill", () => {
 });
 
 describe("visibleSidebarSections", () => {
-  it("keeps the open thread and threads that wait on the user listed when folded", () => {
+  it("folds every Idle thread but the open one, and keeps waiting pins listed", () => {
     const thread = (id: string, waits = false) => ({
       ...makeThread({ id: ThreadId.make(id) }),
       hasPendingUserInput: waits,
@@ -311,13 +311,13 @@ describe("visibleSidebarSections", () => {
     const folded = (openId: string) => {
       const route = scopedThreadKey(scopeThreadRef(localEnvironmentId, ThreadId.make(openId)));
       const sections = visibleSidebarSections(pinned, active, false, false, route);
-      expect(sections.idleCount).toBe(2);
+      expect(sections.idleCount).toBe(3);
       return [sections.pinnedThreads, sections.activeThreads].map((list) =>
         list.map(({ id }) => String(id)),
       );
     };
-    expect(folded("pin-open")).toEqual([["pin-asks", "pin-open"], ["asks"]]);
-    expect(folded("idle-open")).toEqual([["pin-asks"], ["asks", "idle-open"]]);
+    expect(folded("pin-open")).toEqual([["pin-asks", "pin-open"], []]);
+    expect(folded("idle-open")).toEqual([["pin-asks"], ["idle-open"]]);
   });
 });
 
