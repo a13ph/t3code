@@ -4,6 +4,7 @@ import {
   SecretProviderLabel,
   type SecretProviderConfig,
 } from "@t3tools/contracts";
+import { KeePassXCSecretProviderConfig } from "@t3tools/secret-provider-keepassxc/shared/definition";
 import {
   OnePasswordSecretProviderConfig,
   type OnePasswordAccount,
@@ -20,10 +21,16 @@ const decodeOnePasswordConfig = Schema.decodeUnknownOption(OnePasswordSecretProv
 
 export type ClassifiedSecretProvider =
   | { readonly kind: "one_password"; readonly account: OnePasswordAccount }
+  | { readonly kind: "keepassxc" }
   | { readonly kind: "unsupported" };
+
+const isKeePassXCConfig = Schema.is(KeePassXCSecretProviderConfig);
 
 /** Unknown kinds and configs that no longer decode are shown read-only; removal stays available. */
 export function classifySecretProvider(provider: SecretProviderConfig): ClassifiedSecretProvider {
+  if (provider.kind === "keepassxc") {
+    return isKeePassXCConfig(provider.config) ? { kind: "keepassxc" } : { kind: "unsupported" };
+  }
   if (provider.kind !== "one_password") return { kind: "unsupported" };
   const decoded = decodeOnePasswordConfig(provider.config);
   return decoded._tag === "Some"
@@ -43,14 +50,19 @@ function secretProviderIdFromName(name: string): SecretProviderId | null {
 }
 
 /** Names with no Latin letter or digit (Cyrillic, CJK) have no slug, so they take the first free generic id. */
-function fallbackSecretProviderId(existingIds: ReadonlySet<string>): SecretProviderId {
+function fallbackSecretProviderId(
+  prefix: string,
+  existingIds: ReadonlySet<string>,
+): SecretProviderId {
   for (let n = 1; ; n += 1) {
-    const id = SecretProviderId.make(n === 1 ? "one-password" : `one-password-${n}`);
+    const id = SecretProviderId.make(n === 1 ? prefix : `${prefix}-${n}`);
     if (!existingIds.has(id)) return id;
   }
 }
 
 export interface SecretProviderDraft {
+  /** 1Password when absent. */
+  readonly kind?: "one_password" | "keepassxc";
   readonly name: string;
   readonly account: string;
 }
@@ -58,6 +70,7 @@ export interface SecretProviderDraft {
 export function draftFromSecretProvider(provider: SecretProviderConfig): SecretProviderDraft {
   const classified = classifySecretProvider(provider);
   return {
+    ...(classified.kind === "keepassxc" ? { kind: classified.kind } : {}),
     name: provider.label,
     account: classified.kind === "one_password" ? classified.account : "",
   };
@@ -92,11 +105,15 @@ export function secretProviderFromDraft(
   SecretProviderDraftIssues
 > {
   const label = decodeField(SecretProviderLabel, draft.name, resolve(msg("Enter a name.")));
-  const account = decodeField(
-    OnePasswordSecretProviderConfig.fields.account,
-    draft.account,
-    resolve(msg("Enter the 1Password account.")),
-  );
+  const kind = draft.kind ?? "one_password";
+  const account =
+    kind === "keepassxc"
+      ? Result.succeed(undefined)
+      : decodeField(
+          OnePasswordSecretProviderConfig.fields.account,
+          draft.account,
+          resolve(msg("Enter the 1Password account.")),
+        );
 
   let id: SecretProviderId | null = null;
   let nameIssue: string | undefined;
@@ -105,7 +122,9 @@ export function secretProviderFromDraft(
   } else if (target.mode === "edit") {
     id = target.id;
   } else {
-    id = secretProviderIdFromName(label.success) ?? fallbackSecretProviderId(existingIds);
+    id =
+      secretProviderIdFromName(label.success) ??
+      fallbackSecretProviderId(kind === "keepassxc" ? kind : "one-password", existingIds);
     if (existingIds.has(id)) nameIssue = resolve(msg("A secret provider with this name exists."));
   }
 
@@ -123,9 +142,9 @@ export function secretProviderFromDraft(
   return Result.succeed({
     id,
     config: {
-      kind: SecretProviderKind.make("one_password"),
+      kind: SecretProviderKind.make(kind),
       label: label.success,
-      config: { account: account.success },
+      config: account.success === undefined ? {} : { account: account.success },
     },
   });
 }

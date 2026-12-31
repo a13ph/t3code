@@ -222,6 +222,7 @@ export function secretRequestDisplay(
 /** A configured secret provider a pending card can read its answer from. */
 export interface SecretRequestSource {
   readonly id: SecretProviderId;
+  readonly kind: string;
   readonly label: string;
   readonly isReference: (reference: string) => boolean;
   readonly referencePlaceholder: string;
@@ -233,6 +234,10 @@ const INVALID_REFERENCE_MESSAGES: ReadonlyMap<string, string | Msg> = new Map([
   [
     "Use a 1Password reference like op://vault/item/field.",
     msg`Use a 1Password reference like ${{ example: "op://vault/item/field" }}.`,
+  ],
+  [
+    "Use a KeePassXC reference like keepassxc://group/title.",
+    msg`Use a KeePassXC reference like ${{ example: "keepassxc://group/title" }}.`,
   ],
 ]);
 
@@ -267,6 +272,7 @@ export function configuredSecretSources(
     return [
       {
         id,
+        kind: definition.kind,
         label: provider.label,
         isReference: definition.isReference,
         referencePlaceholder: definition.referencePlaceholder,
