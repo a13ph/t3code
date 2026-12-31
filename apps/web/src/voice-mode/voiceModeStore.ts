@@ -78,6 +78,10 @@ function dispatch(event: VoiceModeEvent) {
   const current = host;
   const transition = transitionVoiceMode(state, event);
   state = transition.state;
+  if (state.phase !== "working" || !state.settled) {
+    pendingReply?.abort();
+    pendingReply = null;
+  }
   syncClock();
   const next = voiceModeView(state);
   if (!sameView(view, next)) {
@@ -211,7 +215,7 @@ function findReply(ref: ScopedThreadRef, runId: string, orCommentary = false) {
   return orCommentary ? (fallback ?? undefined) : undefined;
 }
 
-function waitForReply(ref: ScopedThreadRef, runId: string) {
+function waitForReply(ref: ScopedThreadRef, runId: string, signal: AbortSignal) {
   const found = findReply(ref, runId);
   if (found) return Promise.resolve(found);
   return new Promise<{ readonly messageId: string; readonly text: string } | null>((resolve) => {
@@ -219,8 +223,11 @@ function waitForReply(ref: ScopedThreadRef, runId: string) {
     const finish = (value: { readonly messageId: string; readonly text: string } | null) => {
       clearTimeout(timer);
       off();
+      signal.removeEventListener("abort", cancel);
       resolve(value);
     };
+    const cancel = () => finish(null);
+    signal.addEventListener("abort", cancel, { once: true });
     const off = appAtomRegistry.subscribe(atom, () => {
       const reply = findReply(ref, runId);
       if (reply) finish(reply);
@@ -230,38 +237,45 @@ function waitForReply(ref: ScopedThreadRef, runId: string) {
   });
 }
 
-function systemVoicesReady(): Promise<boolean> {
+function systemVoicesReady(signal: AbortSignal): Promise<boolean> {
   if (typeof speechSynthesis === "undefined") return Promise.resolve(false);
   if (speechSynthesis.getVoices().length > 0) return Promise.resolve(true);
   return new Promise((resolve) => {
     const finish = () => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
       speechSynthesis.removeEventListener("voiceschanged", onChange);
       resolve(speechSynthesis.getVoices().length > 0);
     };
     const onChange = () => {
       if (speechSynthesis.getVoices().length > 0) finish();
     };
+    signal.addEventListener("abort", finish, { once: true });
     speechSynthesis.addEventListener("voiceschanged", onChange);
     const timer = setTimeout(finish, VOICES_WAIT_MS);
   });
 }
 
 /** The user's Read Aloud settings, or the system voice when Read Aloud is off; null without either. */
-async function readingSettings(): Promise<ReadAloudSettings | null> {
+async function readingSettings(signal: AbortSignal): Promise<ReadAloudSettings | null> {
   const settings = getClientSettings().readAloud;
   if (settings.provider !== "off") return settings;
-  return (await systemVoicesReady()) ? { ...settings, provider: "system", voice: "" } : null;
+  return (await systemVoicesReady(signal)) ? { ...settings, provider: "system", voice: "" } : null;
 }
 
+let pendingReply: AbortController | null = null;
 let speakSettings: ReadAloudSettings | null = null;
 
 async function resolveReply(current: VoiceModeHost, runId: string) {
+  pendingReply?.abort();
+  const lookup = new AbortController();
+  pendingReply = lookup;
   const [reply, settings] = await Promise.all([
-    waitForReply(current.threadRef, runId),
-    readingSettings(),
+    waitForReply(current.threadRef, runId, lookup.signal),
+    readingSettings(lookup.signal),
   ]);
-  if (!liveHost(current)) return;
+  if (lookup.signal.aborted || !liveHost(current)) return;
+  pendingReply = null;
   speakSettings = settings;
   dispatch({
     type: "reply",
