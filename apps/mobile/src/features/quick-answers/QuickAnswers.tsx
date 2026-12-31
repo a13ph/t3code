@@ -95,10 +95,16 @@ export function QuickAnswerProvider(props: {
   const turnItems = useTimelineVisibleTurnItems(props.detailRef);
   // Strings, so typing and streamed output leave the replies below alone.
   const draft = draftCitationSources(useComposerDraft(draftKey).text);
-  const sent = turnItems
-    .flatMap(({ item }) => (item.type === "user_message" ? [draftCitationSources(item.text)] : []))
-    .filter((sources) => sources !== "")
-    .join(" ");
+  const sent = useMemo(
+    () =>
+      turnItems
+        .flatMap(({ item }) =>
+          item.type === "user_message" ? [draftCitationSources(item.text)] : [],
+        )
+        .filter((sources) => sources !== "")
+        .join(" "),
+    [turnItems],
+  );
   const spans = useMemo(() => collectCitedAssistantSpans([sent, draft]), [sent, draft]);
   const value = useMemo(() => ({ spans, draftKey, onCite }), [spans, draftKey, onCite]);
   return <QuickAnswerContext value={value}>{props.children}</QuickAnswerContext>;
