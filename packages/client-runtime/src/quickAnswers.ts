@@ -9,6 +9,7 @@ import {
   quickAnswerFromComment,
   serializeAssistantCitation,
   withAssistantCitationComment,
+  withoutCitationAnswerRoutes,
   type QuickAnswer,
 } from "@t3tools/shared/assistantCitations";
 import { msg, type Msg } from "gt-i18n";
@@ -41,7 +42,9 @@ export function findSectionNumber(text: string): { start: number; end: number } 
 }
 
 function citationIdentity(citation: AssistantCitation): string {
-  return formatAssistantCitationHref(withAssistantCitationComment(citation, ""));
+  return formatAssistantCitationHref(
+    withoutCitationAnswerRoutes(withAssistantCitationComment(citation, "")),
+  );
 }
 
 /** The last citation of the same passage in `text`, whatever its comment. */

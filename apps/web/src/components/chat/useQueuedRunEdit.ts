@@ -1,5 +1,6 @@
 import { getMessages, useMessages, msg } from "gt-react";
 import { trimMessageText } from "@t3tools/shared/model";
+import { editableAnswersText } from "@t3tools/client-runtime/answer-routing";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
@@ -336,7 +337,7 @@ export function useQueuedRunEdit(input: {
     )
       return;
     if (editing !== null && editing.runId !== request.runId) clearEditDraft(editing.runId);
-    const sentText = stripAttachmentOnlyBootstrapPrompt(request.text);
+    const sentText = editableAnswersText(stripAttachmentOnlyBootstrapPrompt(request.text));
     const message = serverProjection?.messages.find((message) => message.id === request.messageId);
     const context = message?.context;
     const referenced = new Set(collectInlineContextIds(sentText));

@@ -178,6 +178,9 @@ import { ReadAloudBar } from "./ReadAloudBar";
 import { composerMainSurfaceClassName } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
+import { answerRouteBannerItems } from "./answerRouteBannerItems";
+import { type AnswerRoute, withAnswerRouteChoice } from "@t3tools/client-runtime/answer-routing";
+import { answerRoutesAtom, NO_ANSWER_ROUTES_ATOM } from "../../state/answerRoutes";
 import {
   attachmentsToReleaseOnUploadCapabilityLoss,
   classifyComposerAttachmentFile,
@@ -3583,12 +3586,63 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         },
       ]
     : [];
+  const readLiveComposerSelection = (): { start: number; end: number } => {
+    const prompt = promptRef.current;
+    const editorSnapshot = composerEditorRef.current?.readSnapshot();
+    if (editorSnapshot) {
+      if (editorSnapshot.value === prompt) {
+        return (
+          composerEditorRef.current?.readSelectionRange() ?? {
+            start: editorSnapshot.expandedCursor,
+            end: editorSnapshot.expandedCursor,
+          }
+        );
+      }
+      const pending = pendingPromptCursorRef.current;
+      const cursor =
+        pending?.targetKey === attachmentTargetKeyRef.current && pending.prompt === prompt
+          ? pending.expandedCursor
+          : prompt.length;
+      return { start: cursor, end: cursor };
+    }
+    const cursor = readComposerSnapshot().expandedCursor;
+    return { start: cursor, end: cursor };
+  };
+
+  const answerRoutesOf = (text: string) =>
+    routeKind === "server" && !isEditingQueuedMessage && !activePendingProgress && !draftRunsLocally
+      ? answerRoutesAtom({
+          threadRef: routeThreadRef,
+          prompt: text,
+          actions: settings.highlighter.actions,
+        })
+      : NO_ANSWER_ROUTES_ATOM;
+  const answerRoutes = useAtomValue(answerRoutesOf(prompt));
+  const chooseAnswerRouteStable = useStableCallback((route: AnswerRoute, send: boolean) => {
+    const choose = (text: string) => withAnswerRouteChoice(text, [route], send);
+    const current = promptRef.current;
+    applyPromptReplacement(0, current.length, choose(current), {
+      expandedCursorAfterReplace: choose(current.slice(0, readLiveComposerSelection().start))
+        .length,
+      focusEditorAfterReplace: false,
+    });
+  });
+  const answerRouteItems = answerRouteBannerItems(
+    answerRoutes,
+    {
+      onChoose: chooseAnswerRouteStable,
+      onOpen: (ref) =>
+        void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
+    },
+    m,
+  );
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
-      ? [...props.bannerItems, ...replyBannerItems]
+      ? [...props.bannerItems, ...replyBannerItems, ...answerRouteItems]
       : [
           ...props.bannerItems,
           ...replyBannerItems,
+          ...answerRouteItems,
           {
             id: "managed-runtime-mode",
             variant: "warning",
@@ -3627,29 +3681,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (pendingUserInputs.length === 0 || Boolean(activePendingProgress?.activeQuestion)) &&
     !projectSelectionRequired;
   const canInsertComposerText = acceptsComposerText && !speechInput.freezesEditor;
-
-  const readLiveComposerSelection = (): { start: number; end: number } => {
-    const prompt = promptRef.current;
-    const editorSnapshot = composerEditorRef.current?.readSnapshot();
-    if (editorSnapshot) {
-      if (editorSnapshot.value === prompt) {
-        return (
-          composerEditorRef.current?.readSelectionRange() ?? {
-            start: editorSnapshot.expandedCursor,
-            end: editorSnapshot.expandedCursor,
-          }
-        );
-      }
-      const pending = pendingPromptCursorRef.current;
-      const cursor =
-        pending?.targetKey === attachmentTargetKeyRef.current && pending.prompt === prompt
-          ? pending.expandedCursor
-          : prompt.length;
-      return { start: cursor, end: cursor };
-    }
-    const cursor = readComposerSnapshot().expandedCursor;
-    return { start: cursor, end: cursor };
-  };
 
   const insertComposerText = (
     text: string,
@@ -5407,6 +5438,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onPageScrollKeyUp={onPageScrollKeyUp}
                     onPageScrollRelease={onPageScrollRelease}
                     onCitationSubmitAndSend={submitCitationAndSendStable}
+                    citationAnswerRoutes={answerRoutesOf}
                     onCitationDraftSave={saveCitationDraftToPromptStable}
                     citationVoiceDraft={citationVoiceDraft}
                     onPaste={onComposerPasteStable}

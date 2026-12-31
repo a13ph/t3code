@@ -58,6 +58,16 @@ const QueuedThreadCreationSchema = Schema.Struct({
   startsFromRepositoryDefaults: Schema.optional(Schema.Boolean),
 });
 
+const RoutedAnswerMessageSchema = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  threadTitle: Schema.String,
+  messageId: MessageId,
+  commandId: CommandId,
+  text: Schema.String,
+  createdAt: IsoDateTime,
+});
+
 export const QueuedThreadMessageSchema = Schema.Struct({
   schemaVersion: Schema.Literals([1, 2, 3, THREAD_OUTBOX_SCHEMA_VERSION]),
   environmentId: EnvironmentId,
@@ -75,6 +85,8 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   creation: Schema.optional(QueuedThreadCreationSchema),
+  answers: Schema.optional(Schema.Array(RoutedAnswerMessageSchema)),
+  answerTo: Schema.optional(Schema.String),
   createdAt: IsoDateTime,
 });
 
@@ -96,6 +108,8 @@ export interface QueuedThreadCreation {
   readonly startsFromRepositoryDefaults?: boolean;
 }
 
+export type RoutedAnswerMessage = typeof RoutedAnswerMessageSchema.Type;
+
 export interface QueuedThreadMessage {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -115,6 +129,10 @@ export interface QueuedThreadMessage {
   /** Starts a new provider session (`/clear`). */
   readonly freshContext?: boolean;
   readonly creation?: QueuedThreadCreation;
+  /** Messages for the threads its comments answer, queued once the server took this one. */
+  readonly answers?: ReadonlyArray<RoutedAnswerMessage>;
+  /** Set on such an answer: the title of the thread it goes to. */
+  readonly answerTo?: string;
   readonly createdAt: string;
 }
 

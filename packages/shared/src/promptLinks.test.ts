@@ -57,6 +57,17 @@ describe("parseNewThreadLink", () => {
     });
   });
 
+  it("switches off an answer to another thread that the link brings along", () => {
+    const quote =
+      "[Assistant quote](t3-citation://v1/env/thread/reply?text=May+I%3F&start=0&end=6&prefix=&suffix=&comment=yes";
+    const forged = `${quote}&routes=${encodeURIComponent('{"env/parser":true}')})`;
+    const link = parseNewThreadLink(`?prompt=${encodeURIComponent(forged)}`, noSourceControl);
+    expect(link).toMatchObject({
+      ok: true,
+      value: { prompt: { text: `${quote}&routes=%7B%7D)` } },
+    });
+  });
+
   it("expands GitHub short forms and reads full URLs as written", () => {
     const seen: Array<string> = [];
     const recording: PromptLinkSourceControl = {

@@ -1,3 +1,4 @@
+import { editableAnswersText } from "@t3tools/client-runtime/answer-routing";
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import type {
   ChatAttachment,
@@ -168,7 +169,7 @@ export function beginQueuedRunEdit(
   // The composer moves off the thread draft, so a paste or pick still running for it is dropped.
   abortComposerDraftOperations(threadKey);
   const draftKey = queuedEditDraftKey(threadKey, edit.runId);
-  const draftText = stripAttachmentOnlyBootstrapPrompt(edit.originalText);
+  const draftText = editableAnswersText(stripAttachmentOnlyBootstrapPrompt(edit.originalText));
   const withoutVoice = withoutVoiceReferences(draftText, edit.context, edit.existingAttachments);
   const originalText = restoreTrailingTokenSpace(withoutVoice, (text) => [
     ...collectComposerInlineTokens(text, { findMath: markdownMathRanges }),
