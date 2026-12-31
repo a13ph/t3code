@@ -77,3 +77,20 @@ it("leaves an existing manual take alone when a running turn prevents listening"
   expect(result.effects).toEqual([]);
   expect(result.state.phase).toBe("off");
 });
+
+it("does not submit when meter updates stall during speech", () => {
+  const step = loop(complete);
+  step({
+    type: "dictation",
+    at: 0,
+    dictation: { phase: "recording", errorCode: null, sendQueued: false },
+  });
+  const sample = (at: number, level: number) =>
+    step({ type: "sample", at, level, previewLength: 0 });
+  sample(0, 0);
+  sample(50, 0.5);
+  sample(350, 0.5);
+  expect(step({ type: "tick", at: 2_000 }).effects).toEqual([]);
+  sample(2_050, 0.5);
+  expect(sample(3_300, 0).effects).toEqual([{ type: "submit" }]);
+});

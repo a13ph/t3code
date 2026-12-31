@@ -451,13 +451,9 @@ export function transitionVoiceMode(
           return event.at - state.submittedAt >= VOICE_MODE_SUBMIT_TIMEOUT_MS
             ? off([{ type: "cancel-listening" }, { type: "notice", notice: { kind: "not-sent" } }])
             : stay(state);
-        if (state.recordingSince !== null && utteranceEnded(state.endpointer, event.at))
-          return {
-            state: { ...state, submittedAt: event.at },
-            effects: [{ type: "submit" }],
-          };
-        return state.endpointer.lastSpeechAt === null &&
-          event.at - state.since >= VOICE_MODE_SILENCE_TIMEOUT_MS
+        // A stalled meter is not silence. Only a fresh sample can trigger submission.
+        const lastActivity = state.endpointer.lastSpeechAt ?? state.since;
+        return event.at - lastActivity >= VOICE_MODE_SILENCE_TIMEOUT_MS
           ? off([{ type: "cancel-listening" }, { type: "notice", notice: { kind: "silence" } }])
           : stay(state);
       }

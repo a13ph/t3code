@@ -130,6 +130,7 @@ it("withdraws an automatic send on End without discarding the transcript", async
   level = 0;
   sample();
   await vi.advanceTimersByTimeAsync(1_500);
+  sample();
   expect(phase).toBe("transcribing");
   expect(withdraw).not.toHaveBeenCalled();
   disableVoiceMode();
