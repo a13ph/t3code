@@ -401,6 +401,17 @@ export function QuickAnswerMarks({
 
   return createPortal(
     <div
+      ref={(node) => {
+        if (!node) return;
+        // A row's leftmost sign starts where the header's text does, however wide the sign is.
+        const [first] =
+          open.marker.row && !open.touch
+            ? [...node.querySelectorAll<HTMLElement>("[data-quick-answer] > span")].sort(
+                (a, b) => a.offsetLeft - b.offsetLeft,
+              )
+            : [];
+        node.style.translate = first ? `${first.offsetWidth / 2 - first.offsetLeft}px` : "";
+      }}
       data-quick-answer-marks=""
       dir="ltr"
       className={cn(
