@@ -22,8 +22,13 @@ const isPathLike = (value: string) => /[/\\.]/.test(value);
 
 // A plain listing or read names inputs only. Keep redirections and compound commands.
 function commandWords(command: string): string[] {
-  if (/^\s*(?:ls|cat)\s/.test(command) && !/[;|&<>\n`$()]/.test(command)) return [];
-  const words = command.match(/"[^"]*"|'[^']*'|[^\s;|&<>()`"'=]+/g) ?? [];
+  // A shell's quoted command is itself a command, not one filename.
+  const nested = /^\s*(?:\S*[/\\])?(?:ba|da|z|k)?sh\s+-[a-z]*c\s+(['"])([\s\S]*)\1\s*$/.exec(
+    command,
+  );
+  const source = nested?.[2] ?? command;
+  if (/^\s*(?:ls|cat)\s/.test(source) && !/[;|&<>\n`$()]/.test(source)) return [];
+  const words = source.match(/"[^"]*"|'[^']*'|[^\s;|&<>()`"'=]+/g) ?? [];
   return words
     .map((word) => (word.startsWith('"') || word.startsWith("'") ? word.slice(1, -1) : word))
     .filter((word) => word !== "" && !word.startsWith("-"));
