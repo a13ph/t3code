@@ -11,6 +11,11 @@ export class VoiceDraft {
     return this.transcript;
   }
 
+  /** The press that began this take is still down. */
+  get held() {
+    return this.pressId !== null;
+  }
+
   press(): symbol | null {
     if (this.started) return null;
     this.started = true;

@@ -1,13 +1,15 @@
 import { scopedThreadKey as hostKey } from "@t3tools/client-runtime/environment";
 import {
+  resolveVoiceInputState,
   voiceInputHoldsMicrophone,
   voiceRetryReleasesSend,
 } from "@t3tools/client-runtime/voice-input";
 import { threadRunStatusIsActive, threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
-import { VoiceDraft } from "@t3tools/client-runtime/voice-mode";
+import { selectSpokenReplies, VoiceDraft } from "@t3tools/client-runtime/voice-mode";
 import {
-  latestProviderTurnForAttempt,
+  CommandId,
   type MessageId,
+  type OrchestrationV2Run,
   type ReadAloudSettings,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -16,10 +18,11 @@ import { getMessages, msg } from "gt-react";
 
 import { toastManager } from "../components/ui/toast";
 import { getClientSettings } from "../hooks/useSettings";
-import { newMessageId } from "../lib/utils";
+import { newMessageId, randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readAloudController } from "../speech/readAloud";
 import {
+  hasActiveVoiceInputMatching,
   presentVoiceOwner,
   retainVoiceInputSession,
   type VoiceInputSession,
@@ -28,21 +31,62 @@ import {
 } from "../speech/voiceInputSession";
 import { environmentThreadDetails, environmentThreadShells } from "../state/threads";
 
+export type VoiceModeSource =
+  | {
+      readonly kind: "ready";
+      readonly session: VoiceInputSession;
+      readonly context: VoiceRecordingContext;
+    }
+  /** No destination was chosen yet, so Voice settings are the way on. */
+  | { readonly kind: "setup" }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+export type VoiceTurn = {
+  readonly text: string;
+  readonly messageId: MessageId;
+  readonly commandId: CommandId;
+};
+
+export type VoiceSendOutcome =
+  | { readonly kind: "sent" }
+  /** `answered` when the server refused it; otherwise nothing left this client. */
+  | { readonly kind: "not-sent"; readonly reason: string; readonly answered?: boolean }
+  | { readonly kind: "unknown" };
+
 export type VoiceModeHost = {
   readonly threadRef: ScopedThreadRef;
   readonly view: Window;
-  readonly source: () => { session: VoiceInputSession; context: VoiceRecordingContext } | null;
-  readonly submit: (text: string, id: MessageId, current: () => boolean) => Promise<boolean>;
+  readonly label: () => string | null;
+  /** Shows the thread, from wherever the user is now. */
+  readonly open: () => void;
+  readonly source: () => VoiceModeSource;
+  readonly submit: (turn: VoiceTurn, current: () => boolean) => Promise<VoiceSendOutcome>;
   readonly openVoiceSettings: () => void;
 };
 
+/** Why nothing can be sent to the thread now. */
+export type VoiceBlock = "approval" | "input" | "working" | "offline";
+
+/** Why spoken words wait for the user instead of sending themselves. */
+export type VoiceHoldBack = VoiceBlock | "turn" | "left" | "retries" | "window" | "stopped" | "recovered";
+
 type Take = {
-  press: symbol;
-  interrupted: boolean;
-  draft: VoiceDraft;
-  session: VoiceInputSession;
-  target: VoiceInputTarget;
+  readonly press: symbol;
+  readonly draft: VoiceDraft;
+  readonly host: VoiceModeHost;
+  readonly session: VoiceInputSession;
+  readonly target: VoiceInputTarget;
   phase: "preparing" | "recording" | "transcribing" | "retry" | "draft" | "sending";
+  /** Something ended the right to send while a send was still on its way out. */
+  interrupted: boolean;
+  heldBack: VoiceHoldBack | null;
+  refusal: string | null;
+  /** Kept while an outcome is unknown: the server answers a repeated command from its receipt. */
+  ids: { readonly messageId: MessageId; readonly commandId: CommandId } | null;
+  unconfirmed: boolean;
+  /** The notice that names the thread these words wait in. */
+  notice: string | null;
+  unpresent: (() => void) | null;
   cleanup: () => void;
 };
 
@@ -50,6 +94,7 @@ type Active = {
   host: VoiceModeHost;
   key: string;
   close: () => void;
+  /** Lives from the send until its answer was read. */
   reply: AbortController | null;
   reading: string | null;
 };
@@ -57,7 +102,19 @@ type Active = {
 export type VoiceModeView =
   | { phase: "off" }
   | { threadKey: string; phase: "paused"; reason: "approval" | "input" }
-  | { threadKey: string; phase: "ready" | "working" | "speaking" | Take["phase"]; text: string };
+  | {
+      threadKey: string;
+      phase: "ready" | "working" | "speaking" | Take["phase"];
+      text: string;
+      /** A press starts a take now. */
+      canHold: boolean;
+      blocked: VoiceBlock | null;
+      heldBack: VoiceHoldBack | null;
+      refusal: string | null;
+      unconfirmed: boolean;
+      /** The kept recording held no speech. */
+      silent: boolean;
+    };
 
 const REPLY_WAIT_MS = 10_000;
 const VOICES_WAIT_MS = 1_500;
@@ -66,7 +123,17 @@ const listeners = new Set<() => void>();
 // Interrupted drafts stay in the originating tab until explicitly sent or discarded.
 const takes = new Map<string, Take>();
 let active: Active | null = null;
+/** The thread a notice is opening, so its words show once its composer is there. */
+let opening: string | null = null;
 let view: VoiceModeView = { phase: "off" };
+let voiceNoticeShown = false;
+
+type Toast = Parameters<typeof toastManager.add>[0];
+type Messages = Awaited<ReturnType<typeof getMessages>>;
+
+function notify(build: (m: Messages) => Toast) {
+  void getMessages().then((m) => toastManager.add(build(m)));
+}
 
 function current(ref: ScopedThreadRef) {
   return active?.key === hostKey(ref) ? active : null;
@@ -76,139 +143,270 @@ function readShell(ref: ScopedThreadRef) {
   return appAtomRegistry.get(environmentThreadShells.quietThreadShellAtom(ref));
 }
 
-function detailBusy(ref: ScopedThreadRef) {
-  const thread = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection;
-  return (
-    thread?.runs.some((run) => threadRunStatusIsActive(run.status)) ||
-    thread?.runtimeRequests?.some((request) => request.status === "pending") ||
-    false
-  );
+function readDetail(ref: ScopedThreadRef) {
+  return appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection;
 }
 
-function blocked(ref: ScopedThreadRef, completedRunId?: string) {
+/** A held queue waits on the user, not on the agent. */
+function waitsInHeldQueue(run: Pick<OrchestrationV2Run, "status" | "queueHeld">) {
+  return run.status === "queued" && run.queueHeld === true;
+}
+
+function detailBlock(ref: ScopedThreadRef): VoiceBlock | null {
+  const thread = readDetail(ref);
+  if (thread?.runtimeRequests?.some((request) => request.status === "pending")) return "approval";
+  return thread?.runs.some((run) => threadRunStatusIsActive(run.status) && !waitsInHeldQueue(run))
+    ? "working"
+    : null;
+}
+
+function blockOf(ref: ScopedThreadRef, completedRunId?: string): VoiceBlock | null {
   const shell = readShell(ref);
-  if (!shell || shell.hasPendingApprovals || shell.hasPendingUserInput || detailBusy(ref))
-    return true;
+  if (!shell) return "offline";
+  if (shell.hasPendingApprovals) return "approval";
+  if (shell.hasPendingUserInput) return "input";
+  const block = detailBlock(ref);
+  if (block) return block;
+  // The shell reports a held queue as queued work; only the detail tells them apart.
+  const held = readDetail(ref)?.runs.filter(waitsInHeldQueue) ?? [];
+  const { runtime, latestRun } = shell;
   // Detail can finish this exact run before its shell catches up.
-  return (
-    (threadRuntimeIsActive(shell.runtime) && shell.runtime?.activeRunId !== completedRunId) ||
-    (shell.latestRun != null &&
-      threadRunStatusIsActive(shell.latestRun.status) &&
-      shell.latestRun.runId !== completedRunId)
-  );
+  if (
+    threadRuntimeIsActive(runtime) &&
+    runtime?.activeRunId !== completedRunId &&
+    !(runtime?.status === "queued" && held.length > 0)
+  )
+    return "working";
+  return latestRun != null &&
+    threadRunStatusIsActive(latestRun.status) &&
+    latestRun.runId !== completedRunId &&
+    !held.some((run) => run.id === latestRun.runId)
+    ? "working"
+    : null;
+}
+
+/** A recording without speech holds no words to lose, so the next press replaces it. */
+function isSilent(take: Take) {
+  return take.phase === "retry" && take.session.state.errorCode === "no-speech";
+}
+
+/** Keeps the shown view while nothing in it changed, so a busy thread does not redraw it. */
+function show(next: VoiceModeView) {
+  const before: Record<string, unknown> = view;
+  const entries = Object.entries(next);
+  if (
+    entries.length !== Object.keys(before).length ||
+    entries.some(([key, value]) => before[key] !== value)
+  )
+    view = next;
 }
 
 function publish() {
   const live = active;
-  if (!live) view = { phase: "off" };
+  if (!live) show({ phase: "off" });
   else {
     const {
       key: threadKey,
       host: { threadRef },
     } = live;
-    const shell = readShell(threadRef);
     const take = takes.get(threadKey);
-    if (shell?.hasPendingApprovals || shell?.hasPendingUserInput) {
-      view = {
-        threadKey,
-        phase: "paused",
-        reason: shell.hasPendingApprovals ? "approval" : "input",
-      };
+    const blocked = blockOf(threadRef);
+    if (!take && !live.reading && (blocked === "approval" || blocked === "input")) {
+      show({ threadKey, phase: "paused", reason: blocked });
     } else {
-      const phase =
-        take?.phase ??
-        (live.reading ? "speaking" : live.reply || blocked(threadRef) ? "working" : "ready");
-      view = { threadKey, phase, text: take?.draft.text ?? "" };
+      const waiting = live.reply !== null && live.reading === null;
+      show({
+        threadKey,
+        phase:
+          take?.phase ?? (live.reading ? "speaking" : waiting || blocked ? "working" : "ready"),
+        text: take?.draft.text ?? "",
+        canHold: (!take || isSilent(take)) && !waiting && !blocked,
+        blocked,
+        heldBack: take?.heldBack ?? null,
+        refusal: take?.refusal ?? null,
+        unconfirmed: take?.unconfirmed ?? false,
+        silent: take !== undefined && isSilent(take),
+      });
     }
   }
   for (const listener of listeners) listener();
 }
 
-/** Only explicitly final messages are eligible for automatic playback. */
-function findReply(ref: ScopedThreadRef, runId: string) {
+function findReplies(ref: ScopedThreadRef, runId: string) {
   const thread = Option.getOrNull(appAtomRegistry.get(environmentThreadDetails.stateAtom(ref)).data);
   const run = thread?.runs.find((candidate) => candidate.id === runId);
-  if (!thread || run?.status !== "completed") return undefined;
-  const turn = run.activeAttemptId
-    ? latestProviderTurnForAttempt(thread.providerTurns, run.activeAttemptId)
-    : undefined;
-  if (run.activeAttemptId && turn?.status !== "completed") return undefined;
-  const rows = appAtomRegistry.get(environmentThreadDetails.timelineVisibleTurnItemsAtom(ref));
-  for (let index = rows.length - 1; index >= 0; index--) {
-    const item = rows[index]?.item;
-    if (item?.runId !== runId) continue;
-    if (item.type === "user_message") return undefined;
-    if (item.type !== "assistant_message" || item.delivery === "async") continue;
-    if (
-      item.streaming ||
-      item.status !== "completed" ||
-      item.textOmitted ||
-      item.phase !== "final_answer" ||
-      !item.text.trim() ||
-      (turn && item.providerTurnId !== turn.id)
-    )
-      return undefined;
-    return { messageId: item.messageId, text: item.text };
-  }
-  return undefined;
+  return thread && run
+    ? selectSpokenReplies({
+        run,
+        providerTurns: thread.providerTurns ?? [],
+        rows: appAtomRegistry.get(environmentThreadDetails.timelineVisibleTurnItemsAtom(ref)),
+      })
+    : null;
 }
 
-function waitForReply(ref: ScopedThreadRef, runId: string, signal: AbortSignal) {
-  const found = findReply(ref, runId);
-  if (found) return Promise.resolve(found);
-  return new Promise<{ readonly messageId: string; readonly text: string } | null>((resolve) => {
-    const atom = environmentThreadDetails.timelineVisibleTurnItemsAtom(ref);
-    const finish = (value: { readonly messageId: string; readonly text: string } | null) => {
+/** Resolves once `ready` holds, `signal` aborts, or `timeout` passes. */
+function until(
+  subscribe: ReadonlyArray<(listener: () => void) => () => void>,
+  ready: () => boolean,
+  signal: AbortSignal,
+  timeout?: number,
+) {
+  if (signal.aborted || ready()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const finish = () => {
       clearTimeout(timer);
-      off();
-      signal.removeEventListener("abort", cancel);
-      resolve(value);
+      for (const unsubscribe of offs) unsubscribe();
+      signal.removeEventListener("abort", finish);
+      resolve();
     };
-    const cancel = () => finish(null);
-    signal.addEventListener("abort", cancel, { once: true });
-    const off = appAtomRegistry.subscribe(atom, () => {
-      const reply = findReply(ref, runId);
-      if (reply) finish(reply);
-    });
-    const timer = setTimeout(() => finish(findReply(ref, runId) ?? null), REPLY_WAIT_MS);
+    const check = () => {
+      if (ready()) finish();
+    };
+    const offs = subscribe.map((add) => add(check));
+    signal.addEventListener("abort", finish, { once: true });
+    const timer = timeout === undefined ? undefined : setTimeout(finish, timeout);
   });
+}
+
+function waitForReplies(ref: ScopedThreadRef, runId: string, signal: AbortSignal) {
+  return until(
+    [
+      (listener) =>
+        appAtomRegistry.subscribe(
+          environmentThreadDetails.timelineVisibleTurnItemsAtom(ref),
+          listener,
+        ),
+      (listener) => appAtomRegistry.subscribe(environmentThreadDetails.stateAtom(ref), listener),
+    ],
+    () => findReplies(ref, runId) !== null,
+    signal,
+    REPLY_WAIT_MS,
+  );
+}
+
+/** Speech over a decision would talk past it, so an answer waits as long as the decision does. */
+function waitForDecision(ref: ScopedThreadRef, runId: string, signal: AbortSignal) {
+  return until(
+    [
+      (listener) =>
+        appAtomRegistry.subscribe(environmentThreadShells.quietThreadShellAtom(ref), listener),
+      (listener) =>
+        appAtomRegistry.subscribe(environmentThreadDetails.quietThreadAtom(ref), listener),
+    ],
+    () => {
+      const block = blockOf(ref, runId);
+      return block !== "approval" && block !== "input";
+    },
+    signal,
+  );
 }
 
 function systemVoicesReady(signal: AbortSignal): Promise<boolean> {
   if (typeof speechSynthesis === "undefined") return Promise.resolve(false);
-  if (speechSynthesis.getVoices().length > 0) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    const finish = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      speechSynthesis.removeEventListener("voiceschanged", onChange);
-      resolve(speechSynthesis.getVoices().length > 0);
-    };
-    const onChange = () => {
-      if (speechSynthesis.getVoices().length > 0) finish();
-    };
-    signal.addEventListener("abort", finish, { once: true });
-    speechSynthesis.addEventListener("voiceschanged", onChange);
-    const timer = setTimeout(finish, VOICES_WAIT_MS);
-  });
+  const ready = () => speechSynthesis.getVoices().length > 0;
+  return until(
+    [
+      (listener) => {
+        speechSynthesis.addEventListener("voiceschanged", listener);
+        return () => speechSynthesis.removeEventListener("voiceschanged", listener);
+      },
+    ],
+    ready,
+    signal,
+    VOICES_WAIT_MS,
+  ).then(ready);
 }
 
 /** The user's Read Aloud settings, or the system voice when Read Aloud is off; null without either. */
 async function readingSettings(signal: AbortSignal): Promise<ReadAloudSettings | null> {
   const settings = getClientSettings().readAloud;
   if (settings.provider !== "off") return settings;
-  return (await systemVoicesReady(signal)) ? { ...settings, provider: "system", voice: "" } : null;
+  const available = await systemVoicesReady(signal);
+  if (!voiceNoticeShown && !signal.aborted) {
+    voiceNoticeShown = true;
+    notify((m) =>
+      available
+        ? {
+            type: "info",
+            title: m(msg("Voice mode reads with the system voice")),
+            description: m(msg("Read Aloud is off. Choose another voice in Voice settings.")),
+          }
+        : {
+            type: "warning",
+            title: m(msg("Voice mode has no voice to read with")),
+            description: m(msg("Choose a voice for Read Aloud in Voice settings.")),
+          },
+    );
+  }
+  return available ? { ...settings, provider: "system", voice: "" } : null;
 }
 
 function stopReply(live: Active) {
   live.reply?.abort();
   live.reply = null;
-  if (live.reading !== null) {
-    const id = live.reading;
-    live.reading = null;
-    const reading = readAloudController.getSnapshot();
-    if (reading.id === id || reading.id === null) readAloudController.stop();
+  const id = live.reading;
+  live.reading = null;
+  if (id === null) return;
+  // While a reply's words are prepared, the reader does not name it yet.
+  const reading = readAloudController.getSnapshot();
+  if (reading.id === id || reading.id === null) readAloudController.stop();
+}
+
+/** Reads one reply; true once it was read to the end. */
+async function readReply(
+  live: Active,
+  id: string,
+  text: string,
+  settings: ReadAloudSettings,
+  signal: AbortSignal,
+) {
+  live.reading = id;
+  publish();
+  const finished = await readAloudController.start(id, text, settings).catch(() => false);
+  // Moving to another sentence starts the reply again under the same id. It publishes an empty
+  // state first, so look once that start has gone through.
+  if (!finished) {
+    const over = () => {
+      const { id: now, status } = readAloudController.getSnapshot();
+      return now !== id || status === "idle" || status === "error";
+    };
+    await until(
+      [(listener) => readAloudController.subscribe(() => queueMicrotask(listener))],
+      over,
+      signal,
+    );
   }
+  const { id: failed, status, error } = readAloudController.getSnapshot();
+  if (failed === id && status === "error")
+    notify((m) => ({ type: "error", title: m(msg("Could not read aloud")), description: error }));
+  return finished;
+}
+
+async function readAnswer(live: Active, runId: string, controller: AbortController) {
+  const ref = live.host.threadRef;
+  const { signal } = controller;
+  const [settings] = await Promise.all([readingSettings(signal), waitForReplies(ref, runId, signal)]);
+  await waitForDecision(ref, runId, signal);
+  if (signal.aborted) return;
+  const replies = findReplies(ref, runId);
+  const { status } = readAloudController.getSnapshot();
+  if (
+    replies &&
+    settings &&
+    blockOf(ref, runId) !== "working" &&
+    // A failed reading stays in the snapshot, but nothing plays.
+    (status === "idle" || status === "error") &&
+    !hasActiveVoiceInputMatching(() => true)
+  ) {
+    for (const reply of replies) {
+      const id = `${live.key}:${reply.messageId}`;
+      if (!(await readReply(live, id, reply.text, settings, signal)) || signal.aborted) break;
+    }
+  }
+  if (live.reply !== controller) return;
+  live.reply = null;
+  live.reading = null;
+  publish();
 }
 
 // Match the locally dispatched message, never the latest run of the thread.
@@ -218,7 +416,7 @@ function watchReply(live: Active, id: MessageId) {
   const { signal } = controller;
   live.reply = controller;
   const atom = environmentThreadDetails.stateAtom(ref);
-  const expire = () => {
+  const giveUp = () => {
     stopReply(live);
     publish();
   };
@@ -228,45 +426,15 @@ function watchReply(live: Active, id: MessageId) {
     const run = thread?.runs.find((candidate) => candidate.userMessageId === id);
     if (signal.aborted) return;
     if (!run) {
-      timer ??= setTimeout(expire, 15_000);
+      timer ??= setTimeout(giveUp, 15_000);
       return;
     }
     clearTimeout(timer);
     timer = undefined;
-    if (threadRunStatusIsActive(run.status)) return;
+    if (threadRunStatusIsActive(run.status) && !waitsInHeldQueue(run)) return;
     unsubscribe();
-    if (run.status !== "completed") {
-      stopReply(live);
-      publish();
-      return;
-    }
-    void Promise.all([waitForReply(ref, run.id, signal), readingSettings(signal)]).then(
-      async ([reply, settings]) => {
-        if (signal.aborted || active !== live) return;
-        live.reply = null;
-        const reading = readAloudController.getSnapshot();
-        const latest = findReply(ref, run.id);
-        if (
-          !reply ||
-          !settings ||
-          latest?.messageId !== reply.messageId ||
-          blocked(ref, run.id) ||
-          reading.status !== "idle" ||
-          live.host.source()?.session.state.phase !== "idle"
-        ) {
-          publish();
-          return;
-        }
-        const readId = live.key + ":" + reply.messageId;
-        live.reading = readId;
-        publish();
-        try {
-          await readAloudController.start(readId, latest.text, settings);
-        } finally {
-          syncReading(live);
-        }
-      },
-    );
+    if (run.status === "completed") void readAnswer(live, run.id, controller);
+    else giveUp();
   };
   const unsubscribe = appAtomRegistry.subscribe(atom, check);
   signal.addEventListener(
@@ -281,73 +449,176 @@ function watchReply(live: Active, id: MessageId) {
 }
 
 function syncReading(live: Active) {
-  if (active !== live) return;
-  const reading = readAloudController.getSnapshot();
-  if (
-    live.reading &&
-    (reading.id !== live.reading || reading.status === "idle" || reading.status === "error")
-  ) {
+  const { id, status } = readAloudController.getSnapshot();
+  // Starting a reading first publishes an empty state, which ends nothing.
+  if (live.reading && id !== null && id !== live.reading) {
     live.reading = null;
+    live.reply?.abort();
+    live.reply = null;
     publish();
   }
-  if (reading.status === "playing" || reading.status === "loading") interrupt(live);
+  if (status === "playing" || status === "loading") interruptHeld(live, "stopped");
+}
+
+function closeNotice(take: Take) {
+  if (take.notice !== null) toastManager.close(take.notice);
+  take.notice = null;
+}
+
+/** Tells where words wait once their thread's voice mode is off. */
+function announceKept(key: string, take: Take) {
+  void getMessages().then((m) => {
+    if (
+      takes.get(key) !== take ||
+      take.phase !== "draft" ||
+      take.notice !== null ||
+      active?.key === key
+    )
+      return;
+    const chat = take.host.label() ?? m(msg("Untitled thread"));
+    take.notice = toastManager.add({
+      type: "warning",
+      title: take.unconfirmed
+        ? m(msg`Your spoken message to “${{ chat }}” may not have been sent`)
+        : m(msg`Your spoken message to “${{ chat }}” was not sent`),
+      description: take.draft.text,
+      timeout: 0,
+      data: { hideCopyButton: false },
+      actionProps: {
+        children: m(msg({ context: "verb, opens the thread" })`Open`),
+        onClick: () => openTake(key, take),
+      },
+    });
+  });
+}
+
+/** Shows the thread a take belongs to with voice mode on, where its words can be sent. */
+function openTake(key: string, take: Take) {
+  take.host.open();
+  const mounted = hosts.get(key)?.findLast((host) => host.view === take.host.view);
+  if (mounted) enableVoiceMode(mounted.threadRef, mounted.view);
+  else opening = key;
+}
+
+function endTake(key: string, take: Take) {
+  if (takes.get(key) === take) takes.delete(key);
+  closeNotice(take);
+  take.cleanup();
+}
+
+/** Drops words the server already has, and waits for their answer. */
+function confirmSent(live: Active) {
+  const take = takes.get(live.key);
+  if (!take?.unconfirmed || take.phase !== "draft" || !take.ids) return;
+  const { messageId } = take.ids;
+  if (!readDetail(live.host.threadRef)?.runs.some((run) => run.userMessageId === messageId)) return;
+  endTake(live.key, take);
+  watchReply(live, messageId);
 }
 
 async function submit(live: Active, take: Take) {
-  if (active !== live || take.phase !== "draft" || !take.draft.text || blocked(live.host.threadRef))
+  if (active !== live || take.phase !== "draft" || !take.draft.text) return;
+  const block = blockOf(live.host.threadRef);
+  if (block) {
+    take.heldBack ??= block;
+    publish();
     return;
+  }
   take.phase = "sending";
-  publish();
-  const id = newMessageId();
   take.interrupted = false;
-  const valid = () => active === live && !take.interrupted && !blocked(live.host.threadRef);
-  const accepted = await live.host.submit(take.draft.text, id, valid).catch(() => false);
-  if (accepted) {
-    takes.delete(live.key);
-    if (active === live) watchReply(live, id);
+  take.heldBack = null;
+  take.refusal = null;
+  publish();
+  take.ids ??= { messageId: newMessageId(), commandId: CommandId.make(randomUUID()) };
+  const { messageId } = take.ids;
+  const valid = () =>
+    active === live && !take.interrupted && blockOf(live.host.threadRef) === null;
+  const outcome = await live.host
+    .submit({ text: take.draft.text, ...take.ids }, valid)
+    .catch((): VoiceSendOutcome => ({ kind: "unknown" }));
+  // The words may have gone back to a mode that was ended and started again meanwhile.
+  const now = active?.key === live.key ? active : null;
+  if (outcome.kind === "sent") {
+    endTake(live.key, take);
+    if (now) watchReply(now, messageId);
   } else {
     take.phase = "draft";
-    const m = await getMessages();
-    toastManager.add({
-      type: "warning",
-      title: m(msg("Delivery is unconfirmed. The original message may still arrive.")),
-    });
+    if (outcome.kind === "unknown") take.unconfirmed = true;
+    else {
+      take.refusal = outcome.reason;
+      // An earlier try may still have arrived, and only the server's answer says it did not.
+      if (outcome.answered || !take.unconfirmed) {
+        take.ids = null;
+        take.unconfirmed = false;
+      }
+    }
+    if (now) confirmSent(now);
+    else announceKept(live.key, take);
   }
   publish();
 }
 
-function interrupt(live: Active) {
+function interrupt(live: Active, reason: VoiceHoldBack) {
   const take = takes.get(live.key);
   if (!take) return;
   take.interrupted = true;
+  take.heldBack ??= reason;
   take.draft.interrupt();
   if (take.session.ownerKey !== take.target.ownerKey) return;
   if (take.session.state.phase === "preparing" && take.phase === "preparing") take.session.cancel();
   else if (take.session.state.phase === "recording") void take.session.stop();
 }
 
+/** Once let go, a take is on its way whatever this window does next. */
+function interruptHeld(live: Active, reason: VoiceHoldBack) {
+  if (takes.get(live.key)?.draft.held) interrupt(live, reason);
+}
+
+function discardSession(session: VoiceInputSession, target: VoiceInputTarget) {
+  if (session.ownerKey !== target.ownerKey) return;
+  session.cancel();
+  // Cancelling a retry that has only just begun puts its recording back.
+  if (session.state.recordingKept) session.cancel();
+}
+
 export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): symbol | null {
   const live = current(ref);
-  if (!live || live.host.view !== owner || takes.has(live.key) || live.reply || blocked(ref))
+  if (!live || live.host.view !== owner || (live.reply && !live.reading) || blockOf(ref))
     return null;
+  const { key } = live;
+  const kept = takes.get(key);
+  if (kept) {
+    if (!isSilent(kept)) return null;
+    endTake(key, kept);
+    discardSession(kept.session, kept.target);
+  }
   const source = live.host.source();
-  if (!source) {
-    live.host.openVoiceSettings();
+  if (source.kind !== "ready" || voiceInputHoldsMicrophone(source.session.state)) {
+    if (source.kind === "setup") live.host.openVoiceSettings();
+    else
+      notify((m) => ({
+        type: "warning",
+        title: m(msg("Could not start voice input")),
+        description:
+          source.kind === "unavailable"
+            ? source.reason
+            : m(msg("Another voice recording is already active.")),
+      }));
+    publish();
     return null;
   }
   const { session, context } = source;
-  if (voiceInputHoldsMicrophone(session.state)) return null;
   stopReply(live);
   if (readAloudController.getSnapshot().status !== "idle") readAloudController.stop();
   const draft = new VoiceDraft();
   const id = draft.press()!;
   let text = "";
   const target: VoiceInputTarget = {
-    ownerKey: "voice-mode:" + live.key,
+    ownerKey: "voice-mode:" + key,
     keepEmptyRecording: true,
-    label: null,
+    label: live.host.label(),
     persistent: true,
-    open: null,
+    open: () => openTake(key, take),
     readContext: () => context,
     readDraft: () => ({ text, selection: { start: text.length, end: text.length } }),
     commitDraft: (value) => {
@@ -355,67 +626,80 @@ export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): sy
     },
   };
   const release = retainVoiceInputSession(session);
-  const unpresent = presentVoiceOwner(target.ownerKey);
   const take: Take = {
     press: id,
-    interrupted: false,
     draft,
+    host: live.host,
     session,
     target,
     phase: "preparing",
+    interrupted: false,
+    heldBack: null,
+    refusal: null,
+    ids: null,
+    unconfirmed: false,
+    notice: null,
+    unpresent: presentVoiceOwner(target.ownerKey),
     cleanup: () => {
       unsubscribe();
-      unpresent();
+      take.unpresent?.();
+      take.unpresent = null;
       release();
     },
   };
-  takes.set(live.key, take);
+  takes.set(key, take);
   let started = false;
   const unsubscribe = session.subscribe(() => {
-    if (session.ownerKey !== target.ownerKey) return;
-    const state = session.state;
+    if (session.ownerKey !== target.ownerKey) {
+      // Another draft has the microphone, so this take is over.
+      endTake(key, take);
+      publish();
+      return;
+    }
+    const { state } = session;
     // start() publishes the new target before it enters preparing.
     if (state.phase === "preparing") started = true;
     if (!started) return;
-    if (voiceRetryReleasesSend(state)) draft.interrupt();
+    if (voiceRetryReleasesSend(state)) {
+      draft.interrupt();
+      take.heldBack ??= "retries";
+    }
     if (state.phase === "preparing" || state.phase === "recording") {
       if (take.phase !== "retry") take.phase = state.phase;
     } else if (state.phase === "transcribing" || state.phase === "post-processing") {
       take.phase = "transcribing";
     } else if (state.phase === "error" && state.recordingKept) {
       draft.interrupt();
+      take.heldBack ??= "recovered";
       take.phase = "retry";
-    } else if (take.phase !== "preparing" || state.phase === "error") {
+    } else {
+      const send = draft.finish(text) && state.phase === "idle";
       take.cleanup();
-      const send = draft.finish(text);
-      if (draft.text) {
+      if (state.phase === "error") {
+        notify((m) => ({
+          type: "warning",
+          title: m(msg("Voice input failed")),
+          description:
+            resolveVoiceInputState(state, m).error ?? m(msg("No speech was detected.")),
+        }));
+        // Left in place, the error would offer to record again with no button held.
+        session.cancel();
+      }
+      if (!draft.text) takes.delete(key);
+      else {
         take.phase = "draft";
-        if (send && state.phase === "idle") void submit(live, take);
-      } else {
-        takes.delete(live.key);
-        if (state.phase === "error") {
-          void getMessages().then((m) =>
-            toastManager.add({
-              type: "warning",
-              title: m(msg("Voice input failed")),
-              description: state.error ?? m(msg("No speech was detected.")),
-            }),
-          );
-        }
+        if (!send) take.heldBack ??= "recovered";
+        const now = active?.key === key ? active : null;
+        if (send && now) void submit(now, take);
+        else if (!now) announceKept(key, take);
       }
     }
     publish();
   });
   void session.start(target).finally(() => {
-    if (
-      takes.get(live.key) === take &&
-      take.phase === "preparing" &&
-      session.state.phase === "idle"
-    ) {
-      take.cleanup();
-      takes.delete(live.key);
-      publish();
-    }
+    if (started || takes.get(key) !== take) return;
+    endTake(key, take);
+    publish();
   });
   return id;
 }
@@ -424,13 +708,23 @@ export function releaseVoiceMode(ref: ScopedThreadRef, press: symbol) {
   const live = current(ref);
   const take = live && takes.get(live.key);
   if (!live || !take || !take.draft.release(press)) return;
-  if (blocked(ref) || take.session.state.phase !== "recording") interrupt(live);
-  else void take.session.stop();
+  const block = blockOf(ref);
+  const { phase } = take.session.state;
+  if (phase === "preparing") {
+    notify((m) => ({
+      type: "info",
+      title: m(msg("Nothing was recorded")),
+      description: m(msg("Keep holding, and speak once it says “Release to send”.")),
+    }));
+    interrupt(live, "stopped");
+  } else if (block) interrupt(live, block);
+  // A recording that reached its time limit is being transcribed already.
+  else if (phase === "recording") void take.session.stop();
 }
 
 export function cancelVoicePress(ref: ScopedThreadRef, press: symbol) {
   const live = current(ref);
-  if (live && takes.get(live.key)?.press === press) interrupt(live);
+  if (live && takes.get(live.key)?.press === press) interruptHeld(live, "stopped");
 }
 
 export function retryVoiceDraft(ref: ScopedThreadRef) {
@@ -440,7 +734,7 @@ export function retryVoiceDraft(ref: ScopedThreadRef) {
     take?.phase !== "retry" ||
     !take.session.state.recordingKept ||
     take.session.ownerKey !== take.target.ownerKey ||
-    blocked(ref)
+    blockOf(ref)
   )
     return;
   void take.session.start(take.target);
@@ -455,19 +749,20 @@ export function sendVoiceDraft(ref: ScopedThreadRef) {
 export function discardVoiceDraft(ref: ScopedThreadRef) {
   const live = current(ref);
   const take = live && takes.get(live.key);
-  if (!live || !take || (take.phase !== "retry" && take.phase !== "draft")) return;
-  takes.delete(live.key);
-  if (take.phase === "retry") {
-    take.cleanup();
-    if (take.session.ownerKey === take.target.ownerKey) take.session.cancel();
-  }
+  if (!live || !take) return;
+  if (take.phase !== "retry" && take.phase !== "draft" && take.phase !== "transcribing") return;
+  const recorded = take.phase !== "draft";
+  endTake(live.key, take);
+  if (recorded) discardSession(take.session, take.target);
   publish();
 }
 
 export function registerVoiceModeHost(next: VoiceModeHost) {
   const key = hostKey(next.threadRef);
   hosts.set(key, [...(hosts.get(key) ?? []), next]);
-  publish();
+  if (opening === key) enableVoiceMode(next.threadRef, next.view);
+  else publish();
+  opening = null;
   return () => {
     const rest = (hosts.get(key) ?? []).filter((mounted) => mounted !== next);
     if (rest.length) hosts.set(key, rest);
@@ -486,19 +781,26 @@ export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
   const shell = environmentThreadShells.quietThreadShellAtom(ref);
   let previous = readShell(ref);
   const changed = () => {
+    confirmSent(live);
     const now = readShell(ref);
-    if (
-      blocked(ref) ||
-      now?.latestRun?.runId !== previous?.latestRun?.runId ||
-      now?.settledOverride !== previous?.settledOverride ||
-      now?.settledAt !== previous?.settledAt
-    )
-      interrupt(live);
-    previous = now;
-    if (!now || now.hasPendingApprovals || now.hasPendingUserInput) stopReply(live);
+    const block = blockOf(ref);
+    // A connection that went away says nothing about the thread.
+    if (now) {
+      if (block) interrupt(live, block === "working" ? "turn" : block);
+      else if (
+        previous &&
+        (now.latestRun?.runId !== previous.latestRun?.runId ||
+          now.settledOverride !== previous.settledOverride ||
+          now.settledAt !== previous.settledAt)
+      )
+        interrupt(live, "turn");
+      previous = now;
+    }
+    // Only the sound gives way to a decision; an answer still to come is waited for.
+    if ((block === "approval" || block === "input") && live.reading) stopReply(live);
     publish();
   };
-  const blur = () => interrupt(live);
+  const blur = () => interruptHeld(live, "window");
   const hide = () => disableVoiceMode(ref);
   const visibility = () => {
     if (win.document.hidden) blur();
@@ -520,21 +822,21 @@ export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
     },
   };
   active = live;
+  const take = takes.get(key);
+  if (take) {
+    closeNotice(take);
+    if (take.phase !== "draft" && take.phase !== "sending")
+      take.unpresent ??= presentVoiceOwner(take.target.ownerKey);
+  }
   const offShell = appAtomRegistry.subscribe(shell, changed);
-  let busy = detailBusy(ref);
-  const offDetail = appAtomRegistry.subscribe(environmentThreadDetails.quietThreadAtom(ref), () => {
-    const next = detailBusy(ref);
-    if (next === busy) return;
-    busy = next;
-    if (busy) interrupt(live);
-    publish();
-  });
+  const offDetail = appAtomRegistry.subscribe(environmentThreadDetails.quietThreadAtom(ref), changed);
   const offReading = readAloudController.subscribe(() => syncReading(live));
   win.addEventListener("blur", blur);
   win.addEventListener("pagehide", hide);
   win.document?.addEventListener("visibilitychange", visibility);
   win.document?.addEventListener("freeze", blur);
   win.document?.addEventListener("resume", blur);
+  confirmSent(live);
   publish();
 }
 
@@ -544,7 +846,14 @@ export function disableVoiceMode(ref?: ScopedThreadRef) {
   active = null;
   live.close();
   stopReply(live);
-  interrupt(live);
+  interrupt(live, "left");
+  const take = takes.get(live.key);
+  if (take) {
+    // The pill for recordings whose editor is off screen now shows this one.
+    take.unpresent?.();
+    take.unpresent = null;
+    announceKept(live.key, take);
+  }
   publish();
 }
 
@@ -556,13 +865,10 @@ export function toggleVoiceMode(ref: ScopedThreadRef, owner: Window) {
 export function voiceModeTakesEscape(ref: ScopedThreadRef, owner: Window): boolean {
   const live = current(ref);
   if (!live || live.host.view !== owner) return false;
+  const phase = takes.get(live.key)?.phase;
   if (live.reading) stopReply(live);
-  else if (
-    takes.get(live.key)?.phase === "recording" ||
-    takes.get(live.key)?.phase === "preparing" ||
-    takes.get(live.key)?.phase === "transcribing"
-  )
-    interrupt(live);
+  else if (phase === "recording" || phase === "preparing" || phase === "transcribing")
+    interrupt(live, "stopped");
   else return false;
   publish();
   return true;
