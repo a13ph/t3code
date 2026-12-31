@@ -67,6 +67,7 @@ export type VoiceRecordingContext = {
 
 export type VoiceInputTarget = {
   readonly attachRecording?: VoiceRecordingHandler | null;
+  readonly keepEmptyRecording?: boolean;
   readonly ownerKey: string;
   /** Names the draft in the indicator shown while its editor is off screen. */
   readonly label: string | null;
@@ -259,6 +260,7 @@ export class VoiceInputSession {
     };
     this.controller = new VoiceInputController({
       recorder: platform.recorder,
+      keepEmptyRecording: () => this.target?.keepEmptyRecording === true,
       canStart: () => !this.target?.attachRecording || readRawAudioChoice() === true,
       getRecordingHandler: () => {
         const target = this.target;

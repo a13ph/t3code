@@ -300,6 +300,7 @@ export function pressVoiceMode(ref: ScopedThreadRef): symbol | null {
   let text = "";
   const target: VoiceInputTarget = {
     ownerKey: "voice-mode:" + live.key,
+    keepEmptyRecording: true,
     label: null,
     persistent: true,
     open: null,

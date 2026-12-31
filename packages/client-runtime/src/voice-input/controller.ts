@@ -169,6 +169,8 @@ export type VoiceInputControllerDependencies = {
   ) => void;
   /** Fires before returning to idle, only after a recording or transcript reached the draft. */
   readonly onDraftCommitted?: () => void;
+  /** A held reply may be too short to recognize on the first attempt. */
+  readonly keepEmptyRecording?: () => boolean;
   readonly onStateChange: (state: VoiceInputState) => void;
 };
 
@@ -824,6 +826,7 @@ export class VoiceInputController {
         return;
       }
       if (result.kind === "empty") {
+        if (this.dependencies.keepEmptyRecording?.()) this.keepForRetry();
         if (interruption) this.setFailure(interruption, "retry");
         else this.setError(msg("No speech was detected."), "retry", "no-speech");
         return;

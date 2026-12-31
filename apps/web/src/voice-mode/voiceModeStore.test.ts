@@ -372,3 +372,20 @@ it("does not grant a late decision even when it clears before the settings save"
   expect(mode.getVoiceModeView()).toMatchObject({ phase: "draft", text: "yes" });
   mode.discardVoiceDraft(ref);
 });
+
+it("keeps a take when a short word produced an empty transcript", async () => {
+  fixture.transcribe.mockResolvedValueOnce("");
+  const press = mode.pressVoiceMode(ref)!;
+  await flush();
+  mode.releaseVoiceMode(ref, press);
+  await flush();
+  expect(send).not.toHaveBeenCalled();
+  expect(session.state.recordingKept).toBe(true);
+  expect(mode.getVoiceModeView().phase).toBe("retry");
+  mode.retryVoiceDraft(ref);
+  await flush();
+  expect(fixture.record).toHaveBeenCalledOnce();
+  expect(mode.getVoiceModeView()).toMatchObject({ phase: "draft", text: "yes" });
+  expect(send).not.toHaveBeenCalled();
+  mode.discardVoiceDraft(ref);
+});
