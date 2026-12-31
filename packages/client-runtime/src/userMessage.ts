@@ -70,6 +70,13 @@ const LONE_LIST_MARKER = /^\s*(?:([-+*])|(\d{1,9})([.)]))\s*$/;
 
 /** Markdown reads a message that is only a list marker, such as "+", as an empty list item. */
 export function escapeLoneListMarker(text: string): string {
+  // A late answer arrives as a user message with the question quoted above it.
+  if (text.startsWith(">")) {
+    return text.replace(
+      /^(>[^\n]*\n\n)([-+*]|\d{1,9}[.)])(?=\n\n>|$)/gm,
+      (_, quote: string, marker: string) => quote + escapeLoneListMarker(marker),
+    );
+  }
   return text.replace(
     LONE_LIST_MARKER,
     (_, bullet: string = "", digits: string = "", delimiter: string = "") =>
