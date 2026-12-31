@@ -1,7 +1,11 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { ProviderOptionSelection, UnifiedSettings } from "@t3tools/contracts";
-import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
-import { useMessages } from "gt-react";
+import {
+  createModelSelection,
+  normalizeSelectionOptions,
+  resolveSelectableModel,
+} from "@t3tools/shared/model";
+import { msg, useMessages } from "gt-react";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -171,7 +175,9 @@ export function useComposerSelection(input: ComposerSelectionInput) {
         return;
       }
     }
+    const isPreset = options?.options !== undefined;
     // The picker lists an unavailable or hidden model only as the active selection, so re-picking keeps it.
+    // A preset names its model, so it may be one the list hides.
     const resolvedModel = resolveAppModelSelectionForInstance(
       instanceId,
       settings,
@@ -180,11 +186,31 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       {
         preserveUnavailableSelection: true,
         preserveHiddenSelection:
-          threadHasStarted(activeThread) &&
-          activeThread.modelSelection.instanceId === instanceId &&
-          activeThread.modelSelection.model === model,
+          isPreset ||
+          (threadHasStarted(activeThread) &&
+            activeThread.modelSelection.instanceId === instanceId &&
+            activeThread.modelSelection.model === model),
       },
     );
+    // A model that is gone resolves to the provider's default, which the preset did not name.
+    if (
+      isPreset &&
+      resolvedModel !== model &&
+      (!entry ||
+        !resolvedModel ||
+        resolveSelectableModel(
+          entry.driver,
+          model,
+          entry.models.filter((candidate) => candidate.slug === resolvedModel),
+        ) === null)
+    ) {
+      toastManager.add({
+        type: "warning",
+        title: messages(msg`${{ model }} (Unavailable)`),
+      });
+      if (options?.focusComposer !== false) scheduleComposerFocus();
+      return;
+    }
     const storedDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
     const draft = draftModelSelectionApplies(storedDraft, threadHasStarted(activeThread))
       ? storedDraft
@@ -197,7 +223,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection;
     if (
       !resolvedModel ||
-      (options?.options === undefined &&
+      (!isPreset &&
         instanceId === shownInstanceId &&
         shownSelection.instanceId === instanceId &&
         shownSelection.model === resolvedModel)

@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ModelSelection,
   RunId,
   ThreadId,
   type ServerProvider,
@@ -79,6 +80,7 @@ function Picker(props: {
   thread: EnvironmentThreadShell;
   runtime: Parameters<typeof useComposerSelection>[0]["activeRuntime"];
   model?: string;
+  presetOptions?: ModelSelection["options"];
   settings?: UnifiedSettings;
   providers?: ReadonlyArray<ServerProvider>;
   draftTarget?: Parameters<typeof useComposerSelection>[0]["composerDraftTarget"];
@@ -109,6 +111,7 @@ function Picker(props: {
         onProviderModelSelectStable(
           props.thread.modelSelection.instanceId,
           props.model ?? stored.model,
+          props.presetOptions ? { options: props.presetOptions } : undefined,
         )
       }
     >
@@ -158,6 +161,64 @@ it("keeps a queued edit's model pick in its own draft", async () => {
   );
   expect(store.getComposerDraft(threadRef)).toBeNull();
   expect(setModelSelection).not.toHaveBeenCalled();
+});
+
+it.each([
+  { preset: "hidden", model: "gpt-6.1-sol", saved: ["gpt-6.1-sol"] },
+  { preset: "removed", model: "gpt-5-gone", saved: [] },
+])("never swaps the model of a preset whose model is $preset", async ({ preset, model, saved }) => {
+  const { setModelSelection } = setup();
+  setModelSelection.mockResolvedValue(AsyncResult.success(undefined));
+  const claude = ProviderInstanceId.make("claude-preset");
+  const thread = {
+    environmentId,
+    id: ThreadId.make(`thread-preset-${preset}`),
+    modelSelection: createModelSelection(claude, "gpt-6-astra"),
+  } as EnvironmentThreadShell;
+  appAtomRegistry.set(shellAtom(thread.id), thread);
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={null}
+        model={model}
+        presetOptions={[{ id: "effort", value: "high" }]}
+        settings={{
+          ...DEFAULT_UNIFIED_SETTINGS,
+          providerModelPreferences: { [claude]: { hiddenModels: ["gpt-6.1-sol"], modelOrder: [] } },
+        }}
+        providers={[
+          {
+            ...providers[0]!,
+            instanceId: claude,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            models: [
+              { slug: "gpt-6.1-sol", name: "Sol", isCustom: false, capabilities: {} },
+              {
+                slug: "gpt-6-astra",
+                name: "Astra",
+                isCustom: false,
+                isDefault: true,
+                capabilities: {},
+              },
+            ],
+          },
+        ]}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+
+  expect(setModelSelection.mock.calls).toEqual(
+    saved.map((slug) => [
+      expect.objectContaining({
+        input: {
+          threadId: thread.id,
+          modelSelection: expect.objectContaining({ instanceId: claude, model: slug }),
+        },
+      }),
+    ]),
+  );
 });
 
 it("keeps a started thread's hidden model when its checked row is picked again", async () => {

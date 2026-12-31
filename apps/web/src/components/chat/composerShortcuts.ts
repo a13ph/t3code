@@ -52,9 +52,11 @@ export function composerShortcutCommands(
     ...(Object.fromEntries(
       MODEL_PRESET_KEYBINDING_COMMANDS.map((command, index) => [
         command,
-        (({ event }) => {
-          if (!event.repeat) composerRef.current?.applyModelPreset(index);
-        }) satisfies ChatShortcutHandler,
+        (({ event }) =>
+          event.repeat
+            ? undefined
+            : (composerRef.current?.applyModelPreset(index) ??
+              false)) satisfies ChatShortcutHandler,
       ]),
     ) as Record<ModelPresetKeybindingCommand, ChatShortcutHandler>),
     "composer.host": openControl(composerRef, "composer.host"),

@@ -492,8 +492,8 @@ export interface ChatComposerHandle {
   replyToResponse: (response: ResponseContextRecord) => boolean;
   openModelPicker: () => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
-  /** Switches to the saved preset at this position, if there is one. */
-  applyModelPreset: (index: number) => void;
+  /** Switches to the saved preset at this position. False when there is none. */
+  applyModelPreset: (index: number) => boolean;
   toggleModelPicker: () => void;
   openControl: (command: KeybindingCommand) => void;
   isModelPickerOpen: () => boolean;
@@ -4899,8 +4899,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       applyModelPreset: (index) => {
         const preset = modelPresets[index];
-        if (!preset || noProviderAvailable || isEditingQueuedMessage) return;
-        onProviderModelSelect(preset.provider, preset.model, { options: preset.options });
+        if (!preset) return false;
+        if (!noProviderAvailable && !isEditingQueuedMessage) {
+          onProviderModelSelect(preset.provider, preset.model, { options: preset.options });
+        }
+        return true;
       },
       toggleModelPicker: () => {
         if (isComposerModelPickerOpen) {
