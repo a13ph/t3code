@@ -13,6 +13,8 @@ import {
 
 const fixture = vi.hoisted(() => ({
   shell: vi.fn(),
+  rows: [] as unknown[],
+  start: vi.fn(async () => {}),
   releaseRows: vi.fn(),
   notices: vi.fn(),
 }));
@@ -23,7 +25,7 @@ vi.mock("../state/threads", () => ({
 }));
 vi.mock("../rpc/atomRegistry", () => ({
   appAtomRegistry: {
-    get: (key: string) => (key === "rows" ? [] : null),
+    get: (key: string) => (key === "rows" ? fixture.rows : null),
     subscribe: (key: string, fn: () => void) => {
       if (key === "rows") return fixture.releaseRows;
       fixture.shell.mockImplementation(fn);
@@ -38,16 +40,30 @@ vi.mock("../speech/readAloud", () => ({
   readAloudController: {
     getSnapshot: () => ({ id: null, status: "idle" }),
     subscribe: () => () => {},
+    start: fixture.start,
     stop: () => {},
   },
 }));
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: fixture.notices } }));
+
+it("reads only a completed final answer from the requested turn", async () => {
+  using _host = mount();
+  fixture.shell({ latestRun: { runId: "a", status: "running" } });
+  fixture.rows = ["partial_answer", "commentary", undefined, "final_answer"].map((phase, i) => ({
+    item: { type: "assistant_message", runId: "a", messageId: String(i), text: "interim",
+      phase, delivery: i === 3 ? "async" : undefined },
+  }));
+  fixture.shell({ latestRun: { runId: "a", status: "completed" } });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(fixture.start).not.toHaveBeenCalled();
+});
 
 const threadRef = scopeThreadRef(EnvironmentId.make("env"), ThreadId.make("thread"));
 
 function mount(session: VoiceInputSession | null = null, submit = () => {}) {
   vi.useFakeTimers();
   vi.stubGlobal("window", new EventTarget());
+  fixture.rows = [];
   fixture.releaseRows.mockClear();
   fixture.notices.mockClear();
   const leave = registerVoiceModeHost({

@@ -202,23 +202,18 @@ function startWatching(current: VoiceModeHost) {
   };
 }
 
-/**
- * The reply voice mode reads: the run's last finished assistant message that is not commentary.
- * With `orCommentary`, a run that ended on commentary alone gives that instead.
- */
-function findReply(ref: ScopedThreadRef, runId: string, orCommentary = false) {
+/** Only explicitly final messages are eligible for automatic playback. */
+function findReply(ref: ScopedThreadRef, runId: string) {
   const rows = appAtomRegistry.get(environmentThreadDetails.timelineVisibleTurnItemsAtom(ref));
-  let fallback: { readonly messageId: string; readonly text: string } | null = null;
   for (let index = rows.length - 1; index >= 0; index--) {
     const item = rows[index]?.item;
     if (item?.type !== "assistant_message" || item.runId !== runId) continue;
     if (item.streaming) return undefined;
     if (!item.text.trim()) continue;
-    if (item.phase !== "commentary" && item.delivery !== "async")
+    if (item.phase === "final_answer" && item.delivery !== "async")
       return { messageId: item.messageId, text: item.text };
-    fallback ??= { messageId: item.messageId, text: item.text };
   }
-  return orCommentary ? (fallback ?? undefined) : undefined;
+  return undefined;
 }
 
 function waitForReply(ref: ScopedThreadRef, runId: string, signal: AbortSignal) {
@@ -238,8 +233,7 @@ function waitForReply(ref: ScopedThreadRef, runId: string, signal: AbortSignal) 
       const reply = findReply(ref, runId);
       if (reply) finish(reply);
     });
-    // The final answer can trail its commentary, so commentary is read only once the wait is over.
-    const timer = setTimeout(() => finish(findReply(ref, runId, true) ?? null), REPLY_WAIT_MS);
+    const timer = setTimeout(() => finish(findReply(ref, runId) ?? null), REPLY_WAIT_MS);
   });
 }
 
