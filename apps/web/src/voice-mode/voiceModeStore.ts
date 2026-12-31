@@ -11,7 +11,7 @@ import {
 import { selectSpokenReplies, VoiceDraft } from "@t3tools/client-runtime/voice-mode";
 import {
   CommandId,
-  type MessageId,
+  MessageId,
   type OrchestrationV2Run,
   type ReadAloudSettings,
   type ScopedThreadRef,
@@ -91,8 +91,7 @@ type Take = {
   readonly press: symbol;
   readonly draft: VoiceDraft;
   readonly host: VoiceModeHost;
-  readonly session: VoiceInputSession;
-  readonly target: VoiceInputTarget;
+  readonly recording: { session: VoiceInputSession; target: VoiceInputTarget } | null;
   phase: "preparing" | "recording" | "transcribing" | "retry" | "draft" | "sending";
   /** Something ended the right to send while a send was still on its way out. */
   interrupted: boolean;
@@ -207,7 +206,7 @@ function blockOf(ref: ScopedThreadRef, completedRunId?: string): VoiceBlock | nu
 
 /** A recording without speech holds no words to lose, so the next press replaces it. */
 function isSilent(take: Take) {
-  return take.phase === "retry" && take.session.state.errorCode === "no-speech";
+  return take.phase === "retry" && take.recording?.session.state.errorCode === "no-speech";
 }
 
 /** Keeps the shown view while nothing in it changed, so a busy thread does not redraw it. */
@@ -524,8 +523,77 @@ function openTake(key: string, take: Take) {
   else opening = key;
 }
 
+// The main window owns the store, including takes from its pop-outs.
+const savedKey = (key: string) => "t3code:voice-draft:v1:" + key;
+
+function saveTranscript(key: string, take: Take | null) {
+  try {
+    if (!take) window.sessionStorage?.removeItem(savedKey(key));
+    else {
+      window.sessionStorage?.setItem(
+        savedKey(key),
+        JSON.stringify({ text: take.draft.text, ids: take.ids }),
+      );
+    }
+  } catch {
+    // Storage can be disabled or full. Keep the in-memory draft.
+  }
+}
+
+function restoreTranscript(key: string, host: VoiceModeHost): Take | null {
+  try {
+    const raw = window.sessionStorage?.getItem(savedKey(key));
+    if (!raw) return null;
+    const saved: unknown = JSON.parse(raw);
+    if (
+      !saved ||
+      typeof saved !== "object" ||
+      !("text" in saved) ||
+      typeof saved.text !== "string" ||
+      !saved.text.trim() ||
+      !("ids" in saved)
+    )
+      return null;
+    const { ids } = saved;
+    if (
+      ids !== null &&
+      (!ids ||
+        typeof ids !== "object" ||
+        !("messageId" in ids) ||
+        typeof ids.messageId !== "string" ||
+        !("commandId" in ids) ||
+        typeof ids.commandId !== "string")
+    )
+      return null;
+    return {
+      host,
+      draft: VoiceDraft.recover(saved.text),
+      press: Symbol(),
+      recording: null,
+      phase: "draft",
+      interrupted: true,
+      heldBack: "recovered",
+      refusal: null,
+      waits: false,
+      ids: ids && {
+        messageId: MessageId.make(ids.messageId),
+        commandId: CommandId.make(ids.commandId),
+      },
+      unconfirmed: ids !== null,
+      notice: null,
+      unpresent: null,
+      cleanup: () => {},
+    };
+  } catch {
+    return null;
+  }
+}
+
 function endTake(key: string, take: Take) {
-  if (takes.get(key) === take) takes.delete(key);
+  if (takes.get(key) === take) {
+    takes.delete(key);
+    if (take.draft.text) saveTranscript(key, null);
+  }
   closeNotice(take);
   take.cleanup();
 }
@@ -556,6 +624,7 @@ async function submit(live: Active, take: Take) {
   take.refusal = null;
   publish();
   take.ids ??= { messageId: newMessageId(), commandId: CommandId.make(randomUUID()) };
+  saveTranscript(live.key, take);
   const { messageId } = take.ids;
   const valid = () => active === live && !take.interrupted && blockOf(live.host.threadRef) === null;
   const outcome = await live.host
@@ -578,6 +647,7 @@ async function submit(live: Active, take: Take) {
         take.unconfirmed = false;
       }
     }
+    saveTranscript(live.key, take);
     if (now) confirmSent(now);
     else announceKept(live.key, take);
   }
@@ -601,15 +671,17 @@ function interrupt(live: Active, reason: VoiceHoldBack) {
     take.refusal = null;
   }
   take.draft.interrupt();
-  if (take.session.ownerKey !== take.target.ownerKey) return;
-  if (take.session.state.phase === "preparing" && take.phase === "preparing") {
+  if (!take.recording) return;
+  const { session, target } = take.recording;
+  if (session.ownerKey !== target.ownerKey) return;
+  if (session.state.phase === "preparing" && take.phase === "preparing") {
     notify((m) => ({
       type: "info",
       title: m(msg("Nothing was recorded")),
       description: m(msg("Keep holding, and speak once it says “Release to send”.")),
     }));
-    take.session.cancel();
-  } else if (take.session.state.phase === "recording") void take.session.stop();
+    session.cancel();
+  } else if (session.state.phase === "recording") void session.stop();
 }
 
 /** Once let go, a take is on its way whatever this window does next. */
@@ -633,7 +705,7 @@ export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): sy
   if (kept) {
     if (!isSilent(kept)) return null;
     endTake(key, kept);
-    discardSession(kept.session, kept.target);
+    if (kept.recording) discardSession(kept.recording.session, kept.recording.target);
   }
   const source = live.host.source();
   if (source.kind !== "ready" || voiceInputHoldsMicrophone(source.session.state)) {
@@ -674,8 +746,7 @@ export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): sy
     press: id,
     draft,
     host: live.host,
-    session,
-    target,
+    recording: { session, target },
     phase: "preparing",
     interrupted: false,
     heldBack: null,
@@ -732,6 +803,7 @@ export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): sy
       if (!draft.text) takes.delete(key);
       else {
         take.phase = "draft";
+        saveTranscript(key, take);
         if (!send) take.heldBack ??= "recovered";
         const now = active?.key === key ? active : null;
         if (send && now) void submit(now, take);
@@ -751,13 +823,13 @@ export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): sy
 export function releaseVoiceMode(ref: ScopedThreadRef, press: symbol) {
   const live = current(ref);
   const take = live && takes.get(live.key);
-  if (!live || !take || !take.draft.release(press)) return;
+  if (!live || !take?.recording || !take.draft.release(press)) return;
   const block = blockOf(ref);
-  const { phase } = take.session.state;
+  const { phase } = take.recording.session.state;
   if (phase === "preparing") interrupt(live, "stopped");
   else if (block && block !== "offline") interrupt(live, block);
   // A recording that reached its time limit is being transcribed already.
-  else if (phase === "recording") void take.session.stop();
+  else if (phase === "recording") void take.recording.session.stop();
 }
 
 export function cancelVoicePress(ref: ScopedThreadRef, press: symbol) {
@@ -770,12 +842,12 @@ export function retryVoiceDraft(ref: ScopedThreadRef) {
   const take = live && takes.get(live.key);
   if (
     take?.phase !== "retry" ||
-    !take.session.state.recordingKept ||
-    take.session.ownerKey !== take.target.ownerKey ||
+    !take.recording?.session.state.recordingKept ||
+    take.recording.session.ownerKey !== take.recording.target.ownerKey ||
     blockOf(ref)
   )
     return;
-  void take.session.start(take.target);
+  void take.recording.session.start(take.recording.target);
 }
 
 export function sendVoiceDraft(ref: ScopedThreadRef) {
@@ -791,13 +863,20 @@ export function discardVoiceDraft(ref: ScopedThreadRef) {
   if (take.phase !== "retry" && take.phase !== "draft" && take.phase !== "transcribing") return;
   const recorded = take.phase !== "draft";
   endTake(live.key, take);
-  if (recorded) discardSession(take.session, take.target);
+  if (recorded && take.recording) discardSession(take.recording.session, take.recording.target);
   publish();
 }
 
 export function registerVoiceModeHost(next: VoiceModeHost) {
   const key = hostKey(next.threadRef);
   hosts.set(key, [...(hosts.get(key) ?? []), next]);
+  if (!takes.has(key)) {
+    const restored = restoreTranscript(key, next);
+    if (restored) {
+      takes.set(key, restored);
+      announceKept(key, restored);
+    }
+  }
   if (opening === key) enableVoiceMode(next.threadRef, next.view);
   else publish();
   opening = null;
@@ -865,8 +944,8 @@ export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
   const take = takes.get(key);
   if (take) {
     closeNotice(take);
-    if (take.phase !== "draft" && take.phase !== "sending")
-      take.unpresent ??= presentVoiceOwner(take.target.ownerKey);
+    if (take.recording && take.phase !== "draft" && take.phase !== "sending")
+      take.unpresent ??= presentVoiceOwner(take.recording.target.ownerKey);
   }
   const offShell = appAtomRegistry.subscribe(shell, changed);
   const offDetail = appAtomRegistry.subscribe(

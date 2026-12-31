@@ -7,6 +7,14 @@ export class VoiceDraft {
   private finished = false;
   private transcript = "";
 
+  static recover(text: string) {
+    const draft = new VoiceDraft();
+    draft.started = true;
+    draft.finished = true;
+    draft.transcript = text;
+    return draft;
+  }
+
   get text() {
     return this.transcript;
   }

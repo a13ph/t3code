@@ -967,6 +967,48 @@ it.each(["back", "synced", "turn", "end"])(
   },
 );
 
+it("recovers an unconfirmed transcript after reload and retries only on request", async () => {
+  const values = new Map<string, string>();
+  Object.assign(window, {
+    sessionStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    },
+  });
+  send.mockResolvedValueOnce({ kind: "unknown" });
+  const first = await speak();
+  window.dispatchEvent(new Event("pagehide"));
+  vi.resetModules();
+  const reloaded = await import("./voiceModeStore");
+  const unregister = reloaded.registerVoiceModeHost({
+    threadRef: ref,
+    view: window,
+    label: () => "Garden plans",
+    open,
+    source: () => ({ kind: "setup" }),
+    submit: send,
+    openVoiceSettings,
+  });
+  try {
+    reloaded.enableVoiceMode(ref);
+    reloaded.sendWaitingVoice(ref);
+    await flush();
+    expect(reloaded.getVoiceModeView()).toMatchObject({
+      phase: "draft",
+      unconfirmed: true,
+      text: first.text,
+    });
+    expect(send).toHaveBeenCalledOnce();
+    reloaded.sendVoiceDraft(ref);
+    await flush();
+    expect(send.mock.calls.map(([turn]) => turn)).toEqual([first, first]);
+    expect(values.size).toBe(0);
+  } finally {
+    unregister();
+  }
+});
+
 it("sends again under the same ids while the outcome is unknown", async () => {
   send.mockResolvedValueOnce({ kind: "unknown" });
   const first = await speak();

@@ -89,7 +89,10 @@ it may already have been sent. **Send** does not send it twice.
 **Discard** also gives up a recording that is still being transcribed.
 **End voice mode** or leaving the thread turns the mode off. A notice
 then names the thread your unsent words wait in, and **Open** takes you
-back to them. Closing or reloading the tab loses unsent voice drafts.
+back to them. Reloading the tab keeps finished transcripts in session
+storage when available. Open the thread and choose **Send** to retry
+or **Discard** to clear the words. Closing the tab ends that storage.
+Reloading before transcription finishes loses the recording.
 
 ## Improve recognition and cleanup
 
