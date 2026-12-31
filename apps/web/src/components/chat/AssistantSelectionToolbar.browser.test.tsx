@@ -72,6 +72,23 @@ it("offers the Cite button for a mouse selection while cite on selection is off"
   expect(onCite).not.toHaveBeenCalled();
 });
 
+it.each(["Shift", "Alt"])(
+  "only selects when %s is held at release while cite on selection is on",
+  async (key) => {
+    using _settings = citeOnSelectionSetting(true);
+    const onCite = vi.fn((_citation: AssistantCitation) => true);
+    await using _screen = await render(<Timeline onCite={onCite} />);
+
+    await userEvent.keyboard(`{${key}>}`);
+    await userEvent.dblClick(page.getByText("hello", { exact: true }));
+    await userEvent.keyboard(`{/${key}}`);
+
+    await expect.element(page.getByLabelText("Cite selection in composer")).toBeVisible();
+    expect(window.getSelection()?.toString().trim()).toBe("hello");
+    expect(onCite).not.toHaveBeenCalled();
+  },
+);
+
 it("offers the Cite button for words that sit in an inline box with clipping", async () => {
   using _settings = citeOnSelectionSetting(false);
   await using _screen = await render(<Timeline onCite={() => true} clipsLabel />);
