@@ -137,6 +137,21 @@ const ClaudeKeeperTurnState = Schema.Struct({
       tasks: Schema.Array(OrchestrationV2PendingBackgroundTask),
       awaitedTaskIds: Schema.Array(Schema.String),
       scheduledWakeup: Schema.optional(Schema.Number),
+      wakeReplay: Schema.optional(
+        Schema.Struct({
+          settled: Schema.Array(Schema.String),
+          commands: Schema.Array(Schema.String),
+          active: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          calls: Schema.Array(
+            Schema.Struct({
+              id: Schema.String,
+              prompt: Schema.optionalKey(Schema.String),
+              stop: Schema.Boolean,
+            }),
+          ),
+          lastCall: Schema.NullOr(Schema.Number),
+        }),
+      ),
       pendingWakeup: Schema.optional(
         Schema.Struct({
           kind: Schema.Literal("wakeup"),
@@ -489,6 +504,7 @@ export const registerClaudeKeeperTurn = Effect.fnUntraced(function* (input: {
             ...(Ref.getUnsafe(input.awaitedBackgroundTasks).get(query.nativeThreadId) ?? []),
           ],
           ...(scheduledWakeup === undefined ? {} : { scheduledWakeup }),
+          wakeReplay: tracker.replayState(),
           ...(pendingWakeup === undefined
             ? {}
             : {

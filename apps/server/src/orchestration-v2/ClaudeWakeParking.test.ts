@@ -146,6 +146,30 @@ describe("wake tracker", () => {
     scheduleWakeup(after, "wake", 600, NOW + MINUTE, "Resume review");
     expect(after.takeWakeups()).toEqual([wake]);
     expect(after.lastWakeupCallAtMs()).toBe(NOW);
+
+    const earlier = makeClaudeWakeTracker();
+    scheduleWakeup(earlier, "old", 30, NOW);
+    scheduleWakeup(earlier, "wake", 600, NOW, "Resume review");
+    const restored = makeClaudeWakeTracker();
+    restored.restoreReplay(earlier.replayState());
+    restored.restoreWakeup(wake, NOW);
+    scheduleWakeup(restored, "old", 30, NOW + MINUTE);
+    scheduleWakeup(restored, "wake", 600, NOW + MINUTE);
+    expect(restored.wakes()).toEqual([wake]);
+    const start = lifecycle("started", { command_uuid: "id", wakeup_source: "timer" });
+    earlier.observe(start, NOW + 10 * MINUTE);
+    const firing = earlier.wakes().find((entry) => entry.kind === "wakeup")!;
+    const finishing = makeClaudeWakeTracker();
+    finishing.restoreReplay(earlier.replayState());
+    finishing.restoreWakeup(firing, NOW);
+    finishing.observe(lifecycle("completed", { command_uuid: "id" }), NOW + 11 * MINUTE);
+    expect(finishing.takeWakeups({ includeFiring: true })).toEqual([]);
+
+    earlier.observe(toolUse("next", "ScheduleWakeup", { prompt: "Next" }), NOW);
+    const split = makeClaudeWakeTracker();
+    split.restoreReplay(earlier.replayState());
+    split.observe(toolResult("next", "Next wakeup scheduled for 10:10:00 (in 60s)."), NOW);
+    expect(split.wakes()).toMatchObject([{ toolUseId: "next", prompt: "Next" }]);
   });
 
   it("keeps one pending wakeup: a new ScheduleWakeup replaces the earlier one", () => {

@@ -213,7 +213,17 @@ export function nextCronMatch(expression: string, afterMs: number): number | nul
   return null;
 }
 
+interface WakeReplayState {
+  readonly settled: readonly string[];
+  readonly commands: readonly string[];
+  readonly active?: string | null;
+  readonly calls: ReadonlyArray<{ id: string; prompt?: string; stop: boolean }>;
+  readonly lastCall: number | null;
+}
+
 export interface ClaudeWakeTracker {
+  readonly replayState: () => WakeReplayState;
+  readonly restoreReplay: (state: WakeReplayState) => void;
   /** Reads one stream-json frame of the session; `nowMs` is when it arrived. */
   readonly observe: (message: unknown, nowMs: number) => void;
   readonly wakes: () => ReadonlyArray<ProviderAdapterPendingWake>;
@@ -249,16 +259,16 @@ export function makeClaudeWakeTracker(): ClaudeWakeTracker {
     { readonly name: string; readonly input: Record<string, unknown> }
   >();
   // Frames can be handled twice (wake buffers replay them); a tool call counts once.
-  const settledToolUses = new Set<string>();
+  const settledToolUses = new Map<string, string>();
   const seenWakeCommands = new Set<string>();
   let pending: Array<ProviderAdapterPendingWake> = [];
   let lastWakeupCallAtMs: number | null = null;
   // undefined: no wake turn; null: one runs, its command uuid unknown.
   let activeWakeCommand: string | null | undefined;
 
-  const settle = (toolUseId: string) => {
+  const settle = (toolUseId: string, name = SCHEDULE_WAKEUP_TOOL) => {
     if (settledToolUses.size >= MAX_SETTLED_TOOL_USES) settledToolUses.clear();
-    settledToolUses.add(toolUseId);
+    settledToolUses.set(toolUseId, name);
   };
 
   const applyResult = (
@@ -381,7 +391,7 @@ export function makeClaudeWakeTracker(): ClaudeWakeTracker {
         const use = openToolUses.get(toolUseId);
         if (use === undefined) continue;
         openToolUses.delete(toolUseId);
-        settle(toolUseId);
+        settle(toolUseId, use.name);
         // A stop with nothing pending may come back as an error; the loop is stopped all the same.
         const isStop = use.name === SCHEDULE_WAKEUP_TOOL && use.input.stop === true;
         if (block.is_error === true && !isStop) continue;
@@ -423,8 +433,36 @@ export function makeClaudeWakeTracker(): ClaudeWakeTracker {
   return {
     observe,
     wakes: () => pending,
+    replayState: () => ({
+      settled: [...settledToolUses].flatMap(([id, name]) =>
+        name === SCHEDULE_WAKEUP_TOOL ? [id] : [],
+      ),
+      commands: [...seenWakeCommands],
+      ...(activeWakeCommand === undefined ? {} : { active: activeWakeCommand }),
+      calls: [...openToolUses].flatMap(([id, { name, input }]) =>
+        name === SCHEDULE_WAKEUP_TOOL
+          ? [
+              {
+                id,
+                ...(typeof input.prompt === "string" ? { prompt: input.prompt } : {}),
+                stop: input.stop === true,
+              },
+            ]
+          : [],
+      ),
+      lastCall: lastWakeupCallAtMs,
+    }),
+    restoreReplay: (state) => {
+      for (const id of state.settled) settle(id);
+      for (const id of state.commands) seenWakeCommands.add(id);
+      activeWakeCommand = state.active;
+      lastWakeupCallAtMs = state.lastCall;
+      for (const { id, ...input } of state.calls) {
+        openToolUses.set(id, { name: SCHEDULE_WAKEUP_TOOL, input });
+      }
+    },
     restoreWakeup: (wake, calledAt) => {
-      settle(wake.toolUseId);
+      if (!settledToolUses.has(wake.toolUseId)) settle(wake.toolUseId);
       pending = [...pending.filter((entry) => entry.kind !== "wakeup"), wake];
       lastWakeupCallAtMs = calledAt;
     },

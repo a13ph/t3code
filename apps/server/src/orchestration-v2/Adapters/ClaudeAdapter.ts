@@ -17068,6 +17068,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* attachTurn;
               const work = reattached.state.backgroundWork;
               if (work !== undefined) {
+                if (work.wakeReplay !== undefined) {
+                  sessionWakes.trackerFor(nativeThreadId).restoreReplay(work.wakeReplay);
+                }
                 if (work.pendingWakeup !== undefined) {
                   sessionWakes
                     .trackerFor(nativeThreadId)
