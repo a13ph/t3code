@@ -727,11 +727,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     );
   };
   const activeFindEntryId = findActive ? activeFindMatch?.entryId : undefined;
-  const [openedFindEntryId, setOpenedFindEntryId] = useState<string | undefined>();
-  if (openedFindEntryId !== activeFindEntryId) {
-    setOpenedFindEntryId(activeFindEntryId);
-    if (activeFindEntryId) openReplacedReply(activeFindEntryId);
-  }
+  // Find reveals only its current match. These ids do not belong in saved disclosures.
+  const visibleWorkGroupIds = activeFindEntryId
+    ? new Set(paintedExpandedWorkGroupIds).add(`replaced-reply:${activeFindEntryId}`)
+    : paintedExpandedWorkGroupIds;
   // A cited response folded inside a turn opens its fold once per activation;
   // the user can fold it again. Only a citation that can still land opens one.
   // The marker stops the O(entries) fold lookup once the entry is found, since
@@ -818,7 +817,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     expandedRunIds: visibleExpandedRunIds,
     subagentRequests,
     expandedAttemptIds: visibleExpandedAttemptIds,
-    expandedWorkGroupIds: paintedExpandedWorkGroupIds,
+    expandedWorkGroupIds: visibleWorkGroupIds,
     isWorking,
     runlessWorkActive,
     activeTurnStartedAt,
