@@ -20,9 +20,13 @@ export const ATTRIBUTION_TURN_ITEM_TYPES = [
 const slashed = (value: string) => value.replaceAll("\\", "/");
 const isPathLike = (value: string) => /[/\\.]/.test(value);
 
-// Shell words: whitespace, quotes and operators split them, `--out=dist` names `dist`.
+// A plain listing or read names inputs only. Keep redirections and compound commands.
 function commandWords(command: string): string[] {
-  return command.split(/[\s;|&<>()`"'=]+/).filter((word) => word !== "" && !word.startsWith("-"));
+  if (/^\s*(?:ls|cat)\s/.test(command) && !/[;|&<>\n`$()]/.test(command)) return [];
+  const words = command.match(/"[^"]*"|'[^']*'|[^\s;|&<>()`"'=]+/g) ?? [];
+  return words
+    .map((word) => (word.startsWith('"') || word.startsWith("'") ? word.slice(1, -1) : word))
+    .filter((word) => word !== "" && !word.startsWith("-"));
 }
 
 function stringLeaves(value: unknown, into: string[], depth = 0): void {
