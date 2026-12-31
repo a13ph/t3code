@@ -251,6 +251,7 @@ function OpenContentSearchDialog(props: {
     }
     if (replaceOpen && mod && event.key === "Enter") {
       event.preventDefault();
+      if (event.repeat) return true;
       if (event.altKey) replaceAll();
       else replaceSelected();
       return true;
