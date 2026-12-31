@@ -24,6 +24,18 @@ import {
 
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
+
+it("keeps the settings that only a newer app reads", () => {
+  const newer = {
+    keepSelectionAfterCite: false,
+    mouseGestures: { enabled: true, actions: { left: "cite" } },
+  };
+  const settings = decodeClientSettings(newer);
+  expect(encodeClientSettings({ ...settings, citeOnSelection: true })).toMatchObject({
+    ...newer,
+    citeOnSelection: true,
+  });
+});
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
 const decodeProviderInstanceEnvironment = Schema.decodeSync(ProviderInstanceEnvironment);

@@ -4,6 +4,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -12,7 +13,7 @@ import * as Stream from "effect/Stream";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import type * as Orchestrator from "./Orchestrator.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -239,8 +240,13 @@ export const layer = Layer.effectDiscard(
             threadId: request.threadId,
             ordinal: projection.messages.length + 1,
           }));
-        const commandId = CommandId.make(`provider-continuation:${messageId}`);
-        const dispatch = threads
+        const commandId = CommandId.make(
+          request.refusals
+            ? `provider-continuation:${messageId}:${request.refusals}`
+            : `provider-continuation:${messageId}`,
+        );
+        const { handoff } = projection.thread;
+        const send = threads
           .dispatch({
             type: "message.dispatch",
             commandId,
@@ -259,6 +265,18 @@ export const layer = Layer.effectDiscard(
             creationSource: request.delivery === "message_text" ? "server" : "provider",
           })
           .pipe(Effect.tap((dispatched) => releaseIfNeverStarted(request, messageId, dispatched)));
+        // The move can still fail, so its refusal must not be recorded against this command.
+        const dispatch =
+          handoff?.state === "departing"
+            ? Effect.fail(
+                new Orchestrator.OrchestratorThreadMovedError({
+                  commandId,
+                  threadId: request.threadId,
+                  label: handoff.label,
+                  state: handoff.state,
+                }),
+              )
+            : send;
         yield* (request.dispatchIfCurrent ?? Effect.asSome)(dispatch).pipe(
           // Catch after dispatchIfCurrent so adapters see raw failures first; clearIfCurrent is idempotent and covers others.
           Effect.catchTags({
@@ -277,6 +295,7 @@ export const layer = Layer.effectDiscard(
     yield* requests.take.pipe(
       Effect.flatMap(({ request, release }) =>
         dispatchContinuation(request).pipe(
+          Effect.tap(() => request.onProcessed?.() ?? Effect.void),
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
               yield* Effect.logWarning("orchestration-v2.provider-continuation.dispatch-failed", {
@@ -284,6 +303,14 @@ export const layer = Layer.effectDiscard(
                 providerThreadId: request.providerThreadId,
                 cause,
               });
+              if (request.onDispatchFailed) {
+                const error = Cause.findErrorOption(cause);
+                yield* request.onDispatchFailed({
+                  refused:
+                    Option.isSome(error) &&
+                    error.value._tag === "OrchestratorCommandPreviouslyRejectedError",
+                });
+              }
               if (request.delegatedCompletion !== undefined) {
                 const completion = request.delegatedCompletion;
                 const retryKey = delegatedCompletionRetryKey(request, completion);

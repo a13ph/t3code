@@ -78,6 +78,18 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   createdAt: IsoDateTime,
 });
 
+// The old outbox cannot deliver an answer on behalf of another thread.
+// Preserve these entries with their owner until a capable client returns.
+export const HeldAnswerSchema = Schema.Struct({
+  ...QueuedThreadMessageSchema.fields,
+  schemaVersion: Schema.Literal(5),
+  answers: Schema.optionalKey(Schema.Unknown),
+  answerTo: Schema.optionalKey(Schema.String),
+});
+export type HeldAnswer = typeof HeldAnswerSchema.Type;
+export const decodeHeldAnswer = Schema.decodeUnknownOption(HeldAnswerSchema);
+export const encodeHeldAnswer = Schema.encodeSync(HeldAnswerSchema);
+
 const decodeStoredQueuedThreadMessage = Schema.decodeUnknownSync(QueuedThreadMessageSchema);
 const encodeStoredQueuedThreadMessage = Schema.encodeUnknownSync(QueuedThreadMessageSchema);
 

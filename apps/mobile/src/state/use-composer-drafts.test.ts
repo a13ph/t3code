@@ -351,6 +351,57 @@ function modelReconciliationHarness(
 }
 
 describe("mobile composer drafts", () => {
+  it("holds newer queued answers through account restore without blocking other drafts", async () => {
+    const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    const enqueue = vi.spyOn(threadOutboxManager, "enqueue").mockResolvedValue();
+    onTestFinished(() => {
+      load.mockRestore();
+      enqueue.mockRestore();
+    });
+    const queued = {
+      schemaVersion: 5,
+      environmentId: "env",
+      threadId: "source",
+      messageId: "one",
+      commandId: "send",
+      text: "quoted answer",
+      attachments: [],
+      createdAt: new Date(0).toISOString(),
+    };
+    const pending = [
+      {
+        ...queued,
+        answers: [
+          {
+            ...queued,
+            threadId: "target",
+            threadTitle: "Target",
+            messageId: "child",
+            commandId: "other",
+          },
+        ],
+      },
+      { ...queued, messageId: "two", answerTo: "Target" },
+      { ...queued, messageId: "three" },
+    ];
+    const quote = { text: "quoted words", attachments: [], answerLinks: ["choice"] };
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: { ordinary: quote },
+      signedOutDrafts: { account: { drafts: { saved: quote }, queuedMessages: pending } },
+    });
+    resetComposerDraftsLoadState();
+    await waitForComposerDraftsLoaded();
+    expect(getComposerDraftSnapshot("ordinary").text).toBe(quote.text);
+    await restoreCloudComposerDrafts("account");
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(getComposerDraftSnapshot("saved").text).toBe(quote.text);
+    const persisted = JSON.parse(composerDraftFileMocks.getDocument());
+    expect(persisted.signedOutDrafts.account.queuedMessages).toEqual(pending);
+    expect(persisted.drafts.ordinary).toMatchObject(quote);
+    expect(persisted.drafts.saved).toMatchObject(quote);
+  });
+
   it.each([false])(
     "restores visible file chips from legacy drafts (archived: %s)",
     async (archived) => {
@@ -1200,6 +1251,44 @@ describe("mobile composer drafts", () => {
       expect(persisted.cloudDrafts.accountId).toBe("account-a");
     },
   );
+
+  it("keeps a held message and its file through a sign-out", async () => {
+    const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => {
+      load.mockRestore();
+      appAtomRegistry.set(threadOutboxManager.heldMessagesAtom, []);
+    });
+    const environmentId = EnvironmentId.make("cloud-environment");
+    const file = {
+      id: "held-notes",
+      name: "notes.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 42,
+      type: "file" as const,
+      fileUri: "file:///documents/t3-composer-attachments/notes.pdf",
+    };
+    const held = {
+      schemaVersion: 5 as const,
+      environmentId,
+      threadId: ThreadId.make("thread-1"),
+      messageId: MessageId.make("held-1"),
+      commandId: CommandId.make("command-1"),
+      text: "quoted answer",
+      attachments: [file],
+      answerTo: "Target",
+      createdAt: "2026-08-31T12:00:00.000Z",
+    };
+    appAtomRegistry.set(threadOutboxManager.heldMessagesAtom, [held]);
+    await releaseUnusedComposerAttachmentFiles([file]);
+    expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+
+    await archiveCloudComposerDrafts("account-a", new Set([environmentId]), [environmentId]);
+    appAtomRegistry.set(threadOutboxManager.heldMessagesAtom, []);
+    await releaseUnusedComposerAttachmentFiles([file]);
+    expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+    const persisted = JSON.parse(composerDraftFileMocks.getDocument());
+    expect(persisted.signedOutDrafts["account-a"].queuedMessages).toEqual([held]);
+  });
 
   it("removes an unreferenced local file and its pending upload", async () => {
     const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);

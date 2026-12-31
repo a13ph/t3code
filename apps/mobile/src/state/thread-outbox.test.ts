@@ -175,6 +175,40 @@ describe("thread outbox", () => {
     },
   );
 
+  it("holds a message with answer choices from a newer app until its environment goes", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    const held = {
+      ...queuedMessage({ messageId: "message-1", createdAt: "2026-06-08T10:00:01.000Z" }),
+      schemaVersion: 5,
+      answers: [{ threadTitle: "Target", text: "yes" }],
+    };
+    const other = queuedMessage({
+      environmentId: "environment-2",
+      messageId: "message-2",
+      createdAt: "2026-06-08T10:00:02.000Z",
+    });
+    const file = JSON.stringify(held);
+    outboxFiles.set("message-1.json", file);
+    outboxFiles.set("message-2.json", JSON.stringify(encodeQueuedThreadMessage(other)));
+    const registry = AtomRegistry.make();
+    onTestFinished(() => registry.dispose());
+    const manager = createThreadOutboxManager({ registry, storage: expoThreadOutboxStorage });
+
+    await expect(manager.load()).resolves.toBe(true);
+    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
+      "environment-2:thread-1": [other],
+    });
+    expect(registry.get(manager.heldMessagesAtom)).toEqual([held]);
+
+    await expect(manager.clearEnvironment(other.environmentId)).resolves.toEqual([other]);
+    expect(outboxFiles.get("message-1.json")).toBe(file);
+    expect(registry.get(manager.heldMessagesAtom)).toEqual([held]);
+
+    await expect(manager.clearEnvironment(held.environmentId)).resolves.toEqual([held]);
+    expect(outboxFiles.size).toBe(0);
+    expect(registry.get(manager.heldMessagesAtom)).toEqual([]);
+  });
+
   // regression: #29729 Cursor runs its own Fast default when the turn carries no fastMode
   it("sends the Fast off the picker shows for a model without a Fast selection", () => {
     const cursor = { instanceId: ProviderInstanceId.make("cursor"), model: "composer-2.5" };

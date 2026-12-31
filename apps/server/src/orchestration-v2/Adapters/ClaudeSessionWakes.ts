@@ -41,6 +41,7 @@ export function makeClaudeSessionWakes() {
         });
 
   return {
+    trackerFor,
     observe: Effect.fnUntraced(function* (nativeThreadId: string, message: unknown) {
       trackerFor(nativeThreadId).observe(message, yield* Clock.currentTimeMillis);
     }),
