@@ -239,7 +239,15 @@ it("ignores foreign, streaming, partial, missing-phase and asynchronous replies"
   await flush();
   const id = send.mock.calls[0]![1];
   const row = (runId: string, phase?: string, extra = {}) => ({
-    item: { type: "assistant_message", runId, phase, messageId: runId, text: runId, ...extra },
+    item: {
+      type: "assistant_message",
+      runId,
+      phase,
+      status: "completed",
+      messageId: runId,
+      text: runId,
+      ...extra,
+    },
   });
   emit("rows", [
     row("foreign", "final_answer"),
@@ -409,6 +417,7 @@ it("reads the matching completed run even if the shell still says it is running"
         phase: "final_answer",
         runId: "local",
         messageId: "reply",
+        status: "completed",
         text: "done",
       },
     },
@@ -469,3 +478,56 @@ it("keeps a frozen page's take even if release arrives after resume", async () =
   expect(mode.getVoiceModeView()).toMatchObject({ phase: "draft", text: "yes" });
   mode.discardVoiceDraft(ref);
 });
+
+it.each(["superseded", "interrupted", "omitted", "steered"])(
+  "waits for the completed answer from the last provider turn (%s)",
+  async (kind) => {
+    const press = mode.pressVoiceMode(ref)!;
+    await flush();
+    mode.releaseVoiceMode(ref, press);
+    await flush();
+    const id = send.mock.calls[0]![1];
+    const answer = {
+      type: "assistant_message",
+      runId: "mine",
+      providerTurnId: "last",
+      phase: "final_answer",
+      messageId: "answer",
+      status: "completed",
+      streaming: false,
+      text: "done",
+    };
+    emit("rows", [
+      {
+        item: {
+          ...answer,
+          text: "stale",
+          providerTurnId: kind === "superseded" ? "first" : "last",
+          status: kind === "interrupted" ? "interrupted" : "completed",
+          ...(kind === "omitted" ? { textOmitted: true } : {}),
+        },
+      },
+      ...(kind === "steered"
+        ? [{ item: { type: "user_message", runId: "mine", messageId: "follow-up" } }]
+        : []),
+    ]);
+    emit("detail", {
+      data: Option.some({
+        runs: [{ id: "mine", userMessageId: id, status: "completed", activeAttemptId: "a" }],
+        providerTurns: [
+          { id: "first", ordinal: 1, runAttemptId: "a", status: "completed" },
+          { id: "last", ordinal: 2, runAttemptId: "a", status: "completed" },
+        ],
+      }),
+    });
+    await flush();
+    expect(fixture.play).not.toHaveBeenCalled();
+    emit("rows", [{ item: answer }]);
+    await flush();
+    expect(fixture.play).toHaveBeenCalledExactlyOnceWith(
+      "env:thread:answer",
+      "done",
+      expect.anything(),
+    );
+  },
+);

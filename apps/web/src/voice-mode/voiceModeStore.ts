@@ -5,7 +5,12 @@ import {
 } from "@t3tools/client-runtime/voice-input";
 import { threadRunStatusIsActive, threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { VoiceDraft } from "@t3tools/client-runtime/voice-mode";
-import type { MessageId, ReadAloudSettings, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  latestProviderTurnForAttempt,
+  type MessageId,
+  type ReadAloudSettings,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { getMessages, msg } from "gt-react";
 
@@ -121,14 +126,29 @@ function publish() {
 
 /** Only explicitly final messages are eligible for automatic playback. */
 function findReply(ref: ScopedThreadRef, runId: string) {
+  const thread = Option.getOrNull(appAtomRegistry.get(environmentThreadDetails.stateAtom(ref)).data);
+  const run = thread?.runs.find((candidate) => candidate.id === runId);
+  if (!thread || run?.status !== "completed") return undefined;
+  const turn = run.activeAttemptId
+    ? latestProviderTurnForAttempt(thread.providerTurns, run.activeAttemptId)
+    : undefined;
+  if (run.activeAttemptId && turn?.status !== "completed") return undefined;
   const rows = appAtomRegistry.get(environmentThreadDetails.timelineVisibleTurnItemsAtom(ref));
   for (let index = rows.length - 1; index >= 0; index--) {
     const item = rows[index]?.item;
-    if (item?.type !== "assistant_message" || item.runId !== runId) continue;
-    if (item.streaming) return undefined;
-    if (!item.text.trim()) continue;
-    if (item.phase === "final_answer" && item.delivery !== "async")
-      return { messageId: item.messageId, text: item.text };
+    if (item?.runId !== runId) continue;
+    if (item.type === "user_message") return undefined;
+    if (item.type !== "assistant_message" || item.delivery === "async") continue;
+    if (
+      item.streaming ||
+      item.status !== "completed" ||
+      item.textOmitted ||
+      item.phase !== "final_answer" ||
+      !item.text.trim() ||
+      (turn && item.providerTurnId !== turn.id)
+    )
+      return undefined;
+    return { messageId: item.messageId, text: item.text };
   }
   return undefined;
 }
@@ -215,9 +235,11 @@ function watchReply(live: Active, id: MessageId) {
         if (signal.aborted || active !== live) return;
         live.reply = null;
         const reading = readAloudController.getSnapshot();
+        const latest = findReply(ref, run.id);
         if (
           !reply ||
           !settings ||
+          latest?.messageId !== reply.messageId ||
           blocked(ref, run.id) ||
           reading.status !== "idle" ||
           live.host.source()?.session.state.phase !== "idle"
@@ -229,7 +251,7 @@ function watchReply(live: Active, id: MessageId) {
         live.reading = readId;
         publish();
         try {
-          await readAloudController.start(readId, reply.text, settings);
+          await readAloudController.start(readId, latest.text, settings);
         } finally {
           syncReading(live);
         }
