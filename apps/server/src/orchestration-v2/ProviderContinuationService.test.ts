@@ -138,6 +138,46 @@ describe("ProviderContinuationService", () => {
     }).pipe(Effect.provide(harnessLayer("continuation-replay")), Effect.scoped),
   );
 
+  it.effect("reports a recorded refusal, and sends the message as its next attempt", () =>
+    Effect.gen(function* () {
+      yield* createThread(threadId);
+      const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.commitRejectedCommand({
+        commandId: CommandId.make("provider-continuation:wake-1"),
+        threadId,
+        commandType: "message.dispatch",
+        rejectedAt: yield* DateTime.now,
+        error: "refused",
+      });
+      const offer = (refusals: number) =>
+        Effect.gen(function* () {
+          const outcome = yield* Deferred.make<"sent" | "refused" | "failed">();
+          yield* requests.offer({
+            threadId,
+            providerThreadId,
+            driver,
+            detail: "wake-1",
+            messageId: MessageId.make("wake-1"),
+            refusals,
+            delivery: "message_text",
+            onProcessed: () => Deferred.succeed(outcome, "sent").pipe(Effect.asVoid),
+            onDispatchFailed: ({ refused }) =>
+              Deferred.succeed(outcome, refused ? "refused" : "failed").pipe(Effect.asVoid),
+          });
+          return yield* Deferred.await(outcome);
+        });
+      assert.equal(yield* offer(0), "refused");
+      assert.equal(yield* offer(1), "sent");
+      assert.equal(yield* offer(1), "sent");
+      const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+      assert.deepEqual(
+        projection.messages.map((message) => message.text),
+        ["wake-1"],
+      );
+    }).pipe(Effect.provide(harnessLayer("continuation-refused")), Effect.scoped),
+  );
+
   it.effect("delivers a message_text wake as a real prompt, not a buffered wake", () =>
     Effect.gen(function* () {
       yield* createThread(threadId);
