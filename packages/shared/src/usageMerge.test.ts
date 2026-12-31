@@ -515,6 +515,68 @@ describe("mergeUsage", () => {
       expect(current.planCost?.estimatedUsd).toBe(0);
     });
 
+    it("never charges a guessed week more than the plan costs", () => {
+      // Most of the recorded week's use is not in what the servers saw, or all of it.
+      const full = 2 * paid;
+      const recorded = { ...week, resetsAt: "2026-08-13T00:00:00.000Z" };
+      const guessed = [on("2026-08-04", 4000), on("2026-09-06", 1000), on("2026-09-07", 3000)];
+      for (const seen of [[on("2026-08-07", 1)], []]) {
+        const merged = mergeUsage(
+          [server("one", [...guessed, ...seen], [recorded])],
+          USAGE_CONTRACT_VERSION,
+        );
+        expect(merged.daily.map((day) => day.costUsd)).toEqual([
+          expect.closeTo(full),
+          ...seen.map(() => expect.closeTo(paid)),
+          expect.closeTo(full / 4),
+          expect.closeTo((full * 3) / 4),
+        ]);
+        expect(merged.planCost?.estimatedUsd).toBeCloseTo(2 * full);
+      }
+
+      const stale = mergeUsage(
+        [
+          server(
+            "one",
+            [on("2026-08-04", 1), on("2026-08-07", 999)],
+            [{ ...week, observedAt: "2026-08-04T23:30:00.000Z" }],
+          ),
+        ],
+        USAGE_CONTRACT_VERSION,
+      );
+      expect(stale.costUsd).toBeCloseTo(full);
+    });
+
+    it("guesses a week at the price and account of the nearest recorded one", () => {
+      const first = { ...week, resetsAt: "2026-08-05T00:00:00.000Z" };
+      const second = { ...week, resetsAt: "2026-08-12T00:00:00.000Z" };
+      for (const [next, guess] of [
+        [{ ...second, monthlyPriceUsd: 100 }, paid],
+        [{ ...second, accountKey: "b" }, 2 * paid],
+      ] as const) {
+        const merged = mergeUsage(
+          [server("one", [on("2026-08-04", 1), on("2026-09-07", 1000)], [first, next])],
+          USAGE_CONTRACT_VERSION,
+        );
+        expect(merged.daily.at(-1)?.costUsd).toBeCloseTo(guess);
+      }
+    });
+
+    it("counts shown use that the plan's answer does not have", () => {
+      const plan = { environments: [server("one", [on("2026-08-07", 1)], [week])] };
+      const newer = server("one", [on("2026-08-07", 1000)]);
+      const unanswered = server("two", [on("2026-08-06", 1000), on("2026-08-07", 1000)]);
+      for (const [shown, incomplete] of [
+        [[newer], false],
+        [[newer, unanswered], true],
+        [[unanswered], true],
+      ] as const) {
+        const merged = mergeUsage(shown, USAGE_CONTRACT_VERSION, { ...plan, incomplete });
+        expect(merged.costUsd).toBeCloseTo(paid);
+        expect(merged.planCost?.estimatedUsd).toBeCloseTo(incomplete ? paid : 0);
+      }
+    });
+
     it("charges a week that a reset ahead of time cut short only for the days it ran", () => {
       const merged = mergeUsage(
         [

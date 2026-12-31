@@ -112,7 +112,8 @@ export function subscriptionRates({
     if (apiUsd <= 0) continue;
     // A week cut short was paid for only as long as it ran.
     const weekUsd = (week.monthlyPriceUsd / WEEKS_PER_MONTH) * ((endMs - startMs) / WEEK_MS);
-    const factor = (weekUsd * (week.usedPercent / 100)) / apiUsd;
+    const weekApiUsd = inWeek.reduce((sum, [, cost]) => sum + cost, 0);
+    const factor = Math.min((weekUsd * (week.usedPercent / 100)) / apiUsd, weekUsd / weekApiUsd);
     // Usage does not name its account, so with two of them the split between them is unknown.
     const estimated =
       stale ||
@@ -129,24 +130,58 @@ export function subscriptionRates({
     }
   }
 
-  const averages = new Map<UsageProviderKind, number>();
-  for (const [provider, paid] of paidByDay) {
+  const guesses = new Map<UsageProviderKind, Map<string, number>>();
+  for (const provider of new Set(joined.map((week) => week.provider))) {
+    const days = apiByDay.get(provider) ?? new Map<string, number>();
+    const paid = paidByDay.get(provider) ?? new Map<string, { usd: number }>();
     let paidUsd = 0;
     let apiUsd = 0;
     for (const [day, { usd }] of paid) {
       paidUsd += usd;
-      apiUsd += apiByDay.get(provider)?.get(day) ?? 0;
+      apiUsd += days.get(day) ?? 0;
     }
-    if (apiUsd > 0) averages.set(provider, paidUsd / apiUsd);
+    // Without use in a recorded week there is no rate yet, only the plan's price.
+    const average = apiUsd > 0 ? paidUsd / apiUsd : 1;
+
+    const recorded = joined
+      .filter((week) => week.provider === provider)
+      .map((week) => ({ ...week, startMs: Date.parse(week.resetsAt) - WEEK_MS }));
+    const firstStartMs = Math.min(...recorded.map((week) => week.startMs));
+    const unread = new Map<number, [day: string, cost: number][]>();
+    for (const [day, cost] of days) {
+      if (paid.has(day)) continue;
+      const index = Math.floor((Date.parse(`${day}T12:00:00Z`) - firstStartMs) / WEEK_MS);
+      unread.set(index, [...(unread.get(index) ?? []), [day, cost]]);
+    }
+
+    // The average can rest on one day whose use these servers hardly saw. A plan costs its price
+    // however much it is used, so a guessed week comes to no more than the nearest recorded one.
+    const guess = new Map<string, number>();
+    for (const [index, week] of unread) {
+      const startMs = firstStartMs + index * WEEK_MS;
+      const distance = (other: { startMs: number }) => Math.abs(other.startMs - startMs);
+      const nearest = recorded.reduce((a, b) => (distance(b) < distance(a) ? b : a));
+      const prices = new Map<string, number>();
+      for (const other of recorded) {
+        if (Math.abs(other.startMs - nearest.startMs) >= WEEK_MS) continue;
+        const price = Math.max(prices.get(other.accountKey) ?? 0, other.monthlyPriceUsd);
+        prices.set(other.accountKey, price);
+      }
+      const weekUsd = [...prices.values()].reduce((a, b) => a + b, 0) / WEEKS_PER_MONTH;
+      const weekApiUsd = week.reduce((sum, [, cost]) => sum + cost, 0);
+      const factor = weekApiUsd > 0 ? Math.min(average, weekUsd / weekApiUsd) : average;
+      for (const [day] of week) guess.set(day, factor);
+    }
+    guesses.set(provider, guess);
   }
 
   return (provider, day) => {
-    const average = averages.get(provider);
-    if (average === undefined) return undefined;
     const paid = paidByDay.get(provider)?.get(day);
-    const api = apiByDay.get(provider)?.get(day);
-    return paid !== undefined && api !== undefined && api > 0
-      ? { factor: paid.usd / api, estimated: paid.estimated }
-      : { factor: average, estimated: true };
+    if (paid !== undefined) {
+      const api = apiByDay.get(provider)?.get(day) ?? 0;
+      return { factor: api > 0 ? paid.usd / api : 0, estimated: paid.estimated };
+    }
+    const factor = guesses.get(provider)?.get(day);
+    return factor === undefined ? undefined : { factor, estimated: true };
   };
 }
