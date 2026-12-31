@@ -3,6 +3,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 
 import { useVoiceTranscriptionDestination } from "../../speech/useEnvironmentSpeechInput";
+import { useRestoredVoiceTakes } from "../../speech/useRestoredVoiceTakes";
 import {
   IDLE_VOICE_STATE,
   useRetainedVoiceInputSession,
@@ -25,7 +26,10 @@ import { VoiceLevelLine } from "./VoiceLevelLine";
 export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean }) {
   const gt = useGT();
   const m = useMessages();
-  const { session } = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
+  const { session, destinationSession } = useRetainedVoiceInputSession(
+    useVoiceTranscriptionDestination(),
+  );
+  useRestoredVoiceTakes(session, destinationSession);
   const { state, target } = useVoiceInputSessionSnapshot(session);
   const presented = useVoiceOwnerPresented(target?.ownerKey ?? null);
   // The draft's own composer shows this note while it is on screen; off screen it shows here.

@@ -208,6 +208,7 @@ import {
   useEnvironmentSpeechInput,
   type VoiceInputPersistentDraft,
 } from "../../speech/useEnvironmentSpeechInput";
+import type { VoiceTakePlace } from "../../speech/pendingTakeStore";
 import {
   ComposerDictationLevelPill,
   ComposerSpeechControls,
@@ -719,6 +720,7 @@ function createComposerCitationVoiceDraft(input: {
   readonly questionAttachmentTarget: string | null;
   readonly questionVoicePersistentDraft: VoiceInputPersistentDraft | undefined;
   readonly openDraftRoute: () => void;
+  readonly place: VoiceTakePlace;
 }) {
   const {
     label,
@@ -727,6 +729,7 @@ function createComposerCitationVoiceDraft(input: {
     questionAttachmentTarget,
     questionVoicePersistentDraft,
     openDraftRoute,
+    place,
   } = input;
   if (questionAttachmentTarget) {
     if (!questionVoicePersistentDraft) return undefined;
@@ -736,6 +739,7 @@ function createComposerCitationVoiceDraft(input: {
       readPrompt: questionVoicePersistentDraft.readStoredText,
       commitPrompt: questionVoicePersistentDraft.commitStoredText,
       open: questionVoicePersistentDraft.open,
+      place: questionVoicePersistentDraft.place,
     };
   }
   return {
@@ -747,6 +751,7 @@ function createComposerCitationVoiceDraft(input: {
       if (live !== null) useComposerDraftStore.getState().setPrompt(live, nextPrompt);
     },
     open: openDraftRoute,
+    place,
   };
 }
 
@@ -2393,25 +2398,39 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           to: "/$environmentId/$threadId",
           params: buildThreadRouteParams(routeThreadRef),
         }));
+  const voiceTakePlace: VoiceTakePlace = {
+    draft: composerDraftTarget,
+    thread: routeThreadRef,
+    draftRoute: routeKind === "draft",
+  };
   const activeQuestionForSpeech = activePendingProgress?.activeQuestion ?? null;
-  const questionVoicePersistentDraft =
+  const questionVoicePersistentDraft: VoiceInputPersistentDraft | undefined =
     questionAttachmentTarget &&
     activeThreadId &&
     questionRequest &&
     activePendingProgress &&
     activeQuestionForSpeech
-      ? createPendingUserInputVoicePersistentDraft({
-          environmentId,
-          threadId: activeThreadId,
-          requestId: questionRequest.requestId,
-          question: activeQuestionForSpeech,
-          questionIndex: activePendingProgress.questionIndex,
-          onOpen: () =>
-            void navigate({
-              to: "/$environmentId/$threadId",
-              params: buildThreadRouteParams(routeThreadRef),
-            }),
-        })
+      ? {
+          ...createPendingUserInputVoicePersistentDraft({
+            environmentId,
+            threadId: activeThreadId,
+            requestId: questionRequest.requestId,
+            question: activeQuestionForSpeech,
+            questionIndex: activePendingProgress.questionIndex,
+            onOpen: () =>
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: buildThreadRouteParams(routeThreadRef),
+              }),
+          }),
+          place: {
+            ...voiceTakePlace,
+            question: {
+              requestId: questionRequest.requestId,
+              ownerKey: questionAttachmentTarget,
+            },
+          },
+        }
       : undefined;
   const acceptsAudio =
     !activePendingProgress &&
@@ -2450,6 +2469,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: openDraftRoute,
+          place: voiceTakePlace,
         },
     waitForSubmission: (signal) => pendingDraftWork.wait(attachmentTargetKey, signal),
     waitForDraft: (signal) => composerEditorRef.current?.waitForComposition(signal),
@@ -2504,6 +2524,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     questionAttachmentTarget,
     questionVoicePersistentDraft,
     openDraftRoute,
+    place: voiceTakePlace,
   });
   const committedQuestionVoiceDraftRef = useRef<{
     readonly draftKey: string;

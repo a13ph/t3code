@@ -199,3 +199,19 @@ it("stays quiet when its own cleanup closes the audio context", async () => {
   microphone.context.dispatchEvent(new Event("statechange"));
   expect(microphone.onError).not.toHaveBeenCalled();
 });
+
+it("prepares for a take that exists already without waiting for a microphone", async () => {
+  const streams = vi.fn();
+  const capture = createBrowserPcmCapture(
+    { getMicrophoneId: async () => "default", onLevel: vi.fn(), onError: vi.fn() },
+    async (_options, canStream, recording) => {
+      streams(canStream());
+      await recording;
+      return { locale: "en", transcribe: async () => "spoken before" };
+    },
+  );
+  const { signal } = new AbortController();
+  const prepared = await capture.transcriber.prepare({ signal, recorded: true });
+  await expect(prepared.transcribe("blob:kept", { signal })).resolves.toBe("spoken before");
+  expect(streams).toHaveBeenCalledExactlyOnceWith(false);
+});

@@ -183,6 +183,7 @@ import {
   writeStoredAssistantCitationComment,
   type AssistantCitationOccurrence,
 } from "./chat/assistantCitationCommentDismissal";
+import type { VoiceTakePlace } from "../speech/pendingTakeStore";
 import { composerCodeBlockHighlight } from "./composerCodeBlockHighlight";
 import {
   importPastedComposerText,
@@ -285,6 +286,7 @@ export type ComposerCitationCommentRequest = {
 type ComposerCitationVoiceDraft = {
   readonly ownerScope?: string | undefined;
   readonly label: string | null;
+  readonly place?: VoiceTakePlace | undefined;
   readonly readPrompt: () => string | null;
   readonly commitPrompt: (nextPrompt: string) => void;
   readonly open: () => void;
@@ -672,6 +674,10 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
               }
             },
             open: citationVoiceDraft.open,
+            place: citationVoiceDraft.place && {
+              ...citationVoiceDraft.place,
+              citation: voiceIdentity,
+            },
           },
         }
       : undefined;

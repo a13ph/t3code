@@ -4,6 +4,7 @@ import { page } from "vite-plus/test/browser";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
 import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
 import {
   DEFAULT_CLIENT_SETTINGS,
@@ -11,15 +12,30 @@ import {
   EnvironmentId,
   type EnvironmentSpeechModel,
   type ProjectId,
+  RuntimeRequestId,
   type SpeechCustomWords,
   type SpeechPostProcessingOptions,
   type SpeechTranscriptionOptions,
+  ThreadId,
 } from "@t3tools/contracts";
 
 import { act, fakeTimers, render, stubGlobal } from "../../test/render";
+import {
+  clearStoredVoiceTakes,
+  countHeldVoiceTakes,
+  readStoredVoiceTakes,
+  storeVoiceTake,
+} from "../../test/voiceTakes";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
 import type { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
+import {
+  composerTargetKey,
+  DraftId,
+  readComposerDraftPrompt,
+  useComposerDraftStore,
+} from "../composerDraftStore";
+import type { VoiceTakePlace } from "./pendingTakeStore";
 import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";
 import {
   chooseAudioDestination,
@@ -61,6 +77,7 @@ const mocks = vi.hoisted(() => ({
   transcripts: [] as Array<string | Error>,
   committed: vi.fn(),
   draft: "",
+  caret: undefined as number | undefined,
   appleSpeech: false,
   storedDraft: "" as string | null,
   renders: 0,
@@ -70,7 +87,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../components/sidebar/mainAppLocation", () => ({
   useCloseAppModal: () => () => Promise.resolve(),
 }));
-vi.mock("../state/session", () => ({
+vi.mock("../state/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/session")>()),
   useEnvironmentScope: (id: string) => mocks.canDictate.has(id),
   usePreparedConnection: (environmentId: string | null) => {
     if (!environmentId || !mocks.connected.has(environmentId)) return Option.none();
@@ -217,9 +235,10 @@ function mockPlatform(
   const environmentId = connection();
   mocks.platforms.push(environmentId);
   mocks.onLevel = input.onLevel;
+  const uri = URL.createObjectURL(new Blob(["spoken"]));
   return {
     recorder: {
-      uri: `blob:${environmentId}`,
+      uri,
       prepareToRecordAsync: async () => {
         mocks.microphoneRequests.push(environmentId);
       },
@@ -284,6 +303,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.transcripts = [];
   mocks.committed.mockClear();
   mocks.draft = "";
+  mocks.caret = undefined;
   mocks.appleSpeech = false;
   mocks.storedDraft = "";
 }
@@ -304,6 +324,7 @@ function Probe(props: {
   readonly acceptsAudio?: boolean;
   readonly disabled?: boolean;
   readonly allowDraftEdits?: boolean;
+  readonly place?: VoiceTakePlace;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -322,11 +343,15 @@ function Probe(props: {
             mocks.storedDraft = text;
           },
           open: () => {},
+          place: props.place,
         }
       : undefined,
     readDraft: () => ({
       text: mocks.draft,
-      selection: { start: mocks.draft.length, end: mocks.draft.length },
+      selection: {
+        start: mocks.caret ?? mocks.draft.length,
+        end: mocks.caret ?? mocks.draft.length,
+      },
     }),
     commitDraft: mocks.committed,
   });
@@ -976,4 +1001,188 @@ it("keeps a raw recording in its thread draft while a question prompt takes the 
   } finally {
     localStorage.removeItem(key);
   }
+});
+
+const threadRef = {
+  environmentId: EnvironmentId.make(THREAD_ENV),
+  threadId: ThreadId.make("thread-1"),
+};
+const threadPlace: VoiceTakePlace = { draft: threadRef, thread: threadRef, draftRoute: false };
+const threadKey = composerTargetKey(threadRef);
+const storedPrompt = () => readComposerDraftPrompt(threadRef);
+
+/** Stores a younger take for another thread. Its text shows that every older one had its turn. */
+async function storeYoungerTake() {
+  const [older] = await readStoredVoiceTakes();
+  const thread = { ...threadRef, threadId: ThreadId.make("thread-2") };
+  useComposerDraftStore.getState().setPrompt(thread, "");
+  await storeVoiceTake({
+    ...older!,
+    id: `younger than ${older!.id}`,
+    ownerKey: composerTargetKey(thread),
+    place: { draft: thread, thread, draftRoute: false },
+    draft: { text: "", selection: { start: 0, end: 0 } },
+    savedAt: older!.savedAt + 1,
+  });
+  return () => readComposerDraftPrompt(thread);
+}
+
+/** Dictates into a draft whose transcription fails, then ends the app before it succeeds. */
+async function leaveTakeBehind({
+  ownerKey = threadKey,
+  place = threadPlace,
+  failure = new Error("Offline"),
+}: { ownerKey?: string; place?: VoiceTakePlace; failure?: Error } = {}) {
+  setup({ destination: "env-a" });
+  await clearStoredVoiceTakes();
+  useComposerDraftStore.getState().setPrompt(threadRef, "Hello world");
+  mocks.draft = "Hello world";
+  mocks.caret = "Hello".length;
+  mocks.transcripts = [failure];
+  {
+    await using _screen = await render(<Probe ownerKey={ownerKey} persistent place={place} />);
+    await act(() => mocks.voice.start());
+    await act(async () => void mocks.voice.stop());
+    await vi.waitFor(() =>
+      expect(mocks.voice.state.retrying ?? mocks.voice.state.recordingKept).toBeTruthy(),
+    );
+    await vi.waitFor(async () => expect(await readStoredVoiceTakes()).toHaveLength(1));
+  }
+  expect(mocks.committed).not.toHaveBeenCalled();
+  mocks.transcribeCalls = [];
+  mocks.microphoneRequests = [];
+  mocks.transcripts = ["recovered", "sent twice"];
+}
+
+it.each([
+  ["being retried", new Error("Offline")],
+  [
+    "kept for a retry",
+    new VoiceTranscriptionError({
+      code: "transcription-failed",
+      message: "No model",
+      retryable: false,
+    }),
+  ],
+])("sends a take %s when the app starts again, once and at its old caret", async (_, failure) => {
+  await leaveTakeBehind({ failure });
+  {
+    await using _screen = await render(<GlobalVoiceInputIndicator />);
+    await vi.waitFor(() => expect(storedPrompt()).toBe("Hello recovered world"));
+  }
+  const younger = await storeYoungerTake();
+  await using _screen = await render(<GlobalVoiceInputIndicator />);
+  await vi.waitFor(() => expect(younger()).toBe("sent twice"));
+  expect(storedPrompt()).toBe("Hello recovered world");
+  expect(mocks.transcribeCalls).toEqual(["env-a", "env-a"]);
+  expect(mocks.microphoneRequests).toEqual([]);
+});
+
+it("gives a restored take to its draft's editor when that is on screen", async () => {
+  await leaveTakeBehind();
+  await using _screen = await render(
+    <>
+      <GlobalVoiceInputIndicator />
+      <Probe ownerKey={threadKey} persistent place={threadPlace} />
+    </>,
+  );
+  await vi.waitFor(() =>
+    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith(
+      "Hello recovered world",
+      expect.anything(),
+    ),
+  );
+  expect(mocks.transcribeCalls).toEqual(["env-a"]);
+  expect(mocks.microphoneRequests).toEqual([]);
+});
+
+it.each([
+  ["is discarded", [new Error("Offline")], true],
+  ["has no speech", [""], false],
+])("does not bring back a take that %s", async (_, transcripts, discard) => {
+  await leaveTakeBehind();
+  await clearStoredVoiceTakes();
+  const held = await countHeldVoiceTakes();
+  mocks.transcripts = transcripts;
+  {
+    await using _screen = await render(
+      <Probe ownerKey={threadKey} persistent place={threadPlace} />,
+    );
+    await act(() => mocks.voice.start());
+    await act(async () => void mocks.voice.stop());
+    if (discard) {
+      await vi.waitFor(() => expect(mocks.voice.state.retrying).toBeDefined());
+      await act(() => mocks.voice.cancel());
+    }
+    await vi.waitFor(async () => expect(await countHeldVoiceTakes()).toBe(held));
+  }
+  expect(await readStoredVoiceTakes()).toEqual([]);
+});
+
+it("asks before it sends a restored take to another destination", async () => {
+  await leaveTakeBehind();
+  const held = await countHeldVoiceTakes();
+  setDestination(null);
+  {
+    // Without a destination the take waits.
+    await using _screen = await render(<GlobalVoiceInputIndicator />);
+    // Read after the app's own look at the store, so a take it wanted would be locked.
+    for (let look = 0; look < 3; look++) expect(await readStoredVoiceTakes()).toHaveLength(1);
+    expect(await countHeldVoiceTakes()).toBe(held);
+  }
+  setDestination("env-b");
+  await using _screen = await render(<GlobalVoiceInputIndicator />);
+  const retry = page.getByRole("button", { name: "Retry transcription" });
+  await expect.element(retry).toBeVisible();
+  expect(mocks.transcribeCalls).toEqual([]);
+  await retry.click();
+  await vi.waitFor(() => expect(storedPrompt()).toBe("Hello recovered world"));
+  expect(mocks.transcribeCalls).toEqual(["env-b"]);
+});
+
+it("puts the take of a new-thread draft into the thread it was sent as", async () => {
+  const draftId = DraftId.make("draft-sent-before-the-restart");
+  await leaveTakeBehind({
+    ownerKey: draftId,
+    place: { draft: draftId, thread: threadRef, draftRoute: true },
+  });
+  useComposerDraftStore.getState().setPrompt(threadRef, "Next message");
+  await using _screen = await render(<GlobalVoiceInputIndicator />);
+  await vi.waitFor(() => expect(storedPrompt()).toBe("Next message recovered"));
+});
+
+it("leaves a take to its open question, and moves it to the draft once that closed", async () => {
+  const requestId = RuntimeRequestId.make("request-1");
+  const announce = makeThreadRequestsResolvedAnnouncer(threadRef.environmentId, threadRef.threadId);
+  const question = { requestId, ownerKey: "question-1" };
+  const place = { ...threadPlace, question };
+  const answer = { ownerKey: question.ownerKey, place };
+
+  await leaveTakeBehind(answer);
+  announce([{ id: requestId, status: "pending" }]);
+  mocks.transcripts = ["another", "recovered"];
+  const younger = await storeYoungerTake();
+  {
+    await using screen = await render(<GlobalVoiceInputIndicator />);
+    await vi.waitFor(() => expect(younger()).toBe("another"));
+    await screen.rerender(
+      <>
+        <GlobalVoiceInputIndicator />
+        <Probe ownerKey={question.ownerKey} persistent place={place} />
+      </>,
+    );
+    await vi.waitFor(() =>
+      expect(mocks.committed).toHaveBeenCalledExactlyOnceWith(
+        "Hello recovered world",
+        expect.anything(),
+      ),
+    );
+    expect(storedPrompt()).toBe("Hello world");
+  }
+
+  await leaveTakeBehind(answer);
+  await using _screen = await render(<GlobalVoiceInputIndicator />);
+  await act(() => announce([{ id: requestId, status: "resolved" }]));
+  await vi.waitFor(() => expect(storedPrompt()).toBe("Hello world recovered"));
+  expect(mocks.committed).not.toHaveBeenCalled();
 });

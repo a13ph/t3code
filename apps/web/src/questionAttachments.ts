@@ -74,7 +74,8 @@ function pruneResolvedTrackedPendingRequests(
   }
 }
 
-function isPendingUserInputRequestLive(
+/** Whether a request this window has shown still waits for its answer. */
+export function isPendingUserInputRequestLive(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   requestId: RuntimeRequestId,
