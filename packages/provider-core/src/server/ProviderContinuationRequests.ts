@@ -29,6 +29,10 @@ export interface ProviderContinuationRequest {
   /** adapter_buffered (default) ingests existing CLI output; message_text delivers app-owned wake text. */
   readonly delivery?: "adapter_buffered" | "message_text";
   readonly messageId?: MessageId;
+  /** Dispatch committed or the request reached a terminal disposition (e.g. archived). */
+  readonly onProcessed?: () => Effect.Effect<void>;
+  /** A durable request can be offered again after an unsuccessful attempt. */
+  readonly onDispatchFailed?: () => Effect.Effect<void>;
   readonly dispatchIfCurrent?: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<Option.Option<A>, E, R>;
