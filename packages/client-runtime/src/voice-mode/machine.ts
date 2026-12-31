@@ -9,7 +9,7 @@ import {
   type EndpointerState,
 } from "./endpointer.ts";
 
-/** A send whose turn has not appeared this long after dictation finished did not go out. */
+/** How long to wait for confirmation after dictation finishes. */
 const VOICE_MODE_SEND_TIMEOUT_MS = 15_000;
 /** A finished utterance whose recording has not stopped this long after the send was queued. */
 const VOICE_MODE_SUBMIT_TIMEOUT_MS = 5_000;
@@ -56,6 +56,7 @@ export type VoiceModeNotice =
   | { readonly kind: "silence" }
   | { readonly kind: "no-voice" }
   | { readonly kind: "not-sent" }
+  | { readonly kind: "unconfirmed" }
   | { readonly kind: "read-error"; readonly message: string | null };
 
 type Context = {
@@ -463,7 +464,7 @@ export function transitionVoiceMode(
       }
       if (state.phase === "sending" && state.dictationIdleSince !== null)
         return event.at - state.dictationIdleSince >= VOICE_MODE_SEND_TIMEOUT_MS
-          ? off([{ type: "notice", notice: { kind: "not-sent" } }])
+          ? off([{ type: "notice", notice: { kind: "unconfirmed" } }])
           : stay(state);
       return stay(state);
     case "turn":

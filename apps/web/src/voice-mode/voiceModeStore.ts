@@ -299,6 +299,13 @@ async function showNotice(notice: VoiceModeNotice, current: VoiceModeHost | null
         description: m(msg("Nothing was heard for 2 minutes.")),
       });
       return;
+    case "unconfirmed":
+      toastManager.add({
+        type: "warning",
+        title: m(msg("Voice mode turned off")),
+        description: m(msg("Delivery is unconfirmed. The original message may still arrive.")),
+      });
+      return;
     case "not-sent":
       toastManager.add({
         type: "warning",

@@ -4,7 +4,12 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import type { VoiceInputSession } from "../speech/voiceInputSession";
-import { disableVoiceMode, enableVoiceMode, registerVoiceModeHost } from "./voiceModeStore";
+import {
+  disableVoiceMode,
+  enableVoiceMode,
+  registerVoiceModeHost,
+  voiceModeSendsTyped,
+} from "./voiceModeStore";
 
 const fixture = vi.hoisted(() => ({
   shell: vi.fn(),
@@ -38,12 +43,13 @@ vi.mock("../speech/readAloud", () => ({
 }));
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: fixture.notices } }));
 
+const threadRef = scopeThreadRef(EnvironmentId.make("env"), ThreadId.make("thread"));
+
 function mount(session: VoiceInputSession | null = null, submit = () => {}) {
   vi.useFakeTimers();
   vi.stubGlobal("window", new EventTarget());
   fixture.releaseRows.mockClear();
   fixture.notices.mockClear();
-  const threadRef = scopeThreadRef(EnvironmentId.make("env"), ThreadId.make("thread"));
   const leave = registerVoiceModeHost({
     threadRef,
     ownerKey: () => "draft",
@@ -71,4 +77,15 @@ it("releases the reply subscription and timeout immediately on End", () => {
   disableVoiceMode();
   expect(fixture.releaseRows).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("reports an unconfirmed turn without telling the user to send twice", async () => {
+  using _host = mount();
+  expect(voiceModeSendsTyped(threadRef, () => true)).toBe(true);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(fixture.notices).toHaveBeenCalledWith(
+    expect.objectContaining({
+      description: "Delivery is unconfirmed. The original message may still arrive.",
+    }),
+  );
 });
