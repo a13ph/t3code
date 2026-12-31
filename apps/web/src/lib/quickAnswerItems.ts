@@ -47,9 +47,9 @@ export function findQuickAnswerItem(target: Element, clientY: number): HTMLEleme
 }
 
 /** An item's own text, without the lists nested in it. */
-function itemChunks(source: HTMLElement, item: HTMLElement) {
+function itemChunks(source: HTMLElement, item: HTMLElement, firstOnly = false) {
   const nested = item.matches("li") ? item.querySelector("ul, ol") : null;
-  return readAssistantText(source).chunks.filter(
+  return readAssistantText(firstOnly ? item : source, firstOnly).chunks.filter(
     ({ node }) =>
       item.contains(node) &&
       (!nested ||
@@ -193,7 +193,7 @@ function boldLead(item: HTMLElement): Node | null {
 /** `size` is how much larger than by default the marks are. */
 export function measureQuickAnswerMarker(item: HTMLElement, size = 1): QuickAnswerMarker | null {
   const source = item.closest<HTMLElement>(SOURCE_SELECTOR);
-  const first = source && itemChunks(source, item)[0]?.node;
+  const first = source && itemChunks(source, item, true)[0]?.node;
   if (!first) return null;
   if (item.matches("li")) {
     const line = isText(first) ? textRect(first, 0, first.length) : first.getBoundingClientRect();

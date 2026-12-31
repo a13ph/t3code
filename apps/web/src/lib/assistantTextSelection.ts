@@ -50,7 +50,7 @@ type TextChunk = { node: Text | Element; start: number; end: number };
 
 const isText = (node: Node): node is Text => node.nodeType === 3;
 
-export function readAssistantText(root: HTMLElement) {
+export function readAssistantText(root: HTMLElement, firstOnly = false) {
   const parts: string[] = [];
   const chunks: TextChunk[] = [];
   let length = 0;
@@ -70,7 +70,7 @@ export function readAssistantText(root: HTMLElement) {
   const visit = (node: Node) => {
     if (node.nodeType === 3) {
       const text = node as Text;
-      if (text.length > 0) append(text, text.data);
+      if (text.length > 0 && (!firstOnly || text.data.trim() !== "")) append(text, text.data);
       return;
     }
     if (node.nodeType !== 1) return;
@@ -81,12 +81,15 @@ export function readAssistantText(root: HTMLElement) {
     if (element.matches("[data-markdown-math]")) {
       append(element, element.getAttribute("data-markdown-copy")?.trim() ?? "");
     } else {
-      for (const child of element.childNodes) visit(child);
+      for (const child of element.childNodes) {
+        visit(child);
+        if (firstOnly && chunks.length > 0) break;
+      }
     }
     if (block) separator = true;
   };
 
-  visit(root);
+  if (!firstOnly || !excludedAncestor(root)) visit(root);
   return { text: parts.join(""), chunks };
 }
 
