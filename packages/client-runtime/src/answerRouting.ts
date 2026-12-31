@@ -43,7 +43,12 @@ export interface AnswerRoute {
   readonly waitingForDraft?: true;
 }
 
-const answerRouteKey = (ref: ScopedThreadRef) => `${ref.environmentId}/${ref.threadId}`;
+// Preserve existing switches for ordinary IDs. The encoded pair has no literal slash,
+// so a legacy key with an ambiguous separator cannot enable either destination.
+const answerRouteKey = ({ environmentId, threadId }: ScopedThreadRef) =>
+  environmentId.includes("/") || threadId.includes("/")
+    ? encodeURIComponent(JSON.stringify([environmentId, threadId]))
+    : `${environmentId}/${threadId}`;
 
 /** The thread a link names, and whether an answer can go to it. */
 export function resolveAnswerThread(

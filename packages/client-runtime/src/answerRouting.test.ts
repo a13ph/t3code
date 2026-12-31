@@ -126,6 +126,30 @@ it("sends an answer to the one thread its question names, whatever that thread i
   expect(summary(cite("Which colour?", "blue"))).toEqual([["app", true]]);
 });
 
+it("keeps answers and switches separate when either identifier contains a slash", () => {
+  const first = { environmentId: EnvironmentId.make("a/b"), threadId: ThreadId.make("c") };
+  const second = { environmentId: EnvironmentId.make("a"), threadId: ThreadId.make("b/c") };
+  const prompt = `${cite(ASK, "+")} ${cite("Which colour?", "blue")}`;
+  const routes = (text: string) =>
+    planAnswerRoutes({
+      prompt: text,
+      threadRef: here,
+      readReply: () => REPLY,
+      resolveThread: (link) => ({
+        ref: link.threadId === "parser" ? first : second,
+        title: link.threadId,
+        status: "ready",
+      }),
+    });
+  const result = routes(prompt);
+  expect(result).toMatchObject([
+    { thread: { ref: first }, answers: [{ comment: "+" }], send: true },
+    { thread: { ref: second }, answers: [{ comment: "blue" }], send: true },
+  ]);
+  const off = withAnswerRouteChoice(prompt, [result[0]!], false);
+  expect(routes(off).map(({ send }) => send)).toEqual([false, true]);
+});
+
 it("only offers a thread when the comment may be meant for this one", () => {
   expect(summary(cite("Tidy the docs is done.", "good"))).toEqual([["docs", false]]);
   expect(summary(cite("Ship the app and Tidy the docs: start both?", "yes"))).toEqual([
