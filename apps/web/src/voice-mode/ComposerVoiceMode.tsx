@@ -225,9 +225,9 @@ function HoldButton({ threadRef }: { threadRef: ScopedThreadRef }) {
         if (event.key !== " " && event.key !== "Enter") return;
         event.preventDefault();
         event.stopPropagation();
-        if (!event.repeat && !event.nativeEvent.isComposing) start(event.key);
+        if (!event.repeat && !event.nativeEvent.isComposing) start(event.code || event.key);
       }}
-      onKeyUp={(event) => end(event.key, true)}
+      onKeyUp={(event) => end(event.code || event.key, true)}
       onBlur={() => {
         const started = held.current?.key;
         if (typeof started === "string") end(started, false);
