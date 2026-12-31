@@ -68,6 +68,8 @@ window. It uses your Read Aloud settings, or the system voice when
 Read Aloud is off. An approval or a question stops the voice, and the
 answer is read once you have decided.
 The microphone stays closed until the next press.
+A dictation that failed and waits for **Retry transcription** holds the
+microphone: retry or discard it before you hold to speak.
 
 Once you let go, the words are sent when their transcript arrives, even
 if you switch windows or it takes a while. They wait for **Send** or

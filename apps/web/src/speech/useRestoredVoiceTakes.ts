@@ -204,6 +204,8 @@ export function useRestoredVoiceTakes(
       label: take.label,
       persistent: true,
       restored: take.environmentId,
+      // Nobody started it here, so an Escape meant for something else must not delete it.
+      keepOnEscape: true,
       open: () => open(take, draft),
       readDraft: () => {
         const text = draft.read();

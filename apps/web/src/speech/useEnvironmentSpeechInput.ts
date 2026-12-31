@@ -497,7 +497,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     if (!waitingAnswer || !answerSession) return;
     // The citation a comment was spoken into went with the unsent answer around it.
     const moved = waitingAnswer.ownerKey !== input.ownerKey;
-    void restoreVoiceTake(answerSession, waitingAnswer, createTarget(), moved);
+    const target = { ...createTarget(), restored: waitingAnswer.environmentId };
+    void restoreVoiceTake(answerSession, waitingAnswer, target, moved);
   }, [waitingAnswer, answerSession, input.ownerKey, createTarget]);
   // `modelId` is passed when setup has only just chosen the model and state has not caught up.
   const downloadSetupModel = useStableCallback(async (chosenModelId?: string) => {

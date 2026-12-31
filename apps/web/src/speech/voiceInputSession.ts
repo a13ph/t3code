@@ -569,6 +569,16 @@ export function hasActiveVoiceInputMatching(predicate: (ownerKey: string) => boo
   return false;
 }
 
+/** Whether an input has the microphone open, or is about to. A restored take never opens it. */
+export function voiceInputOpensMicrophone(): boolean {
+  for (const session of sessions.keys()) {
+    const { phase } = session.state;
+    if (phase === "recording") return true;
+    if (phase === "preparing" && session.getSnapshot().target?.restored === undefined) return true;
+  }
+  return false;
+}
+
 function sameKey(session: VoiceInputSession, key: SessionKey): boolean {
   return (
     session.key.environmentId === key.environmentId &&

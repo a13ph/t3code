@@ -37,6 +37,7 @@ import {
 } from "../composerDraftStore";
 import type { VoiceTakePlace } from "./pendingTakeStore";
 import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";
+import { backgroundVoiceInput } from "./voiceInputSession";
 import {
   chooseAudioDestination,
   chooseTranscriptCleanup,
@@ -74,7 +75,7 @@ const mocks = vi.hoisted(() => ({
   cleanupOptions: [] as SpeechPostProcessingOptions[],
   recordingOptions: [] as SpeechTranscriptionOptions[],
   projectWords: {} as Record<string, SpeechCustomWords>,
-  transcripts: [] as Array<string | Error>,
+  transcripts: [] as Array<string | Error | Promise<string>>,
   committed: vi.fn(),
   draft: "",
   caret: undefined as number | undefined,
@@ -1096,6 +1097,18 @@ it.each([
   expect(storedPrompt()).toBe("Hello recovered world");
   expect(mocks.transcribeCalls).toEqual(["env-a", "env-a"]);
   expect(mocks.microphoneRequests).toEqual([]);
+});
+
+it("keeps a restored take whose draft is off screen when Escape is pressed", async () => {
+  await leaveTakeBehind();
+  const transcript = Promise.withResolvers<string>();
+  mocks.transcripts = [transcript.promise];
+  await using _screen = await render(<GlobalVoiceInputIndicator />);
+  await vi.waitFor(() => expect(mocks.transcribeCalls).toEqual(["env-a"]));
+  // What the dictation shortcut does with an Escape.
+  backgroundVoiceInput()?.cancel();
+  transcript.resolve("recovered");
+  await vi.waitFor(() => expect(storedPrompt()).toBe("Hello recovered world"));
 });
 
 it("gives a restored take to its draft's editor when that is on screen", async () => {

@@ -25,11 +25,11 @@ import { newMessageId, randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readAloudController } from "../speech/readAloud";
 import {
-  hasActiveVoiceInputMatching,
   presentVoiceOwner,
   retainVoiceInputSession,
   subscribeVoiceInputs,
   type VoiceInputSession,
+  voiceInputOpensMicrophone,
   type VoiceInputTarget,
   type VoiceRecordingContext,
 } from "../speech/voiceInputSession";
@@ -420,7 +420,7 @@ async function readAnswer(live: Active, runId: string, controller: AbortControll
     blockOf(ref, runId) !== "working" &&
     // A failed reading stays in the snapshot, but nothing plays.
     (status === "idle" || status === "error") &&
-    !hasActiveVoiceInputMatching(() => true)
+    !voiceInputOpensMicrophone()
   ) {
     for (const reply of replies) {
       const id = `${live.key}:${reply.messageId}`;
@@ -876,7 +876,7 @@ export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
   const offReading = readAloudController.subscribe(() => syncReading(live));
   // Dictating into the draft opens the microphone too, and it would hear the answer.
   const offInput = subscribeVoiceInputs(() => {
-    if (live.reading === null || !hasActiveVoiceInputMatching(() => true)) return;
+    if (live.reading === null || !voiceInputOpensMicrophone()) return;
     stopReply(live);
     publish();
   });

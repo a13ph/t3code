@@ -5,6 +5,7 @@ import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId, ThreadId } from "@t3tools/c
 import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
 import type { SpeechPlayback } from "@t3tools/client-runtime/read-aloud";
 
+import type { PendingVoiceTake } from "../speech/pendingTakeStore";
 import { readAloudController } from "../speech/readAloud";
 import {
   backgroundVoiceInput,
@@ -357,6 +358,37 @@ it("leaves an ordinary recording and its draft untouched", async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
+it("leaves a take kept from before a restart to its own draft", async () => {
+  const held = { delivered: vi.fn(), answered: vi.fn(), forget: vi.fn(), release: vi.fn() };
+  const commitDraft = vi.fn();
+  const draft = { text: "typed", selection: { start: 5, end: 5 } };
+  const target: VoiceInputTarget = {
+    ownerKey: "typed",
+    label: null,
+    persistent: true,
+    restored: ref.environmentId,
+    open: null,
+    readContext: () => ({ cleanup: false }) as VoiceRecordingContext,
+    readDraft: () => draft,
+    commitDraft,
+  };
+  // Recorded for another destination, so it waits for a press of its own.
+  const kept = { grantId: "older", draft, audio: new Blob(["take"]) } as PendingVoiceTake;
+  await session.resume(target, kept, held);
+  expect(mode.pressVoiceMode(ref)).toBeNull();
+  await flush();
+  expect(noticed()).toEqual(["Could not start voice input"]);
+  mode.disableVoiceMode();
+  await flush();
+  expect(session.state).toMatchObject({ phase: "error", recordingKept: true });
+  expect(held.forget).not.toHaveBeenCalled();
+  await session.start(target);
+  expect(commitDraft).toHaveBeenCalledWith("typed yes", expect.anything());
+  expect(held.delivered).toHaveBeenCalledOnce();
+  expect(fixture.record).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("requires a local press in every client even with the same level stream", async () => {
   const first = fixture.level;
   vi.resetModules();
@@ -685,6 +717,52 @@ it.each(["jump", "dictation"])(
       expect(fixture.speak).toHaveBeenCalledOnce();
       session.cancel();
     }
+  },
+);
+
+it.each(["before", "during"])(
+  "reads the answer while a take from before a restart is sent again (%s)",
+  async (when) => {
+    const part = Promise.withResolvers<void>();
+    fixture.speak.mockImplementation(async () => playback(part.promise));
+    const { messageId } = await speak();
+    const transcript = Promise.withResolvers<string>();
+    const commitDraft = vi.fn();
+    const held = { delivered: vi.fn(), answered: vi.fn(), forget: vi.fn(), release: vi.fn() };
+    const draft = { text: "", selection: { start: 0, end: 0 } };
+    const kept = { grantId: "grant", draft, audio: new Blob(["take"]) } as PendingVoiceTake;
+    const restore = async () => {
+      fixture.transcribe.mockReturnValueOnce(transcript.promise);
+      void session.resume(
+        {
+          ownerKey: "typed",
+          label: null,
+          persistent: true,
+          restored: ref.environmentId,
+          open: null,
+          readContext: () => ({ cleanup: false }) as VoiceRecordingContext,
+          readDraft: () => draft,
+          commitDraft,
+        },
+        kept,
+        held,
+      );
+      await flush();
+      expect(session.state.phase).toBe("transcribing");
+    };
+    if (when === "before") await restore();
+    emit("rows", [answer("mine", "the plan", { phase: "final_answer" })]);
+    thread({ id: "mine", userMessageId: messageId, status: "completed" });
+    await flush();
+    if (when === "during") await restore();
+    expect(fixture.speak.mock.calls).toEqual([["the plan"]]);
+    expect(readAloudController.getSnapshot().status).toBe("playing");
+    transcript.resolve("spoken before");
+    await flush();
+    expect(commitDraft).toHaveBeenCalledWith("spoken before", expect.anything());
+    expect(readAloudController.getSnapshot().status).toBe("playing");
+    part.resolve();
+    await flush();
   },
 );
 
