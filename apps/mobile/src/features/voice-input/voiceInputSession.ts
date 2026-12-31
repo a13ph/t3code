@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/voice-input";
 
 import { setComposerDictating } from "../../state/composer-busy";
+import type { KeptVoiceTake, PendingVoiceTake } from "./pendingTakeStorage";
 import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { resolvePendingDictationSend } from "./voiceInputPresentation";
 
@@ -30,6 +31,24 @@ export type VoiceInputTarget = {
   readonly readResetGeneration?: (() => number) | undefined;
   readonly commitDraft: VoiceInputControllerDependencies["commitDraft"];
   readonly recordingHandler?: VoiceRecordingHandler | null;
+  /** Set for a stored draft, whose takes are kept until their text is in it. */
+  readonly place?: Pick<PendingVoiceTake, "thread"> | undefined;
+};
+
+/** What the session needs of a kept take. */
+type HeldTake = Pick<KeptVoiceTake, "uri"> & {
+  readonly take: Pick<PendingVoiceTake, "grantId" | "draft">;
+  readonly delivered: () => void;
+  readonly forget: () => void;
+};
+
+/** A kept take that no recording works on. `restore` finds its draft when its turn comes. */
+export type WaitingVoiceTake<Kept = KeptVoiceTake> = {
+  readonly kept: Kept;
+  readonly restore: () => {
+    readonly target: VoiceInputTarget;
+    readonly draft: PendingVoiceTake["draft"];
+  };
 };
 
 export type VoiceInputSnapshot = {
@@ -59,7 +78,16 @@ export type VoiceInputSessionDependencies = Omit<
   | "onStateChange"
   | "getRecordingHandler"
   | "canStart"
+  | "onTakeCaptured"
 > & {
+  /** Stores a finished recording before it is sent. */
+  readonly keepTake?: (
+    take: Pick<PendingVoiceTake, "draftKey" | "label" | "draft" | "thread"> & {
+      readonly uri: string;
+    },
+  ) => HeldTake | null;
+  /** The destination a take would be sent to now; null is this device. */
+  readonly readGrantId?: () => string | null;
   readonly canStart: (rawAudio: boolean) => boolean;
   /** Reads the live recorder, or null when it is not capturing. */
   readonly sampleRecording: () => VoiceRecordingSample | null;
@@ -125,6 +153,11 @@ export class VoiceInputSession {
   private releaseKeepAwake: (() => void) | null = null;
   private meteringInterval: ReturnType<typeof setInterval> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | undefined;
+  private disposed = false;
+  private held: { readonly uri: string; readonly kept: HeldTake } | null = null;
+  private waiting: ReadonlyArray<WaitingVoiceTake<HeldTake>> = [];
+  /** Copies that are removed with their record, once the draft is saved. */
+  private readonly keptUris = new Set<string>();
 
   constructor(dependencies: VoiceInputSessionDependencies) {
     this.dependencies = dependencies;
@@ -145,6 +178,24 @@ export class VoiceInputSession {
           this.transcript = { id: ++this.nextTranscriptId, text, rebase };
         }
         this.target?.commitDraft(text, selection, rebase);
+        this.releaseTake()?.delivered();
+      },
+      deleteRecording: (uri) => {
+        // A session that ends leaves its take to the next start of the app.
+        if (!this.disposed && this.held?.uri === uri) this.releaseTake()?.forget();
+        if (!this.keptUris.has(uri)) dependencies.deleteRecording(uri);
+      },
+      onTakeCaptured: ({ uri, draft: { text, selection } }) => {
+        const { target } = this;
+        if (!target?.place || !dependencies.keepTake) return;
+        const kept = dependencies.keepTake({
+          uri,
+          draftKey: target.ownerKey,
+          label: target.label ?? "",
+          thread: target.place.thread,
+          draft: { text, selection },
+        });
+        this.held = kept && { uri, kept };
       },
       onDraftCommitted: () => {
         if (this.pendingSend?.ownerKey === this.ownerKey) this.pendingSend.committed = true;
@@ -286,7 +337,57 @@ export class VoiceInputSession {
     return this.controller.start();
   }
 
+  /** Sends takes of an earlier run one after another, whenever the microphone is free. */
+  resumeTakes(added: ReadonlyArray<WaitingVoiceTake<HeldTake>> = []): void {
+    this.waiting = [...this.waiting, ...added];
+    if (
+      this.disposed ||
+      this.controller.currentState.phase !== "idle" ||
+      !this.dependencies.canStart(false)
+    )
+      return;
+    const [next, ...others] = this.waiting;
+    if (!next) return;
+    this.waiting = others;
+    const { kept } = next;
+    const { target, draft } = next.restore();
+    this.held = { uri: kept.uri, kept };
+    this.keptUris.add(kept.uri);
+    this.pendingSend = null;
+    this.transcript = null;
+    this.target = { ...target, recordingHandler: null };
+    this.startRevision = target.readResetGeneration?.() ?? target.readDraft()?.text ?? null;
+    this.publish({
+      ...this.snapshot,
+      rawAudio: false,
+      draftHadText: draft.text.trim().length > 0,
+    });
+    void this.controller.resume(
+      { uri: kept.uri, draft: { ownerKey: target.ownerKey, ...draft } },
+      // The person chose another destination since, which has to be a choice for this take too.
+      { confirm: kept.take.grantId !== (this.dependencies.readGrantId?.() ?? null) },
+    );
+  }
+
+  /** Nothing goes on to the new destination by itself: a kept take then waits for a press. */
+  destinationChanged(): void {
+    if (this.snapshot.rawAudio) return;
+    const { target } = this;
+    const kept = this.releaseTake();
+    this.controller.cancel();
+    if (!kept || !target) return;
+    this.waiting = [{ kept, restore: () => ({ target, draft: kept.take.draft }) }, ...this.waiting];
+    this.resumeTakes();
+  }
+
+  private releaseTake(): HeldTake | undefined {
+    const kept = this.held?.kept;
+    this.held = null;
+    return kept;
+  }
+
   dispose(): void {
+    this.disposed = true;
     clearTimeout(this.silenceTimer);
     this.pendingSend = null;
     this.controller.dispose();
@@ -331,6 +432,8 @@ export class VoiceInputSession {
       pendingSendOwnerKey: this.pendingSend?.ownerKey ?? null,
     });
     if (sendStep === "send") pendingSend?.send();
+    // Once the operation that ends here has cleaned up after itself.
+    if (state.phase === "idle" && this.waiting.length > 0) queueMicrotask(() => this.resumeTakes());
     if (state.phase === "recording" && previousPhase !== "recording") {
       this.startRecordingActivity();
     }

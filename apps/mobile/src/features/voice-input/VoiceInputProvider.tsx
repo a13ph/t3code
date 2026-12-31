@@ -26,18 +26,28 @@ import {
   type VoiceTranscriber,
 } from "@t3tools/client-runtime/voice-input";
 import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
+import { createVoiceTakeStorage, type KeptVoiceTake } from "./pendingTakeStorage";
+import { restoredVoiceTake } from "./restoredVoiceTake";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { VoiceInputSession } from "./voiceInputSession";
+import { voiceTakeFiles } from "./voiceTakeFiles";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
 import {
   cloudVoiceKeysAtom,
   voiceGrantAtom,
+  voiceGrantLoaded,
   voiceRouteAtom,
   voiceSpeechStatusAtom,
 } from "./voiceDestination";
+import {
+  flushComposerDrafts,
+  getComposerDraftSnapshot,
+  waitForComposerDraftsLoaded,
+} from "../../state/use-composer-drafts";
 import { subscribeAppActive } from "../../lib/appState";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { whenLaunchSettled } from "../../lib/launchSettled";
+import { uuidv4 } from "../../lib/uuid";
 import {
   acquireAudioSession,
   activateAudioSession,
@@ -166,6 +176,12 @@ export const voiceInputAtom = Atom.make((get) => {
       return preferredMicrophoneInput(inputs, order);
     },
   });
+  const readGrantId = () => registry.get(voiceGrantAtom)?.id ?? null;
+  const voiceTakes = createVoiceTakeStorage(voiceTakeFiles, uuidv4);
+  const heldTake = (kept: KeptVoiceTake) => ({
+    ...kept,
+    delivered: () => void kept.delivered(flushComposerDrafts),
+  });
   const session: VoiceInputSession = new VoiceInputSession({
     recorder,
     recordingDurationMillis: () => recorder.getStatus()?.durationMillis,
@@ -210,6 +226,15 @@ export const voiceInputAtom = Atom.make((get) => {
       audioToken = null;
     },
     deleteRecording: (uri) => new File(uri).delete(),
+    readGrantId,
+    keepTake: ({ uri, ...take }) => {
+      const { project } = getComposerDraftSnapshot(take.draftKey);
+      const kept = voiceTakes.keep(
+        { ...take, grantId: readGrantId(), project: project ?? null },
+        uri,
+      );
+      return kept && heldTake(kept);
+    },
     sampleRecording: () => {
       const status = recorder.getStatus();
       return status?.isRecording
@@ -220,9 +245,16 @@ export const voiceInputAtom = Atom.make((get) => {
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),
   });
   // A reconnect changes the route, never the destination the person chose for this take.
-  get.subscribe(voiceGrantAtom, () => {
-    if (!session.getSnapshot().rawAudio) session.controller.cancel();
-  });
+  get.subscribe(voiceGrantAtom, () => session.destinationChanged());
+  void Promise.all([waitForComposerDraftsLoaded(), voiceGrantLoaded(registry)])
+    .then(() =>
+      session.resumeTakes(
+        voiceTakes.load().map((kept) => ({ ...restoredVoiceTake(kept), kept: heldTake(kept) })),
+      ),
+    )
+    .catch((error) => {
+      console.warn("[voice-input] could not restore kept recordings", error);
+    });
   get.subscribe(voiceRouteAtom, (route) => {
     if (route?.transcriber) session.controller.connectionChanged();
   });
@@ -233,6 +265,7 @@ export const voiceInputAtom = Atom.make((get) => {
     }
   });
   get.subscribe(voiceInputAvailableAtom, (available) => {
+    if (available) session.resumeTakes();
     if (
       !available &&
       !session.getSnapshot().rawAudio &&
