@@ -1,10 +1,13 @@
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { writeFileAtomically } from "../lib/atomic-file";
 import {
+  decodeHeldAnswer,
   decodeQueuedThreadMessage,
   encodeQueuedThreadMessage,
+  type HeldAnswer,
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
 
@@ -43,13 +46,15 @@ export class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxSto
 
 export interface ThreadOutboxLoadResult {
   readonly messages: ReadonlyArray<QueuedThreadMessage>;
+  /** Saved by a newer app, which alone can send them. */
+  readonly held?: ReadonlyArray<HeldAnswer>;
   readonly errors: ReadonlyArray<ThreadOutboxStorageError>;
 }
 
 export interface ThreadOutboxStorage {
   readonly load: () => Promise<ThreadOutboxLoadResult>;
   readonly write: (message: QueuedThreadMessage) => Promise<void>;
-  readonly remove: (message: QueuedThreadMessage) => Promise<void>;
+  readonly remove: (message: QueuedThreadMessage | HeldAnswer) => Promise<void>;
 }
 
 function messageFileName(messageId: MessageId): string {
@@ -71,6 +76,7 @@ async function getMessageFile(messageId: MessageId) {
 export const expoThreadOutboxStorage: ThreadOutboxStorage = {
   load: async () => {
     const messages: QueuedThreadMessage[] = [];
+    const held: HeldAnswer[] = [];
     const errors: ThreadOutboxStorageError[] = [];
     try {
       const { File } = await import("expo-file-system");
@@ -81,7 +87,10 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
           continue;
         }
         try {
-          messages.push(decodeQueuedThreadMessage(JSON.parse(await entry.text()) as unknown));
+          const stored: unknown = JSON.parse(await entry.text());
+          const answer = decodeHeldAnswer(stored);
+          if (Option.isSome(answer)) held.push(answer.value);
+          else messages.push(decodeQueuedThreadMessage(stored));
         } catch (cause) {
           errors.push(
             new ThreadOutboxStorageError({
@@ -105,7 +114,7 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
         cause,
       });
     }
-    return { messages, errors };
+    return { messages, errors, ...(held.length === 0 ? {} : { held }) };
   },
   write: async (message) => {
     const fileName = messageFileName(message.messageId);

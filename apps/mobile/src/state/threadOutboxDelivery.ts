@@ -1660,7 +1660,8 @@ export function createThreadOutboxDelivery(): {
 
 function loadThreadOutbox(isActive: () => boolean): void {
   void threadOutboxManager.load().then(async (loaded) => {
-    if (loaded || !isActive()) return;
+    const isHeld = appAtomRegistry.get(threadOutboxManager.heldMessagesAtom).length > 0;
+    if ((loaded && !isHeld) || !isActive()) return;
     const m = await getMessages();
     if (!isActive()) return;
     Dialog.alert(
@@ -1672,7 +1673,8 @@ function loadThreadOutbox(isActive: () => boolean): void {
       ),
       [
         { text: m(msg("Dismiss")), style: "cancel" },
-        { text: m(msg("Retry")), onPress: () => loadThreadOutbox(isActive) },
+        // Trying again cannot help with a message that only a newer app reads.
+        ...(loaded ? [] : [{ text: m(msg("Retry")), onPress: () => loadThreadOutbox(isActive) }]),
       ],
     );
   });

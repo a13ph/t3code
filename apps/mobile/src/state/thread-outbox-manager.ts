@@ -5,6 +5,7 @@ import { Atom, type AtomRegistry } from "effect/reactivity";
 import {
   flattenQueuedThreadMessages,
   groupQueuedThreadMessages,
+  type HeldAnswer,
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
 import type { ThreadOutboxStorage } from "./thread-outbox-storage";
@@ -41,6 +42,10 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
   const queuedMessagesByThreadKeyAtom = Atom.make<
     Record<string, ReadonlyArray<QueuedThreadMessage>>
   >({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:thread-outbox:queued-messages"));
+  const heldMessagesAtom = Atom.make<ReadonlyArray<HeldAnswer>>([]).pipe(
+    Atom.keepAlive,
+    Atom.withLabel("mobile:thread-outbox:held-messages"),
+  );
   const warn =
     options.warn ??
     ((message: string, error: unknown) => {
@@ -76,6 +81,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
     }
     loadPromise = serialize(async () => {
       const result = await options.storage.load();
+      options.registry.set(heldMessagesAtom, result.held ?? []);
       const current = currentMessages();
       const currentIds = new Set(current.map((message) => message.messageId));
       const recovered = result.messages.filter(
@@ -273,7 +279,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
 
   const clearEnvironment = (
     environmentId: EnvironmentId,
-  ): Promise<ReadonlyArray<QueuedThreadMessage>> => {
+  ): Promise<ReadonlyArray<QueuedThreadMessage | HeldAnswer>> => {
     // Capture revisions now but read messages after prior mutations; later changes must escape this clear request.
     const revisionsAtRequest = new Map(revisions);
     return serialize(async () => {
@@ -283,7 +289,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
           if (result.errors.length > 0) {
             throw new AggregateError(result.errors, "Some queued messages could not be read.");
           }
-          return result.messages;
+          return result;
         })
         .catch((cause) => {
           throw new ThreadOutboxManagerError({
@@ -295,7 +301,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
           });
         });
       const allMessages = flattenQueuedThreadMessages(
-        groupQueuedThreadMessages([...persisted, ...currentMessages()]),
+        groupQueuedThreadMessages([...persisted.messages, ...currentMessages()]),
       );
       const candidates = allMessages.filter(
         (message) =>
@@ -309,9 +315,12 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
         ),
       );
       const removedFromStorage = new Set<MessageId>();
+      const held = (persisted.held ?? []).filter(
+        (message) => message.environmentId === environmentId,
+      );
 
       await Promise.all(
-        candidates.map(async (message) => {
+        [...candidates, ...held].map(async (message) => {
           try {
             await options.storage.remove(message);
             removedFromStorage.add(message.messageId);
@@ -374,13 +383,19 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
         bumpRevision(message.messageId);
       }
       setMessages(reconciledMessages);
+      const removedHeld = held.filter((message) => removedFromStorage.has(message.messageId));
+      options.registry.set(
+        heldMessagesAtom,
+        (persisted.held ?? []).filter((message) => !removedHeld.includes(message)),
+      );
       // Report the actual removed messages so caller-owned attachment cleanup includes records loaded here.
-      return removed;
+      return [...removed, ...removedHeld];
     });
   };
 
   return {
     queuedMessagesByThreadKeyAtom,
+    heldMessagesAtom,
     serialize,
     load,
     enqueue,
