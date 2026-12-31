@@ -1,5 +1,5 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
 import { createVoiceTakeStorage, type VoiceTakeFiles } from "./pendingTakeStorage";
 
@@ -63,9 +63,27 @@ it("keeps a delivered take until its draft is saved", async () => {
   draftSaved.resolve();
   await delivered;
   expect(kept.size).toBe(0);
+});
 
-  await storage.keep(take, RECORDING)!.delivered(() => Promise.reject(new Error("Disk full")));
-  expect(kept.size).toBe(2);
+it("tries to save the draft of a delivered take again, so its text cannot land twice", async () => {
+  const { kept, start } = phone();
+  vi.useFakeTimers();
+  try {
+    let full = true;
+    const saveDraft = vi.fn(async () => {
+      if (full) throw new Error("Disk full");
+    });
+    const delivered = start().keep(take, RECORDING)!.delivered(saveDraft);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(saveDraft.mock.calls.length).toBeGreaterThan(1);
+    expect(kept.size).toBe(2);
+    full = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await delivered;
+    expect(kept.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("leaves nothing half kept on a full disk", () => {
@@ -74,13 +92,26 @@ it("leaves nothing half kept on a full disk", () => {
   expect(kept.size).toBe(0);
 });
 
-it("clears away damaged records and audio without one, and still finds the rest in order", () => {
+it("offers a take whose record could not be read again at the next start", () => {
+  const { kept, start } = phone();
+  start().keep(take, RECORDING);
+  const record = kept.get("take-1.json")!;
+  kept.set("take-1.json", '{"id":');
+  expect(start().load()).toEqual([]);
+  expect(kept.get("take-1.m4a")).toBe("spoken");
+  kept.set("take-1.json", record);
+  expect(start().load()).toHaveLength(1);
+});
+
+it("clears away half of a take, and still finds the rest in order", () => {
   const { kept, start } = phone();
   const storage = start();
   storage.keep({ ...take, label: "Older" }, RECORDING);
   storage.keep({ ...take, label: "Newer" }, RECORDING);
-  kept.set("broken.json", '{"id":');
+  storage.keep(take, RECORDING);
+  kept.delete("take-3.m4a");
   kept.set("stray.m4a", "half");
+  kept.set("stray.json.part", '{"id":');
   const found = start().load();
   expect(found.map(({ take: { label } }) => label)).toEqual(["Older", "Newer"]);
   expect(kept.size).toBe(4);

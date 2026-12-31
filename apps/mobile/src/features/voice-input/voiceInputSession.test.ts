@@ -744,6 +744,11 @@ describe("global voice input", () => {
     });
     session.resumeTakes(waiting);
     expect(prepare).not.toHaveBeenCalled();
+    // Meanwhile the first one is in sight, where it can be given up.
+    expect(session.getSnapshot()).toMatchObject({
+      ownerKey: "thread-a",
+      state: { recordingKept: true },
+    });
     available = true;
     session.resumeTakes();
     await vi.waitFor(() => expect(kept[1]!.delivered).toHaveBeenCalledOnce());
@@ -752,6 +757,51 @@ describe("global voice input", () => {
     expect(recorder.record).not.toHaveBeenCalled();
     // The copy goes with its record, after the draft is saved.
     expect(deleteRecording).not.toHaveBeenCalledWith(expect.stringContaining("kept-"));
+  });
+
+  it("waits for a press when a take of an earlier run had another destination", async () => {
+    let available = false;
+    const { session, prepare } = createSession({
+      canStart: () => available,
+      readGrantId: () => "grant-2",
+    });
+    const { kept, keepTake } = keptTakes("grant-1");
+    const { target } = helloDraft();
+    const take = keepTake({ draft: target.readDraft()! });
+    session.resumeTakes([{ kept: take, restore: () => ({ target, draft: target.readDraft()! }) }]);
+    available = true;
+    session.resumeTakes();
+    expect(prepare).not.toHaveBeenCalled();
+    await session.retry();
+    expect(kept[0]!.delivered).toHaveBeenCalledOnce();
+  });
+
+  it("gives up only the discarded take when another one waits behind it", async () => {
+    const { session, prepare } = createSession({ readGrantId: () => "grant-1" });
+    prepare.mockResolvedValue({
+      locale: "en-US",
+      transcribe: (uri, options) =>
+        uri.includes("kept-0")
+          ? new Promise((_, reject) =>
+              options?.signal?.addEventListener("abort", () => reject(refusal)),
+            )
+          : Promise.resolve("spoken"),
+    });
+    const { kept, keepTake } = keptTakes();
+    const { draft, target } = helloDraft();
+    session.resumeTakes(
+      [1, 2].map(() => ({
+        kept: keepTake({ draft: target.readDraft()! }),
+        restore: () => ({ target, draft: target.readDraft()! }),
+      })),
+    );
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    session.cancel("thread-a");
+    await vi.waitFor(() => expect(kept[1]!.delivered).toHaveBeenCalledOnce());
+    expect(draft.text).toBe("Hello spoken world");
+    expect(kept[0]!.forget).toHaveBeenCalledOnce();
+    expect(kept[0]!.delivered).not.toHaveBeenCalled();
+    expect(kept[1]!.forget).not.toHaveBeenCalled();
   });
 
   it("holds a take back for a press when the voice destination changes", async () => {

@@ -35,11 +35,15 @@ export type VoiceTakeFiles = {
   readonly list: () => ReadonlyArray<string>;
   readonly uri: (name: string) => string;
   readonly read: (name: string) => string;
+  /** Leaves the whole file or none. */
   readonly write: (name: string, text: string) => void;
   /** Copies a recording in, from the cache folder that the system may empty. */
   readonly copy: (recording: string, name: string) => void;
   readonly remove: (name: string) => void;
 };
+
+/** How soon a draft that could not be stored is tried again. */
+const SAVE_RETRY_MS = 60_000;
 
 const recordJson = Schema.fromJsonString(PendingVoiceTake);
 const decodeRecord = Schema.decodeUnknownSync(recordJson);
@@ -72,11 +76,14 @@ export function createVoiceTakeStorage(files: VoiceTakeFiles, newId: () => strin
       take,
       uri: files.uri(take.audio),
       delivered: async (saveDraft) => {
-        try {
-          await saveDraft();
-        } catch {
-          // The next start sends it again: rather the text twice than not at all.
-          return;
+        // An app that ends before the draft is stored finds the take again at its next start.
+        for (let saved = false; !saved;) {
+          try {
+            await saveDraft();
+            saved = true;
+          } catch {
+            await new Promise((resolve) => setTimeout(resolve, SAVE_RETRY_MS));
+          }
         }
         forget();
       },
@@ -109,17 +116,22 @@ export function createVoiceTakeStorage(files: VoiceTakeFiles, newId: () => strin
     load(): ReadonlyArray<KeptVoiceTake> {
       const names = files.list().filter((name) => !heldIds.has(name.replace(/\.\w+$/, "")));
       const takes: PendingVoiceTake[] = [];
+      const unreadable = new Set<string>();
       for (const name of names) {
         if (!name.endsWith(".json")) continue;
         try {
           const take = decodeRecord(files.read(name));
           if (names.includes(take.audio)) takes.push(take);
         } catch (error) {
+          // The next start may read it, so its audio stays too.
+          unreadable.add(name.slice(0, -".json".length));
           console.warn("[voice-input] could not read a kept recording", error);
         }
       }
       const wanted = new Set(takes.flatMap(({ id, audio }) => [`${id}.json`, audio]));
-      for (const name of names) if (!wanted.has(name)) remove(name);
+      for (const name of names) {
+        if (!wanted.has(name) && !unreadable.has(name.replace(/\.\w+$/, ""))) remove(name);
+      }
       return takes.sort((a, b) => a.savedAt - b.savedAt).map(hold);
     },
   };

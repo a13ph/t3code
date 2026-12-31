@@ -1,9 +1,10 @@
 import { StackActions } from "@react-navigation/native";
 
 import { rootNavigationRef } from "../../lib/rootNavigation";
-import { scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { isNewTaskDraftKey } from "../../state/new-task-draft-key";
+import { readThreadShell } from "../../state/entities";
+import { environmentProjects } from "../../state/projects";
+import { environmentShell } from "../../state/shell";
 import {
   composerDraftsAtom,
   createNewTaskDraft,
@@ -11,17 +12,22 @@ import {
   rememberComposerDraftSelection,
   setComposerDraftText,
 } from "../../state/use-composer-drafts";
-import type { KeptVoiceTake, PendingVoiceTake } from "./pendingTakeStorage";
+import type { KeptVoiceTake } from "./pendingTakeStorage";
+import {
+  draftForRemovedThread,
+  restoredDraftKey,
+  type RestoredTakePlaces,
+} from "./restoredTakeDraft";
 import { createVoiceInputTarget, type WaitingVoiceTake } from "./voiceInputSession";
 
-/** Where the text of a take goes now that the composer it was spoken into is gone. */
-function restoredDraftKey({ thread, draftKey, project }: PendingVoiceTake): string {
-  // An edit of a queued message ends with the app, so its words go to the thread.
-  if (thread) return scopedThreadKey(thread.environmentId, thread.threadId);
-  // A new task that was sent since left no draft: another one in its project shows the words.
-  const sent = isNewTaskDraftKey(draftKey) && !appAtomRegistry.get(composerDraftsAtom)[draftKey];
-  return sent && project ? createNewTaskDraft(project) : draftKey;
-}
+const places: RestoredTakePlaces = {
+  hasDraft: (draftKey) => appAtomRegistry.get(composerDraftsAtom)[draftKey] !== undefined,
+  threadsAreLive: (environmentId) =>
+    appAtomRegistry.get(environmentShell.stateValueAtom(environmentId)).status === "live",
+  hasThread: (thread) => readThreadShell(thread) !== null,
+  hasProject: (project) => appAtomRegistry.get(environmentProjects.projectAtom(project)) !== null,
+  createNewTaskDraft,
+};
 
 /** Offers a take that an earlier run of the app left behind to the session. */
 export function restoredVoiceTake(kept: KeptVoiceTake): WaitingVoiceTake {
@@ -30,7 +36,7 @@ export function restoredVoiceTake(kept: KeptVoiceTake): WaitingVoiceTake {
     restore: () => {
       const { take } = kept;
       const { thread } = take;
-      const draftKey = restoredDraftKey(take);
+      const draftKey = restoredDraftKey(take, places);
       const { text } = getComposerDraftSnapshot(draftKey);
       const end = { start: text.length, end: text.length };
       return {
@@ -40,8 +46,10 @@ export function restoredVoiceTake(kept: KeptVoiceTake): WaitingVoiceTake {
             draftKey,
             () => getComposerDraftSnapshot(draftKey).text,
             (value, selection) => {
-              setComposerDraftText(draftKey, value);
-              rememberComposerDraftSelection(draftKey, value, selection);
+              // Asked only now: the list of threads is often live a while after the start.
+              const key = draftForRemovedThread(take, places) ?? draftKey;
+              setComposerDraftText(key, value);
+              rememberComposerDraftSelection(key, value, selection);
             },
             () => {
               const { length } = getComposerDraftSnapshot(draftKey).text;

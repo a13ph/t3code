@@ -16,7 +16,11 @@ export const voiceTakeFiles: VoiceTakeFiles = {
       .flatMap((entry) => (entry instanceof File ? [entry.name] : [])),
   uri: (name) => new File(folder(), name).uri,
   read: (name) => new File(folder(), name).textSync(),
-  write: (name, text) => new File(folder(), name).writeSync(text),
+  write: (name, text) => {
+    const part = new File(folder(), `${name}.part`);
+    part.writeSync(text);
+    part.moveSync(new File(folder(), name));
+  },
   copy: (recording, name) => new File(recording).copySync(new File(folder(), name)),
   remove: (name) => {
     const file = new File(folder(), name);

@@ -18,7 +18,10 @@ import {
 } from "../../lib/microphonePriority";
 import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
 import { createVoiceRecorder } from "../../native/voiceRecorder";
+import { environmentCatalog } from "../../connection/catalog";
+import { readThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { environmentPresentations } from "../../state/presentation";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
 import {
   resolveVoiceInputState,
@@ -128,6 +131,22 @@ export const voiceInputAvailableAtom = Atom.make((get) => {
   return transcriber !== null && transcriber !== "checking";
 });
 
+/** False while the app starts and a probe or first connection can still bring voice input. */
+const voiceInputSettledAtom = Atom.make((get) => {
+  if (get(voiceInputAvailableAtom)) return true;
+  if (AsyncResult.isInitial(get(mobilePreferencesAtom))) return false;
+  const destination = get(voiceGrantAtom)?.destination;
+  if (!destination) return get(localVoiceTranscriberAtom) !== "checking";
+  if (!get(environmentCatalog.catalogValueAtom).isReady) return false;
+  const environment = get(environmentPresentations.presentationAtom(destination.environmentId));
+  const phase = environment?.connection.phase;
+  return (
+    phase !== "available" &&
+    phase !== "connecting" &&
+    (phase !== "connected" || environment?.serverConfig != null)
+  );
+});
+
 /**
  * The app has one microphone and one dictation at a time, so the session
  * lives for the registry's lifetime rather than any screen's.
@@ -228,11 +247,12 @@ export const voiceInputAtom = Atom.make((get) => {
     deleteRecording: (uri) => new File(uri).delete(),
     readGrantId,
     keepTake: ({ uri, ...take }) => {
-      const { project } = getComposerDraftSnapshot(take.draftKey);
-      const kept = voiceTakes.keep(
-        { ...take, grantId: readGrantId(), project: project ?? null },
-        uri,
-      );
+      const { thread } = take;
+      const shell = thread && readThreadShell(thread);
+      const project = shell
+        ? { environmentId: thread.environmentId, projectId: shell.projectId }
+        : (getComposerDraftSnapshot(take.draftKey).project ?? null);
+      const kept = voiceTakes.keep({ ...take, grantId: readGrantId(), project }, uri);
       return kept && heldTake(kept);
     },
     sampleRecording: () => {
@@ -246,12 +266,19 @@ export const voiceInputAtom = Atom.make((get) => {
   });
   // A reconnect changes the route, never the destination the person chose for this take.
   get.subscribe(voiceGrantAtom, () => session.destinationChanged());
+  const leftBehind: KeptVoiceTake[] = [];
+  const resumeLeftBehind = () => {
+    if (leftBehind.length === 0 || !registry.get(voiceInputSettledAtom)) return;
+    session.resumeTakes(
+      leftBehind.splice(0).map((kept) => ({ ...restoredVoiceTake(kept), kept: heldTake(kept) })),
+    );
+  };
+  get.subscribe(voiceInputSettledAtom, resumeLeftBehind);
   void Promise.all([waitForComposerDraftsLoaded(), voiceGrantLoaded(registry)])
-    .then(() =>
-      session.resumeTakes(
-        voiceTakes.load().map((kept) => ({ ...restoredVoiceTake(kept), kept: heldTake(kept) })),
-      ),
-    )
+    .then(() => {
+      leftBehind.push(...voiceTakes.load());
+      resumeLeftBehind();
+    })
     .catch((error) => {
       console.warn("[voice-input] could not restore kept recordings", error);
     });

@@ -154,7 +154,11 @@ export class VoiceInputSession {
   private meteringInterval: ReturnType<typeof setInterval> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
-  private held: { readonly uri: string; readonly kept: HeldTake } | null = null;
+  /** By recording, since one can still be cleaned up after the next has started. */
+  private readonly held = new Map<string, HeldTake>();
+  private takeUri: string | null = null;
+  /** The take in sight goes on by itself once voice input is available. */
+  private awaitsVoiceInput = false;
   private waiting: ReadonlyArray<WaitingVoiceTake<HeldTake>> = [];
   /** Copies that are removed with their record, once the draft is saved. */
   private readonly keptUris = new Set<string>();
@@ -178,15 +182,16 @@ export class VoiceInputSession {
           this.transcript = { id: ++this.nextTranscriptId, text, rebase };
         }
         this.target?.commitDraft(text, selection, rebase);
-        this.releaseTake()?.delivered();
+        this.releaseTake(this.takeUri)?.delivered();
       },
       deleteRecording: (uri) => {
         // A session that ends leaves its take to the next start of the app.
-        if (!this.disposed && this.held?.uri === uri) this.releaseTake()?.forget();
+        if (!this.disposed) this.releaseTake(uri)?.forget();
         if (!this.keptUris.has(uri)) dependencies.deleteRecording(uri);
       },
       onTakeCaptured: ({ uri, draft: { text, selection } }) => {
         const { target } = this;
+        this.takeUri = uri;
         if (!target?.place || !dependencies.keepTake) return;
         const kept = dependencies.keepTake({
           uri,
@@ -195,7 +200,7 @@ export class VoiceInputSession {
           thread: target.place.thread,
           draft: { text, selection },
         });
-        this.held = kept && { uri, kept };
+        if (kept) this.held.set(uri, kept);
       },
       onDraftCommitted: () => {
         if (this.pendingSend?.ownerKey === this.ownerKey) this.pendingSend.committed = true;
@@ -340,18 +345,17 @@ export class VoiceInputSession {
   /** Sends takes of an earlier run one after another, whenever the microphone is free. */
   resumeTakes(added: ReadonlyArray<WaitingVoiceTake<HeldTake>> = []): void {
     this.waiting = [...this.waiting, ...added];
-    if (
-      this.disposed ||
-      this.controller.currentState.phase !== "idle" ||
-      !this.dependencies.canStart(false)
-    )
-      return;
+    if (this.disposed) return;
+    const available = this.dependencies.canStart(false);
+    if (this.awaitsVoiceInput && available) return void this.retry();
+    if (this.controller.currentState.phase !== "idle") return;
     const [next, ...others] = this.waiting;
     if (!next) return;
     this.waiting = others;
     const { kept } = next;
     const { target, draft } = next.restore();
-    this.held = { uri: kept.uri, kept };
+    this.held.set(kept.uri, kept);
+    this.takeUri = kept.uri;
     this.keptUris.add(kept.uri);
     this.pendingSend = null;
     this.transcript = null;
@@ -362,27 +366,30 @@ export class VoiceInputSession {
       rawAudio: false,
       draftHadText: draft.text.trim().length > 0,
     });
+    // The person chose another destination since, which has to be a choice for this take too.
+    const chosenSince = kept.take.grantId !== (this.dependencies.readGrantId?.() ?? null);
     void this.controller.resume(
       { uri: kept.uri, draft: { ownerKey: target.ownerKey, ...draft } },
-      // The person chose another destination since, which has to be a choice for this take too.
-      { confirm: kept.take.grantId !== (this.dependencies.readGrantId?.() ?? null) },
+      { confirm: chosenSince || !available },
     );
+    this.awaitsVoiceInput = !chosenSince && !available;
   }
 
   /** Nothing goes on to the new destination by itself: a kept take then waits for a press. */
   destinationChanged(): void {
     if (this.snapshot.rawAudio) return;
     const { target } = this;
-    const kept = this.releaseTake();
+    const kept = this.releaseTake(this.takeUri);
     this.controller.cancel();
     if (!kept || !target) return;
     this.waiting = [{ kept, restore: () => ({ target, draft: kept.take.draft }) }, ...this.waiting];
     this.resumeTakes();
   }
 
-  private releaseTake(): HeldTake | undefined {
-    const kept = this.held?.kept;
-    this.held = null;
+  private releaseTake(uri: string | null): HeldTake | undefined {
+    if (uri === null) return undefined;
+    const kept = this.held.get(uri);
+    this.held.delete(uri);
     return kept;
   }
 
@@ -401,6 +408,7 @@ export class VoiceInputSession {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = undefined;
     }
+    if (state.phase !== "error") this.awaitsVoiceInput = false;
     const previousPhase = this.snapshot.state.phase;
     let elapsedSeconds = this.snapshot.elapsedSeconds;
     if (state.phase !== previousPhase) {
