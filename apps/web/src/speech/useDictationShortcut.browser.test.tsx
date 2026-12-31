@@ -18,11 +18,13 @@ function Probe({
   targetRef,
   subscribeKeys,
   onSubmitKey,
+  voice,
 }: {
   speech: ShortcutInput["speech"];
   targetRef?: RefObject<HTMLElement | null>;
   subscribeKeys?: ShortcutInput["subscribeKeys"];
   onSubmitKey?: (event: KeyboardEvent) => void;
+  voice?: ShortcutInput["voice"];
 }) {
   useDictationSubmissionShortcut({
     enabled: !!onSubmitKey,
@@ -35,6 +37,7 @@ function Probe({
     terminalOpen: false,
     modelPickerOpen: false,
     ...(targetRef ? { targetRef } : {}),
+    ...(voice ? { voice } : {}),
     ...(subscribeKeys ? { subscribeKeys, ownsFocus: () => true } : {}),
   });
   return null;
@@ -153,6 +156,23 @@ const escape = () =>
 const recording = () => ({
   ...actions(true),
   state: { phase: "recording" as const, error: null, errorAction: null },
+});
+
+it("holds to speak in voice mode, whatever the dictation mode, and never dictates", async () => {
+  const speech = actions(false, "toggle");
+  const held = Symbol("press");
+  const voice = { press: vi.fn(() => held), release: vi.fn(), cancel: vi.fn() };
+  await using _screen = await render(<Probe speech={speech} voice={voice} />);
+  expect(press()).toBe(false);
+  press(true);
+  expect(voice.press).toHaveBeenCalledOnce();
+  window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyD" }));
+  await vi.waitFor(() => expect(voice.release).toHaveBeenCalledExactlyOnceWith(held));
+  press();
+  window.dispatchEvent(new Event("blur"));
+  expect(voice.cancel).toHaveBeenCalledExactlyOnceWith(held);
+  expect(voice.release).toHaveBeenCalledOnce();
+  expect(speech.start).not.toHaveBeenCalled();
 });
 
 it("leaves a retrying take alone on Escape", async () => {

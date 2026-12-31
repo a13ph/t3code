@@ -3,7 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { AudioLinesIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useSyncExternalStore, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type PointerEvent } from "react";
 
 import { Button } from "../components/ui/button";
 import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
@@ -15,6 +15,8 @@ import { cn } from "../lib/utils";
 import { registerCommands } from "../shortcuts/dispatcher";
 import { useVoiceTranscriptionDestination } from "../speech/useEnvironmentSpeechInput";
 import {
+  type VoiceBlock,
+  type VoiceHoldBack,
   type VoiceModeHost,
   type VoiceModeView,
   cancelVoicePress,
@@ -32,18 +34,17 @@ import {
 
 const keepFocus = (event: PointerEvent) => event.preventDefault();
 
-// No destination chosen, and none on this machine that the first press could grant.
-function needsTranscriptionSetup(destination: ReturnType<typeof useVoiceTranscriptionDestination>) {
-  return destination.grantId === null && !destination.localDefaultEnvironmentId;
-}
-
 export function useVoiceModeHost(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly source: VoiceModeHost["source"];
   readonly submit: VoiceModeHost["submit"];
+  /** The thread's title, for a notice shown away from it. */
+  readonly label: string | null;
+  readonly open: () => void;
   readonly embedded: boolean;
   readonly terminalOpen: boolean;
 }) {
+  const gt = useGT();
   const navigate = useNavigate();
   const view = useOwnerWindow();
   const source = useStableCallback(input.source);
@@ -51,10 +52,19 @@ export function useVoiceModeHost(input: {
     (ref: ScopedThreadRef, ...args: Parameters<VoiceModeHost["submit"]>) =>
       input.threadRef && scopedThreadKey(ref) === scopedThreadKey(input.threadRef)
         ? input.submit(...args)
-        : Promise.resolve(false),
+        : Promise.resolve({
+            kind: "not-sent" as const,
+            reason: gt`This thread is no longer open here.`,
+          }),
   );
   const openVoiceSettings = useStableCallback(() => {
     void navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
+  });
+  // A notice outlives this composer, so it keeps the title and the way back of its own thread.
+  const shown = useRef({ label: input.label, open: input.open });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed title and route to notices
+  useLayoutEffect(() => {
+    shown.current = { label: input.label, open: input.open };
   });
   const environmentId = input.threadRef?.environmentId ?? null;
   const threadId = input.threadRef?.threadId ?? null;
@@ -68,6 +78,8 @@ export function useVoiceModeHost(input: {
     const unregister = registerVoiceModeHost({
       threadRef,
       view,
+      label: () => shown.current.label,
+      open: () => shown.current.open(),
       source,
       submit: (...args) => submit(threadRef, ...args),
       openVoiceSettings,
@@ -114,11 +126,12 @@ export function ComposerVoiceModeButton(props: {
   const destination = useVoiceTranscriptionDestination();
   const label = props.voiceMode ? gt`End voice mode` : gt`Start voice mode`;
   const on = props.voiceMode !== null;
-  // Without a destination the mic hides; voice mode stays, and the hold control opens setup.
+  // Before a destination is chosen the mic hides; voice mode stays, and its hold opens setup.
   const offered =
     on ||
     (typeof AudioWorkletNode !== "undefined" &&
-      (props.micShown || needsTranscriptionSetup(destination)));
+      !destination.off &&
+      (props.micShown || destination.offerFirstRunSetup === true));
   if (!offered) return null;
   return (
     <SharedTooltipTrigger
@@ -160,11 +173,13 @@ function statusText(gt: ReturnType<typeof useGT>, view: VoiceModeView) {
     case "draft":
       return view.text;
     case "retry":
-      return gt`Could not transcribe this recording.`;
+      return view.silent ? gt`No speech was detected.` : gt`Could not transcribe this recording.`;
     case "sending":
       return gt({ context: "voice mode status" })`Sending`;
     case "working":
-      return gt({ context: "voice mode status, the agent is working" })`Working`;
+      return view.blocked === "offline"
+        ? gt`This thread is not connected.`
+        : gt({ context: "voice mode status, the agent is working" })`Working`;
     case "speaking":
       return gt({ context: "voice mode status" })`Reading the reply`;
     case "paused":
@@ -176,13 +191,86 @@ function statusText(gt: ReturnType<typeof useGT>, view: VoiceModeView) {
   }
 }
 
-function HoldButton({ threadRef }: { threadRef: ScopedThreadRef }) {
+function blockText(gt: ReturnType<typeof useGT>, block: VoiceBlock) {
+  switch (block) {
+    case "approval":
+      return gt`Decide on the approval first.`;
+    case "input":
+      return gt`Answer the open question first.`;
+    case "working":
+      return gt`Wait until the agent is done.`;
+    case "offline":
+      return gt`This thread is not connected.`;
+  }
+}
+
+function heldBackText(gt: ReturnType<typeof useGT>, reason: VoiceHoldBack) {
+  switch (reason) {
+    case "approval":
+      return gt`Not sent: an approval came up.`;
+    case "input":
+      return gt`Not sent: a question came up.`;
+    case "working":
+    case "turn":
+      return gt`Not sent: the thread moved on meanwhile.`;
+    case "offline":
+      return gt`Not sent: this thread was not connected.`;
+    case "left":
+      return gt`Not sent: you left this thread.`;
+    case "retries":
+      return gt`Not sent: transcription took several tries.`;
+    case "window":
+      return gt`Not sent: you switched windows while speaking.`;
+    case "stopped":
+      return gt`Not sent: the recording was stopped early.`;
+    case "recovered":
+      return gt`Not sent yet: check the text first.`;
+  }
+}
+
+/** Why the shown words did not go out by themselves. */
+function noteText(gt: ReturnType<typeof useGT>, view: ShownView) {
+  if (view.phase !== "draft" && view.phase !== "transcribing") return null;
+  if (view.unconfirmed)
+    return gt`This may already have been sent. Sending again will not send it twice.`;
+  if (view.refusal !== null) return gt`Not sent: ${{ reason: view.refusal }}`;
+  return view.heldBack ? heldBackText(gt, view.heldBack) : null;
+}
+
+type ShownView = Exclude<VoiceModeView, { phase: "off" | "paused" }>;
+
+/** Why the hold button does nothing now, or null while it works. */
+function holdBlockText(gt: ReturnType<typeof useGT>, view: VoiceModeView) {
+  if (view.phase === "off") return null;
+  if (view.phase === "paused") return blockText(gt, view.reason);
+  if (view.canHold || view.phase === "preparing" || view.phase === "recording") return null;
+  switch (view.phase) {
+    case "transcribing":
+    case "sending":
+      return gt`Your last message is still on its way.`;
+    case "draft":
+    case "retry":
+      return gt`Finish or discard your last message first.`;
+    default:
+      return blockText(gt, view.blocked ?? "working");
+  }
+}
+
+function HoldButton({
+  threadRef,
+  blocked,
+  shortcutLabel,
+}: {
+  threadRef: ScopedThreadRef;
+  blocked: string | null;
+  shortcutLabel: string | null;
+}) {
   const gt = useGT();
-  const held = useRef<{ key: number | string; id: symbol } | null>(null);
+  const held = useRef<{ key: number | string; id: symbol; ref: ScopedThreadRef } | null>(null);
   const start = (key: number | string) => {
-    if (held.current) return;
+    if (held.current || blocked !== null) return;
     const id = pressVoiceMode(threadRef, win);
-    if (id) held.current = { key, id };
+    if (id) held.current = { key, id, ref: threadRef };
   };
   const end = (key: number | string, send: boolean) => {
     const press = held.current;
@@ -192,62 +280,73 @@ function HoldButton({ threadRef }: { threadRef: ScopedThreadRef }) {
     else cancelVoicePress(threadRef, press.id);
   };
   const win = useOwnerWindow();
-  const threadKey = scopedThreadKey(threadRef);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release capture when this control leaves its window
   useEffect(() => {
     const cancel = () => {
       const press = held.current;
       held.current = null;
-      if (press) cancelVoicePress(threadRef, press.id);
+      if (press) cancelVoicePress(press.ref, press.id);
     };
     win.addEventListener("blur", cancel);
     return () => {
       win.removeEventListener("blur", cancel);
       cancel();
     };
-  }, [win, threadKey]);
+  }, [win]);
+  const label = gt`Hold to speak, release to send`;
   return (
-    <button
-      type="button"
-      className="shrink-0 touch-none select-none rounded-full bg-primary px-3 py-1 text-sm font-medium text-primary-foreground active:opacity-80"
-      aria-label={gt`Hold to speak, release to send`}
-      onContextMenu={(event) => event.preventDefault()}
-      onPointerDown={(event) => {
-        if (!event.isPrimary || event.button !== 0) return;
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        start(event.pointerId);
-      }}
-      onPointerUp={(event) => end(event.pointerId, true)}
-      onPointerCancel={(event) => end(event.pointerId, false)}
-      onLostPointerCapture={(event) => end(event.pointerId, false)}
-      onKeyDown={(event) => {
-        if (event.key !== " " && event.key !== "Enter") return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat && !event.nativeEvent.isComposing) start(event.code || event.key);
-      }}
-      onKeyUp={(event) => end(event.code || event.key, true)}
-      onBlur={() => {
-        const started = held.current?.key;
-        if (typeof started === "string") end(started, false);
-      }}
+    <SharedTooltipTrigger
+      render={
+        // Never `disabled`: that would drop the focus, and the next Space would type into the draft.
+        <button
+          type="button"
+          className="shrink-0 touch-none select-none rounded-full bg-primary px-3 py-1 text-sm font-medium text-primary-foreground active:opacity-80 aria-disabled:opacity-50"
+          aria-label={label}
+          aria-disabled={blocked !== null}
+          aria-description={blocked ?? undefined}
+          onContextMenu={(event) => event.preventDefault()}
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.preventDefault();
+            event.currentTarget.setPointerCapture(event.pointerId);
+            start(event.pointerId);
+          }}
+          onPointerUp={(event) => end(event.pointerId, true)}
+          onPointerCancel={(event) => end(event.pointerId, false)}
+          onLostPointerCapture={(event) => end(event.pointerId, false)}
+          onKeyDown={(event) => {
+            if (event.key !== " " && event.key !== "Enter") return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat && !event.nativeEvent.isComposing) start(event.code || event.key);
+          }}
+          onKeyUp={(event) => end(event.code || event.key, true)}
+          onBlur={() => {
+            const started = held.current?.key;
+            if (typeof started === "string") end(started, false);
+          }}
+        />
+      }
+      label={blocked ?? `${label}${shortcutLabel ? ` (${shortcutLabel})` : ""}`}
     >
       {gt`Hold to speak`}
-    </button>
+    </SharedTooltipTrigger>
   );
 }
 
 export function ComposerVoiceModeStatus(props: {
   readonly threadRef: ScopedThreadRef;
   readonly voiceMode: VoiceModeView;
+  /** The dictation key, which holds to speak while voice mode is on. */
+  readonly shortcutLabel: string | null;
 }) {
   const gt = useGT();
   const { threadRef, voiceMode } = props;
-  const phase = voiceMode.phase;
-  if (phase === "off") return null;
-  const canHold =
-    phase === "ready" || phase === "preparing" || phase === "recording" || phase === "speaking";
+  if (voiceMode.phase === "off") return null;
+  const shown = voiceMode.phase === "paused" ? null : voiceMode;
+  const waits = shown?.phase === "draft" || (shown?.phase === "retry" && !shown.silent);
+  const blocked = waits && shown.blocked ? blockText(gt, shown.blocked) : null;
+  const note = shown ? noteText(gt, shown) : null;
   return (
     <div
       className={cn(
@@ -255,24 +354,38 @@ export function ComposerVoiceModeStatus(props: {
         "pointer-events-auto flex min-h-9 min-w-0 max-w-full items-center gap-1.5 rounded-2xl p-1 sm:min-h-8",
       )}
     >
-      {canHold ? <HoldButton threadRef={threadRef} /> : null}
-      <span
-        role="status"
-        className="max-h-24 min-w-0 overflow-auto text-sm break-words text-muted-foreground"
-      >
-        {statusText(gt, voiceMode)}
+      <HoldButton
+        key={scopedThreadKey(threadRef)}
+        threadRef={threadRef}
+        blocked={holdBlockText(gt, voiceMode)}
+        shortcutLabel={props.shortcutLabel}
+      />
+      <span role="status" className="max-h-24 min-w-0 overflow-auto text-sm break-words">
+        <span className="text-muted-foreground">{statusText(gt, voiceMode)}</span>
+        {note ? <span className="block text-xs">{note}</span> : null}
+        {blocked ? <span className="block text-xs">{blocked}</span> : null}
       </span>
-      {phase === "draft" ? (
-        <Button type="button" size="sm-pill" onClick={() => sendVoiceDraft(threadRef)}>
+      {shown?.phase === "draft" ? (
+        <Button
+          type="button"
+          size="sm-pill"
+          disabled={blocked !== null}
+          onClick={() => sendVoiceDraft(threadRef)}
+        >
           {gt`Send`}
         </Button>
       ) : null}
-      {phase === "retry" ? (
-        <Button type="button" size="sm-pill" onClick={() => retryVoiceDraft(threadRef)}>
+      {shown?.phase === "retry" && !shown.silent ? (
+        <Button
+          type="button"
+          size="sm-pill"
+          disabled={blocked !== null}
+          onClick={() => retryVoiceDraft(threadRef)}
+        >
           {gt`Retry transcription`}
         </Button>
       ) : null}
-      {phase === "retry" || phase === "draft" ? (
+      {shown?.phase === "retry" || shown?.phase === "draft" || shown?.phase === "transcribing" ? (
         <Button
           type="button"
           size="sm-pill"

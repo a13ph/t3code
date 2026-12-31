@@ -31,7 +31,6 @@ import {
   type ComposerContextRecord,
   DEFAULT_MODEL,
   type EnvironmentId,
-  type MessageId,
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
@@ -62,6 +61,7 @@ import { jumpToLastThread } from "../../jumpToLastThread";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
   settlePromise,
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -129,6 +129,8 @@ import {
 } from "./composerSend.logic";
 import { useMultipleModelSend } from "./useMultipleModelSend";
 import type { SideChatMessage } from "./useSideChat";
+import { getComposerPromptLengthValidationMessage } from "./composerSubmission";
+import type { VoiceSendOutcome, VoiceTurn } from "../../voice-mode/voiceModeStore";
 import {
   FORK_UNAVAILABLE,
   type ComposerDispatchMode,
@@ -476,6 +478,81 @@ export function useComposerSend(input: ComposerSendInput) {
     promptRef.current = prompt;
     composer.resetCursorState({ prompt, ...cursorState });
     return true;
+  };
+  /**
+   * Starts a turn on this thread for a typed or a spoken message: saves the settings it runs
+   * under, compacts a stale session first, and clears what the message used up.
+   */
+  const dispatchTurn = async <Prepared>(turn: {
+    readonly threadId: ThreadId;
+    readonly createdAt: string;
+    readonly modelSelection: ModelSelection;
+    readonly compactFirst: boolean;
+    readonly freshArm: number | undefined;
+    /** The last wait before the thread changes; a rejection leaves the message unsent. */
+    readonly prepare: () => Promise<Prepared>;
+    readonly launch: (
+      shared: Pick<
+        Parameters<typeof startThreadTurn>[0]["input"],
+        | "threadId"
+        | "modelSelection"
+        | "runtimeMode"
+        | "interactionMode"
+        | "waitForSession"
+        | "freshContext"
+      >,
+      prepared: Prepared,
+    ) => ReturnType<typeof startThreadTurn>;
+  }): Promise<AtomCommandResult<unknown, unknown>> => {
+    const settings = isServerThread
+      ? await persistThreadSettingsForNextTurn({
+          threadId: turn.threadId,
+          createdAt: turn.createdAt,
+          ...(localCheckoutBranchMismatch
+            ? { branch: localCheckoutBranchMismatch.currentBranch }
+            : {}),
+          runtimeMode,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+        })
+      : null;
+    const prepared = await settlePromise(turn.prepare);
+    if (settings?._tag === "Failure") return settings;
+    if (prepared._tag === "Failure") return prepared;
+    const shared = {
+      threadId: turn.threadId,
+      modelSelection: turn.modelSelection,
+      runtimeMode,
+      interactionMode: DEFAULT_INTERACTION_MODE,
+      waitForSession: true,
+    };
+    if (turn.compactFirst) {
+      const compacted = await startThreadTurn({
+        environmentId,
+        input: {
+          ...shared,
+          message: {
+            messageId: newMessageId(),
+            role: "user",
+            text: "/compact",
+            attachments: [],
+            idleCompaction: "onReturn",
+          },
+        },
+      });
+      if (compacted._tag === "Failure") return compacted;
+    }
+    const started = await turn.launch(
+      turn.freshArm === undefined ? shared : { ...shared, freshContext: true },
+      prepared.value,
+    );
+    if (started._tag === "Failure") return started;
+    // Like the fresh-session arm, a toggle made during this send belongs to the next message.
+    if (keepFullHistory) setKeepFullHistory(routeThreadKey, false);
+    if (turn.freshArm !== undefined) disarmFreshSession(routeThreadKey, turn.freshArm);
+    clearUsageLimitsFor(routeThreadKey);
+    acknowledgeActiveThreadWoke();
+    void recordPromptSent(environmentId);
+    return started;
   };
   const onSend = async (
     e?: { preventDefault: () => void },
@@ -1610,67 +1687,32 @@ export function useComposerSend(input: ComposerSendInput) {
       ctxSelectedModelSelection.options,
     );
 
-    let failure: AtomCommandResult<unknown, unknown> | null = null;
-
-    if (failure === null && isServerThread) {
-      const settingsResult = await persistThreadSettingsForNextTurn({
-        threadId: threadIdForSend,
-        createdAt: messageCreatedAt,
-        ...(localCheckoutBranchMismatch
-          ? { branch: localCheckoutBranchMismatch.currentBranch }
-          : {}),
-        runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
-      });
-      if (settingsResult._tag === "Failure") {
-        failure = settingsResult;
-      }
-    }
-
-    const turnAttachmentsResult = await settlePromise(async () => {
+    let backgroundDraftOpened = false;
+    const backgroundThreadRef =
+      submissionIntent === "background" && isLocalDraftThread
+        ? scopeThreadRef(environmentId, threadIdForSend)
+        : null;
+    const atStart: {
+      advanceToNextThread: (() => void) | null;
+      checkoutPullRequestUrl: string | null;
+    } = { advanceToNextThread: null, checkoutPullRequestUrl: null };
+    const prepare = async () => {
       const turnAttachments = await turnAttachmentsPromise;
       const liveFileBlockReason = readLiveAttachmentCapabilities().fileBlockReason;
       if (liveFileBlockReason !== null) {
         throw new Error(liveFileBlockReason);
       }
-      return turnAttachments;
-    });
-    if (failure === null && turnAttachmentsResult._tag === "Failure") {
-      failure = turnAttachmentsResult;
-    }
-
-    // Snapshot the next thread now; starting a turn can move this thread in the list.
-    const advanceToNextThread =
-      submissionIntent === "next" && !isLocalDraftThread
-        ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
-          handleNewThreadInActiveProject)
-        : null;
-    if (failure === null && compactBeforeSend) {
-      const compactResult = await startThreadTurn({
-        environmentId,
-        input: {
-          threadId: threadIdForSend,
-          message: {
-            messageId: newMessageId(),
-            role: "user",
-            text: "/compact",
-            attachments: [],
-            idleCompaction: "onReturn",
-          },
-          modelSelection: ctxSelectedModelSelection,
-          runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
-          waitForSession: true,
-        },
-      });
-      if (compactResult._tag === "Failure") {
-        failure = compactResult;
+      // Snapshot the next thread now; starting a turn can move this thread in the list.
+      if (submissionIntent === "next" && !isLocalDraftThread) {
+        atStart.advanceToNextThread =
+          planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
+          handleNewThreadInActiveProject;
       }
-    }
-
-    let backgroundDraftOpened = false;
-    let turnStartSucceeded = false;
-    if (failure === null && turnAttachmentsResult._tag === "Success") {
+      return turnAttachments;
+    };
+    const launch: Parameters<
+      typeof dispatchTurn<Awaited<ReturnType<typeof prepare>>>
+    >[0]["launch"] = async (shared, turnAttachments) => {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
         isLocalDraftThread || prepareWorktree
@@ -1710,13 +1752,9 @@ export function useComposerSend(input: ComposerSendInput) {
                 : {}),
             }
           : undefined;
-      const backgroundThreadRef =
-        submissionIntent === "background" && isLocalDraftThread
-          ? scopeThreadRef(environmentId, threadIdForSend)
-          : null;
       // Read the live session, not the render snapshot: the draft is finalized away once the
       // thread exists.
-      const checkoutPullRequestUrl = isLocalDraftThread
+      atStart.checkoutPullRequestUrl = isLocalDraftThread
         ? checkoutPullRequestUrlToLink(
             draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
           )
@@ -1726,34 +1764,29 @@ export function useComposerSend(input: ComposerSendInput) {
         baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
           ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
           : undefined;
-      const launch = startThreadTurn({
+      const start = startThreadTurn({
         environmentId,
         input: {
-          threadId: threadIdForSend,
+          ...shared,
           message: {
             messageId: messageIdForSend,
             role: "user",
-            attachments: turnAttachmentsResult.value,
+            attachments: turnAttachments,
             ...withMessageContext({
               text: outgoingMessageText,
               context: buildOutgoingMessageContext(
-                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
+                boundAttachmentIds(turnAttachments, composerAttachmentsSnapshot),
               ),
             }),
           },
-          modelSelection: ctxSelectedModelSelection,
           titleSeed: title,
-          runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
-          ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
-          waitForSession: true,
           onSent: messageSent.resolve,
         },
       });
-      const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
+      const startPromise = finishProjectCheck ? start.finally(finishProjectCheck) : start;
       if (backgroundThreadRef) {
         try {
           backgroundDraftOpened = Boolean(
@@ -1777,69 +1810,70 @@ export function useComposerSend(input: ComposerSendInput) {
           );
         }
       }
-      const startResult = await startPromise;
-      if (startResult._tag === "Failure") {
-        failure = startResult;
-      } else {
-        turnStartSucceeded = true;
-        if (isSkillReloadCommand(trimmed)) {
-          void refreshProviders({
-            environmentId,
-            input: {
-              instanceId: ctxSelectedModelSelection.instanceId,
-              cwd: activeThread.worktreePath ?? activeProject.workspaceRoot,
-              fresh: true,
+      return startPromise;
+    };
+    const result = await dispatchTurn({
+      threadId: threadIdForSend,
+      createdAt: messageCreatedAt,
+      modelSelection: ctxSelectedModelSelection,
+      compactFirst: compactBeforeSend,
+      freshArm,
+      prepare,
+      launch,
+    });
+    const failure = result._tag === "Failure" ? result : null;
+    if (failure === null) {
+      if (isSkillReloadCommand(trimmed)) {
+        void refreshProviders({
+          environmentId,
+          input: {
+            instanceId: ctxSelectedModelSelection.instanceId,
+            cwd: activeThread.worktreePath ?? activeProject.workspaceRoot,
+            fresh: true,
+          },
+        });
+      }
+      if (atStart.checkoutPullRequestUrl) {
+        linkCheckoutPullRequest(
+          scopeThreadRef(environmentId, threadIdForSend),
+          atStart.checkoutPullRequestUrl,
+        );
+      }
+      if (turnUsesAttachmentUploads) {
+        releaseDraftAttachments(composerAttachmentsSnapshot);
+      }
+      // Only if the user is still on the thread they replied in.
+      if (jumpLastAfterSend && currentRouteThreadKeyRef.current === routeThreadKey) {
+        jumpToLastThread(routeThreadKey);
+      }
+      // A draft still on screen finalizes once its thread route takes over.
+      if (sentDraftThreadRef) {
+        if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
+          finalizePromotedDraftThreadByRef(sentDraftThreadRef);
+        } else {
+          clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
+        }
+      }
+      if (backgroundThreadRef) {
+        if (backgroundDraftOpened) {
+          toastManager.add({
+            type: "success",
+            title: m(msg("Started in background")),
+            timeout: 5_000,
+            actionProps: {
+              children: m(msg({ context: "verb, opens the background thread" })`Open`),
+              onClick: () => {
+                void navigate({
+                  to: "/$environmentId/$threadId",
+                  params: buildThreadRouteParams(backgroundThreadRef),
+                });
+              },
             },
           });
         }
-        if (checkoutPullRequestUrl) {
-          linkCheckoutPullRequest(
-            scopeThreadRef(environmentId, threadIdForSend),
-            checkoutPullRequestUrl,
-          );
-        }
-        // Like the fresh-session arm, a toggle made during this send belongs to the next message.
-        if (keepFullHistory) setKeepFullHistory(routeThreadKey, false);
-        if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
-        clearUsageLimitsFor(routeThreadKey);
-        if (turnUsesAttachmentUploads) {
-          releaseDraftAttachments(composerAttachmentsSnapshot);
-        }
-        acknowledgeActiveThreadWoke();
-        // Only if the user is still on the thread they replied in.
-        if (jumpLastAfterSend && currentRouteThreadKeyRef.current === routeThreadKey) {
-          jumpToLastThread(routeThreadKey);
-        }
-        // A draft still on screen finalizes once its thread route takes over.
-        if (sentDraftThreadRef) {
-          if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
-            finalizePromotedDraftThreadByRef(sentDraftThreadRef);
-          } else {
-            clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
-          }
-        }
-        if (backgroundThreadRef) {
-          if (backgroundDraftOpened) {
-            toastManager.add({
-              type: "success",
-              title: m(msg("Started in background")),
-              timeout: 5_000,
-              actionProps: {
-                children: m(msg({ context: "verb, opens the background thread" })`Open`),
-                onClick: () => {
-                  void navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(backgroundThreadRef),
-                  });
-                },
-              },
-            });
-          }
-        } else if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          if (submissionIntent === "background") handleNewThreadInActiveProject();
-          else advanceToNextThread?.();
-        }
-        void recordPromptSent(environmentId);
+      } else if (currentRouteThreadKeyRef.current === routeThreadKey) {
+        if (submissionIntent === "background") handleNewThreadInActiveProject();
+        else atStart.advanceToNextThread?.();
       }
     }
 
@@ -2016,7 +2050,7 @@ export function useComposerSend(input: ComposerSendInput) {
     messageSent.resolve();
     sendInFlightRef.current = false;
     setSetupQueueSendThreadKey((current) => (current === activeThreadKey ? null : current));
-    if (!turnStartSucceeded) {
+    if (failure !== null) {
       setDockedDraftHeroThreadKey((currentThreadKey) =>
         currentThreadKey === activeThreadKey ? null : currentThreadKey,
       );
@@ -2085,45 +2119,68 @@ export function useComposerSend(input: ComposerSendInput) {
   const sendVoiceTurn = useStableCallback(
     async (
       ref: ScopedThreadRef,
-      text: string,
-      messageId: MessageId,
+      { text, messageId, commandId }: VoiceTurn,
       stillCurrent: () => boolean,
-    ) => {
-      const composer = composerRef.current;
-      const ready = () =>
-        stillCurrent() &&
-        currentRouteThreadKeyRef.current === routeThreadKey &&
-        pendingApprovalsRef.current.length === 0 &&
-        !readPendingEnvironmentChange() &&
-        readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+    ): Promise<VoiceSendOutcome> => {
+      const notSent = (reason: string) => ({ kind: "not-sent" as const, reason });
+      const blockNow = () => {
+        if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+          return m(msg("This connection cannot change threads."));
+        if (readPendingEnvironmentChange() !== null) return m(msg("Preparing machine"));
+        return stillCurrent() &&
+          currentRouteThreadKeyRef.current === routeThreadKey &&
+          pendingApprovalsRef.current.length === 0
+          ? null
+          : m(msg("The thread changed before this could be sent."));
+      };
+      const context = composerRef.current?.getSendContext();
       if (
-        !composer ||
+        !context ||
         !activeThread ||
         !isServerThread ||
         ref.environmentId !== environmentId ||
-        ref.threadId !== activeThread.id ||
-        !ready() ||
-        activePendingUserInput ||
-        isSendBusy ||
-        isRevertingCheckpoint ||
-        sendInFlightRef.current ||
-        queuedRunEdit.isEditing ||
-        input.workspaceMissing ||
-        threadDetailLoading ||
-        !clientSettingsHydrated ||
-        activeEnvironmentUnavailable ||
-        needsLoadBalancing ||
-        !text.trim()
+        ref.threadId !== activeThread.id
       )
-        return false;
-      const context = composer.getSendContext();
-      if (
-        !context.providerAvailable ||
-        context.multipleModelSelections ||
-        context.answeringPendingUserInput ||
-        context.shownPendingApprovalIds.length
-      )
-        return false;
+        return notSent(m(msg("This thread is no longer open here.")));
+      const blocked = blockNow();
+      if (blocked !== null) return notSent(blocked);
+      if (activeEnvironmentUnavailable) return notSent(m(msg("This thread is not connected.")));
+      if (context.shownPendingApprovalIds.length > 0)
+        return notSent(m(msg("Decide on the approval first.")));
+      if (activePendingUserInput || context.answeringPendingUserInput)
+        return notSent(m(msg("Answer the open question first.")));
+      if (isSendBusy || sendInFlightRef.current)
+        return notSent(m(msg("Still sending your previous message.")));
+      if (queuedRunEdit.isEditing)
+        return notSent(m(msg("Finish editing the queued message first.")));
+      if (input.workspaceMissing) return notSent(m(msg("Workspace folder missing")));
+      if (isRevertingCheckpoint) return notSent(m(msg("Rewinding conversation")));
+      if (threadDetailLoading || !clientSettingsHydrated)
+        return notSent(m(msg("Messages loading")));
+      if (needsLoadBalancing) return notSent(m(msg("Choose a machine to continue")));
+      if (!context.providerAvailable)
+        return notSent(m(msg("This provider is not available on this environment.")));
+      if (context.multipleModelSelections)
+        return notSent(m(msg("Choose a single model to send a spoken message.")));
+      const freshArm = freshSessionAvailable ? readFreshSessionArm(routeThreadKey) : undefined;
+      const plan = planComposerTurn({
+        messageText: text,
+        sendQueuesBehindSetup: false,
+        isServerThread,
+        activeMessageCount,
+        sendEnvMode,
+        worktreePath: activeThread.worktreePath,
+        activeThreadBranch,
+        projectIsGitRepo: knownIsGitRepo,
+        isScratchProject: activeProjectIsScratch,
+        resumeCompactionTokens,
+        keepFullHistory,
+        phase,
+        dispatchMode: "auto",
+        freshContext: freshArm !== undefined,
+      });
+      if (plan.missingWorktreeBaseBranch || plan.baseBranchForWorktree !== null)
+        return notSent(m(msg("The first message in a new worktree has to be typed.")));
       const prompt = formatOutgoingPrompt({
         provider: context.selectedProvider,
         model: context.selectedModel,
@@ -2131,34 +2188,44 @@ export function useComposerSend(input: ComposerSendInput) {
         effort: context.selectedPromptEffort,
         text,
       });
-      if (!composer.validateProviderInput(prompt)) return false;
+      const tooLong = getComposerPromptLengthValidationMessage(prompt, m);
+      if (tooLong !== null) return notSent(tooLong);
+      let left = false;
       sendInFlightRef.current = true;
-      try {
-        const result = await persistThreadSettingsForNextTurn({
-          threadId: ref.threadId,
-          createdAt: new Date().toISOString(),
-          ...(localCheckoutBranchMismatch
-            ? { branch: localCheckoutBranchMismatch.currentBranch }
-            : {}),
-          runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
-        });
-        if (result._tag === "Failure" || !ready()) return false;
-        const sent = await startThreadTurn({
-          environmentId,
-          input: {
-            threadId: ref.threadId,
-            message: { messageId, role: "user", text: prompt, attachments: [] },
-            modelSelection: context.selectedModelSelection,
-            runtimeMode,
-            interactionMode: DEFAULT_INTERACTION_MODE,
-            dispatchMode: "start",
-          },
-        });
-        return sent._tag === "Success";
-      } finally {
+      const result = await dispatchTurn({
+        threadId: ref.threadId,
+        createdAt: new Date().toISOString(),
+        modelSelection: context.selectedModelSelection,
+        compactFirst: plan.compactBeforeSend,
+        freshArm,
+        // Asked before the compaction, whose own run would look like a change of the thread.
+        prepare: async () => {
+          const changed = blockNow();
+          if (changed !== null) throw new Error(changed);
+        },
+        launch: (shared) =>
+          startThreadTurn({
+            environmentId,
+            input: {
+              ...shared,
+              commandId,
+              message: { messageId, role: "user", text: prompt, attachments: [] },
+              dispatchMode: plan.compactBeforeSend ? "queue" : "start",
+              onSent: () => {
+                left = true;
+              },
+            },
+          }),
+      }).finally(() => {
         sendInFlightRef.current = false;
-      }
+      });
+      if (result._tag === "Success") return { kind: "sent" };
+      if (left && (isAtomCommandOutcomeUnknown(result) || isAtomCommandInterrupted(result)))
+        return { kind: "unknown" };
+      const reason =
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+        m(msg("Failed to send message."));
+      return left ? { ...notSent(reason), answered: true } : notSent(reason);
     },
   );
   return { onSend: onSendWithRouting, captureDetachedSend, sendVoiceTurn };

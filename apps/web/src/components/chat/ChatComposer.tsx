@@ -44,7 +44,6 @@ import type {
   ChatAttachment as ContractChatAttachment,
   ChatFileAttachment,
   EnvironmentId,
-  MessageId,
   ModelSelection,
   ProjectId,
   PreviewAnnotationPayload,
@@ -210,7 +209,14 @@ import {
   useComposerVoiceMode,
   useVoiceModeHost,
 } from "../../voice-mode/ComposerVoiceMode";
-import { voiceModeTakesEscape } from "../../voice-mode/voiceModeStore";
+import {
+  cancelVoicePress,
+  pressVoiceMode,
+  releaseVoiceMode,
+  voiceModeTakesEscape,
+  type VoiceSendOutcome,
+  type VoiceTurn,
+} from "../../voice-mode/voiceModeStore";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import {
   useEnvironmentSpeechInput,
@@ -644,10 +650,9 @@ export interface ChatComposerProps {
   onSteerNextQueuedMessage: () => boolean;
   sendVoiceTurn?: (
     ref: ScopedThreadRef,
-    text: string,
-    id: MessageId,
+    turn: VoiceTurn,
     current: () => boolean,
-  ) => Promise<boolean>;
+  ) => Promise<VoiceSendOutcome>;
   captureDetachedSend?: () => (
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -1391,14 +1396,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
+  const turnBlockReason =
+    runtimeModeCeilingDenial ?? (multipleModelSelections === null ? providerSendBlockReason : null);
   const sendDisabledReason =
     externalSendDisabledReason ??
     (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
-    (activePendingProgress
-      ? attachmentBlockReason
-      : (attachmentBlockReason ??
-        runtimeModeCeilingDenial ??
-        (multipleModelSelections === null ? providerSendBlockReason : null)));
+    (activePendingProgress ? attachmentBlockReason : (attachmentBlockReason ?? turnBlockReason));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
@@ -2570,11 +2573,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     keybindings,
     speech: speechInput,
     escape: () => voiceModeThreadRef !== null && voiceModeTakesEscape(voiceModeThreadRef, view),
+    voice: voiceMode
+      ? {
+          press: () => pressVoiceMode(voiceMode.threadRef, view),
+          release: (press) => releaseVoiceMode(voiceMode.threadRef, press),
+          cancel: (press) => cancelVoicePress(voiceMode.threadRef, press),
+        }
+      : null,
     menuOpen: composerSuggestionsVisible,
     disabled: dictationDisabled,
     terminalOpen,
     modelPickerOpen: isComposerModelPickerOpen,
     ...(backgroundThread ? { targetRef: composerFormRef } : {}),
+    // Voice mode listens to the whole side chat, where the hold button sits outside the form.
+    ...(backgroundThread && voiceMode
+      ? {
+          ownsFocus: () =>
+            composerFormRef.current
+              ?.closest("[data-side-chat-pane]")
+              ?.contains(view.document.activeElement) === true,
+        }
+      : {}),
   });
   const dictationLevelFloats =
     speechInput.state.phase === "recording" || speechInput.state.phase === "transcribing";
@@ -2606,7 +2625,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         />
       ) : null}
       {voiceMode ? (
-        <ComposerVoiceModeStatus threadRef={voiceMode.threadRef} voiceMode={voiceMode.view} />
+        <ComposerVoiceModeStatus
+          threadRef={voiceMode.threadRef}
+          voiceMode={voiceMode.view}
+          shortcutLabel={dictationShortcutLabel}
+        />
       ) : null}
     </div>
   ) : null;
@@ -3196,20 +3219,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useVoiceModeHost({
     threadRef: voiceModeThreadRef,
     source: speechInput.voiceModeSource,
-    submit: async (text, id, current) => {
-      if (
-        !voiceModeThreadRef ||
-        !sendVoiceTurn ||
-        submissionBlocked ||
-        dictationDisabled ||
-        activePendingProgress ||
-        isEditingQueuedMessage ||
-        isSendBusy ||
-        isComposerApprovalState ||
-        detectPastedSecrets(text) !== null
-      )
-        return false;
-      return sendVoiceTurn(voiceModeThreadRef, text, id, current);
+    label: activeThread?.title ?? null,
+    open: openDraftRoute,
+    // The typed draft and its attachments stay out of a spoken message, so they never block it.
+    submit: async (turn, current) => {
+      const reason =
+        externalSendDisabledReason ??
+        (environmentUnavailable !== null ? gt`This thread is not connected.` : null) ??
+        (noProviderAvailable ? gt`This provider is not available on this environment.` : null) ??
+        turnBlockReason ??
+        (detectPastedSecrets(turn.text) !== null
+          ? gt`It looks like it holds a key or a password. Type it if you mean to send it.`
+          : null);
+      if (reason !== null) return { kind: "not-sent", reason };
+      if (!voiceModeThreadRef || !sendVoiceTurn)
+        return { kind: "not-sent", reason: gt`This thread is no longer open here.` };
+      return sendVoiceTurn(voiceModeThreadRef, turn, current);
     },
     embedded: backgroundThread,
     terminalOpen,

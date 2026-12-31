@@ -45,6 +45,8 @@ import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { useEnvironmentScope, usePreparedConnection } from "../state/session";
+import { voiceModeBlock } from "../voice-mode/voiceModeBlock";
+import type { VoiceModeSource } from "../voice-mode/voiceModeStore";
 import { useAppleSpeechLocales } from "./appleSpeech";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
@@ -200,6 +202,7 @@ export function useVoiceTranscriptionDestination() {
   );
   return {
     ...(hydrated && choice === null ? { offerFirstRunSetup: true } : {}),
+    ...(hydrated && choice === "off" ? { off: true } : {}),
     ...(hydrated && choice === null && primaryIsClientHost && primaryTranscribes
       ? { localDefaultEnvironmentId: primaryEnvironmentId }
       : {}),
@@ -821,18 +824,28 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     submitAfterDictation,
     // Voice mode needs an explicit transcription grant. Raw audio remains
     // on the regular microphone and never falls back to another destination.
-    voiceModeSource: useStableCallback(() => {
-      if (
-        rawAudio ||
-        !grantId ||
-        !destinationReady ||
-        !destinationSession ||
-        input.disabled ||
-        (currentStatus?.supported && currentStatus.state === "missing-model") ||
-        (session && session !== destinationSession)
-      )
-        return null;
-      return { session: destinationSession, context: createTarget().readContext() };
+    voiceModeSource: useStableCallback((): VoiceModeSource => {
+      const block = voiceModeBlock(
+        {
+          destinationChosen: grantId !== null,
+          offersSetup: destination.offerFirstRunSetup === true,
+          off: destination.off === true,
+          rawAudio,
+          editorDisabled: input.disabled === true,
+          otherRecording: session !== null && session !== destinationSession,
+          modelMissing:
+            currentStatus?.supported === true && currentStatus.state === "missing-model",
+          unsupported: currentStatus?.supported === false ? currentStatus.reason : null,
+          connected: destinationReady && destinationSession !== null,
+        },
+        m,
+      );
+      if (block) return block;
+      return {
+        kind: "ready",
+        session: destinationSession!,
+        context: createTarget().readContext(),
+      };
     }),
     stop: useStableCallback(() => (owns && session ? session.stop() : Promise.resolve())),
     /** Controls this draft's recording later, even once the editor shows another draft. */

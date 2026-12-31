@@ -496,8 +496,7 @@ export function createReadAloudController(
   };
   /**
    * Reads `markdown` aloud from the top, or from the first block that ends after markdown offset
-   * `from`, such as the paragraph a user picks.
-   * Speech is made only from that block on, so a jump does not wait for what comes before it.
+   * `from`; speech is made only from that block on.
    * On a speed change, `resumeAt` keeps the spoken offset and preserves the current pause state.
    * Resolves true once it was read to the end, and false when it failed or something ended it.
    */

@@ -4,7 +4,10 @@ import {
   voiceInputHoldsMicrophone,
   voiceRetryReleasesSend,
 } from "@t3tools/client-runtime/voice-input";
-import { threadRunStatusIsActive, threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
+import {
+  threadRunStatusIsActive,
+  threadRuntimeIsActive,
+} from "@t3tools/client-runtime/state/models";
 import { selectSpokenReplies, VoiceDraft } from "@t3tools/client-runtime/voice-mode";
 import {
   CommandId,
@@ -68,7 +71,14 @@ export type VoiceModeHost = {
 export type VoiceBlock = "approval" | "input" | "working" | "offline";
 
 /** Why spoken words wait for the user instead of sending themselves. */
-export type VoiceHoldBack = VoiceBlock | "turn" | "left" | "retries" | "window" | "stopped" | "recovered";
+export type VoiceHoldBack =
+  | VoiceBlock
+  | "turn"
+  | "left"
+  | "retries"
+  | "window"
+  | "stopped"
+  | "recovered";
 
 type Take = {
   readonly press: symbol;
@@ -233,7 +243,9 @@ function publish() {
 }
 
 function findReplies(ref: ScopedThreadRef, runId: string) {
-  const thread = Option.getOrNull(appAtomRegistry.get(environmentThreadDetails.stateAtom(ref)).data);
+  const thread = Option.getOrNull(
+    appAtomRegistry.get(environmentThreadDetails.stateAtom(ref)).data,
+  );
   const run = thread?.runs.find((candidate) => candidate.id === runId);
   return thread && run
     ? selectSpokenReplies({
@@ -385,7 +397,10 @@ async function readReply(
 async function readAnswer(live: Active, runId: string, controller: AbortController) {
   const ref = live.host.threadRef;
   const { signal } = controller;
-  const [settings] = await Promise.all([readingSettings(signal), waitForReplies(ref, runId, signal)]);
+  const [settings] = await Promise.all([
+    readingSettings(signal),
+    waitForReplies(ref, runId, signal),
+  ]);
   await waitForDecision(ref, runId, signal);
   if (signal.aborted) return;
   const replies = findReplies(ref, runId);
@@ -531,8 +546,7 @@ async function submit(live: Active, take: Take) {
   publish();
   take.ids ??= { messageId: newMessageId(), commandId: CommandId.make(randomUUID()) };
   const { messageId } = take.ids;
-  const valid = () =>
-    active === live && !take.interrupted && blockOf(live.host.threadRef) === null;
+  const valid = () => active === live && !take.interrupted && blockOf(live.host.threadRef) === null;
   const outcome = await live.host
     .submit({ text: take.draft.text, ...take.ids }, valid)
     .catch((): VoiceSendOutcome => ({ kind: "unknown" }));
@@ -679,8 +693,7 @@ export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): sy
         notify((m) => ({
           type: "warning",
           title: m(msg("Voice input failed")),
-          description:
-            resolveVoiceInputState(state, m).error ?? m(msg("No speech was detected.")),
+          description: resolveVoiceInputState(state, m).error ?? m(msg("No speech was detected.")),
         }));
         // Left in place, the error would offer to record again with no button held.
         session.cancel();
@@ -829,7 +842,10 @@ export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
       take.unpresent ??= presentVoiceOwner(take.target.ownerKey);
   }
   const offShell = appAtomRegistry.subscribe(shell, changed);
-  const offDetail = appAtomRegistry.subscribe(environmentThreadDetails.quietThreadAtom(ref), changed);
+  const offDetail = appAtomRegistry.subscribe(
+    environmentThreadDetails.quietThreadAtom(ref),
+    changed,
+  );
   const offReading = readAloudController.subscribe(() => syncReading(live));
   win.addEventListener("blur", blur);
   win.addEventListener("pagehide", hide);

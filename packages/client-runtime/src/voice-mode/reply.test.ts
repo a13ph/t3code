@@ -52,7 +52,14 @@ it("reads the last reply of an ordinary Claude run, which carries no phase", () 
 it("reads the answer a Stop hook or a steer went on past, then the last reply", () => {
   const answer = reply("answer", "The port is 4000.", { phase: "final_answer" });
   expect(
-    spoken([user("spoken"), answer, stopHook, tool, reply("after", "The check passed."), checkpoint]),
+    spoken([
+      user("spoken"),
+      answer,
+      stopHook,
+      tool,
+      reply("after", "The check passed."),
+      checkpoint,
+    ]),
   ).toEqual(["answer", "after"]);
   expect(
     spoken([user("spoken"), answer, user("typed"), reply("second", "It is set in the config.")]),

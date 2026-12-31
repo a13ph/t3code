@@ -91,7 +91,7 @@ function emit(key: string, value: unknown) {
     emit("quiet", data ? { projection: data } : null);
   }
   fixture.values.set(key, value);
-  for (const listener of [...(fixture.listeners.get(key) ?? [])]) listener();
+  for (const listener of Array.from(fixture.listeners.get(key) ?? [])) listener();
 }
 const ref = scopeThreadRef(EnvironmentId.make("env"), ThreadId.make("thread"));
 const shell = (runId: string | null = null, status = "running") => ({
