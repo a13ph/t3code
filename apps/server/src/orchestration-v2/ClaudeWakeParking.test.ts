@@ -172,6 +172,34 @@ describe("wake tracker", () => {
     expect(split.wakes()).toMatchObject([{ toolUseId: "next", prompt: "Next" }]);
   });
 
+  it("keeps session jobs and unfinished scheduling calls across keeper replay", () => {
+    const before = makeClaudeWakeTracker();
+    const create = toolUse("create", "CronCreate", {
+      cron: "*/15 * * * *",
+      prompt: "Check progress",
+    });
+    const result = toolResult("create", "Scheduled recurring job 12ab (every 15 minutes).");
+    before.observe(create, NOW);
+    before.observe(result, NOW);
+    before.observe(toolUse("remove", "CronDelete", { id: "12ab" }), NOW);
+    before.observe(
+      toolUse("next", "CronCreate", { cron: "15 10 * * *", prompt: "Next", recurring: false }),
+      NOW,
+    );
+    const after = makeClaudeWakeTracker();
+    after.restoreReplay(before.replayState());
+    expect(after.wakes()).toEqual(before.wakes());
+    after.observe(create, NOW + MINUTE);
+    after.observe(result, NOW + MINUTE);
+    expect(after.wakes()).toEqual(before.wakes());
+    after.observe(toolResult("remove", "Cancelled."), NOW + MINUTE);
+    after.observe(toolResult("next", "Scheduled one-shot task 34cd (later)."), NOW + MINUTE);
+    expect(after.wakes()).toMatchObject([{ jobId: "34cd", prompt: "Next", recurring: false }]);
+    expect(planPark({ threads: [thread(after.wakes())], nowMs: NOW + MINUTE }).rows).toMatchObject([
+      { jobId: "34cd", dueAtMs: NOW + 15 * MINUTE },
+    ]);
+  });
+
   it("keeps one pending wakeup: a new ScheduleWakeup replaces the earlier one", () => {
     const tracker = makeClaudeWakeTracker();
     scheduleWakeup(tracker, "toolu_1", 600, NOW);

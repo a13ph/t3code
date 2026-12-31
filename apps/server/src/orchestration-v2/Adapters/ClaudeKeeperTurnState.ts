@@ -149,6 +149,35 @@ const ClaudeKeeperTurnState = Schema.Struct({
               stop: Schema.Boolean,
             }),
           ),
+          jobs: Schema.optionalKey(
+            Schema.Array(
+              Schema.Struct({
+                kind: Schema.Literal("cron"),
+                jobId: Schema.String,
+                cron: Schema.String,
+                prompt: Schema.String,
+                recurring: Schema.Boolean,
+                createdAtMs: Schema.Number,
+                dueAtMs: Schema.NullOr(Schema.Number),
+                firing: Schema.optionalKey(Schema.Literal(true)),
+              }),
+            ),
+          ),
+          cronCalls: Schema.optionalKey(
+            Schema.Array(
+              Schema.Struct({
+                id: Schema.String,
+                name: Schema.String,
+                input: Schema.Struct({
+                  id: Schema.optionalKey(Schema.String),
+                  cron: Schema.optionalKey(Schema.String),
+                  prompt: Schema.optionalKey(Schema.String),
+                  recurring: Schema.optionalKey(Schema.Boolean),
+                  durable: Schema.optionalKey(Schema.Boolean),
+                }),
+              }),
+            ),
+          ),
           lastCall: Schema.NullOr(Schema.Number),
         }),
       ),

@@ -218,6 +218,18 @@ interface WakeReplayState {
   readonly commands: readonly string[];
   readonly active?: string | null;
   readonly calls: ReadonlyArray<{ id: string; prompt?: string; stop: boolean }>;
+  readonly jobs?: ReadonlyArray<Extract<ProviderAdapterPendingWake, { kind: "cron" }>>;
+  readonly cronCalls?: ReadonlyArray<{
+    id: string;
+    name: string;
+    input: {
+      id?: string;
+      cron?: string;
+      prompt?: string;
+      recurring?: boolean;
+      durable?: boolean;
+    };
+  }>;
   readonly lastCall: number | null;
 }
 
@@ -259,16 +271,16 @@ export function makeClaudeWakeTracker(): ClaudeWakeTracker {
     { readonly name: string; readonly input: Record<string, unknown> }
   >();
   // Frames can be handled twice (wake buffers replay them); a tool call counts once.
-  const settledToolUses = new Map<string, string>();
+  const settledToolUses = new Set<string>();
   const seenWakeCommands = new Set<string>();
   let pending: Array<ProviderAdapterPendingWake> = [];
   let lastWakeupCallAtMs: number | null = null;
   // undefined: no wake turn; null: one runs, its command uuid unknown.
   let activeWakeCommand: string | null | undefined;
 
-  const settle = (toolUseId: string, name = SCHEDULE_WAKEUP_TOOL) => {
+  const settle = (toolUseId: string) => {
     if (settledToolUses.size >= MAX_SETTLED_TOOL_USES) settledToolUses.clear();
-    settledToolUses.set(toolUseId, name);
+    settledToolUses.add(toolUseId);
   };
 
   const applyResult = (
@@ -391,7 +403,7 @@ export function makeClaudeWakeTracker(): ClaudeWakeTracker {
         const use = openToolUses.get(toolUseId);
         if (use === undefined) continue;
         openToolUses.delete(toolUseId);
-        settle(toolUseId, use.name);
+        settle(toolUseId);
         // A stop with nothing pending may come back as an error; the loop is stopped all the same.
         const isStop = use.name === SCHEDULE_WAKEUP_TOOL && use.input.stop === true;
         if (block.is_error === true && !isStop) continue;
@@ -434,8 +446,24 @@ export function makeClaudeWakeTracker(): ClaudeWakeTracker {
     observe,
     wakes: () => pending,
     replayState: () => ({
-      settled: [...settledToolUses].flatMap(([id, name]) =>
-        name === SCHEDULE_WAKEUP_TOOL ? [id] : [],
+      settled: [...settledToolUses],
+      jobs: pending.filter((wake) => wake.kind === "cron"),
+      cronCalls: [...openToolUses].flatMap(([id, { name, input }]) =>
+        name === SCHEDULE_WAKEUP_TOOL
+          ? []
+          : [
+              {
+                id,
+                name,
+                input: {
+                  ...(typeof input.id === "string" ? { id: input.id } : {}),
+                  ...(typeof input.cron === "string" ? { cron: input.cron } : {}),
+                  ...(typeof input.prompt === "string" ? { prompt: input.prompt } : {}),
+                  ...(typeof input.recurring === "boolean" ? { recurring: input.recurring } : {}),
+                  ...(typeof input.durable === "boolean" ? { durable: input.durable } : {}),
+                },
+              },
+            ],
       ),
       commands: [...seenWakeCommands],
       ...(activeWakeCommand === undefined ? {} : { active: activeWakeCommand }),
@@ -454,6 +482,13 @@ export function makeClaudeWakeTracker(): ClaudeWakeTracker {
     }),
     restoreReplay: (state) => {
       for (const id of state.settled) settle(id);
+      const known = new Set(pending.flatMap((wake) => (wake.kind === "cron" ? [wake.jobId] : [])));
+      for (const job of state.jobs ?? []) {
+        if (!known.has(job.jobId)) pending.push(job);
+      }
+      for (const { id, name, input } of state.cronCalls ?? []) {
+        openToolUses.set(id, { name, input });
+      }
       for (const id of state.commands) seenWakeCommands.add(id);
       activeWakeCommand = state.active;
       lastWakeupCallAtMs = state.lastCall;
