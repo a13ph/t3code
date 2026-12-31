@@ -140,7 +140,9 @@ export function parseIssueList(body: string): { rows: Row[]; more: boolean } | n
     return Html.first(content, "p.nodata") === undefined ? null : { rows: [], more: false };
   }
   const rows: Row[] = [];
-  for (const row of Html.all(table, "tr.issue")) {
+  for (const row of Html.all(table, "tr")) {
+    if (!Html.first(row, "td")) continue;
+    if (!Html.classes(row).includes("issue")) return null;
     const key = /^issue-(\d+)$/u.exec(Html.attr(row, "id") ?? "")?.[1];
     const title = Html.text(Html.first(Html.first(row, "td.subject"), "a"));
     const status = Html.text(Html.first(row, "td.status"));
@@ -158,6 +160,7 @@ export function parseIssueList(body: string): { rows: Row[]; more: boolean } | n
       updated,
     });
   }
+  if (rows.length === 0) return null;
   return { rows, more: Html.first(content, "li.next") !== undefined };
 }
 
