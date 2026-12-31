@@ -42,7 +42,7 @@ export interface AnswerRoute {
   readonly send: boolean;
 }
 
-export const answerRouteKey = (ref: ScopedThreadRef) => `${ref.environmentId}/${ref.threadId}`;
+const answerRouteKey = (ref: ScopedThreadRef) => `${ref.environmentId}/${ref.threadId}`;
 
 /** The thread a link names, and whether an answer can go to it. */
 export function resolveAnswerThread(
