@@ -48,6 +48,8 @@ function isTextBlock(node: Nodes) {
 /** The reply's text as it is shown, with every link by its written label. */
 function readBlocks(root: Root) {
   const blocks: Block[] = [];
+  const chunks: string[] = [];
+  let length = 0;
   let text = "";
   const appendText = (node: Nodes) => {
     if (node.type === "break") text += "\n";
@@ -62,17 +64,23 @@ function readBlocks(root: Root) {
   };
   const visit = (node: Nodes, items: ReadonlyArray<ListItem>) => {
     if (isTextBlock(node)) {
-      const start = normalize(text).length;
+      const start = length;
       appendText(node);
-      blocks.push({ node, items, start, end: normalize(text).length });
-      text += "\n";
+      // The preceding separator already covers any leading whitespace.
+      const chunk = normalize(start === 0 ? text : text.trimStart());
+      const end = start + chunk.length;
+      const separator = chunk.endsWith(" ") || (start > 0 && !chunk) ? "" : " ";
+      chunks.push(chunk, separator);
+      length = end + separator.length;
+      blocks.push({ node, items, start, end });
+      text = "";
     } else if ("children" in node) {
       const inner = node.type === "listItem" ? [node, ...items] : items;
       for (const child of node.children) visit(child, inner);
     }
   };
   visit(root, []);
-  return { text, blocks };
+  return { text: chunks.join(""), blocks };
 }
 
 const startOf = (node: Nodes) => node.position?.start.offset ?? 0;
