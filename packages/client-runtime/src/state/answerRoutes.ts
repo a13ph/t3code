@@ -3,6 +3,7 @@ import { parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { createEnvironmentSessionAtoms } from "./session.ts";
+import type { ThreadStructureVisibleTurnItem } from "./models.ts";
 import { draftSessionAtom } from "./threadDraftSync.ts";
 
 import { planAnswerRoutes, resolveAnswerThread, type AnswerRoute } from "../answerRouting.ts";
@@ -10,6 +11,27 @@ import { draftCitationSources } from "../quickAnswers.ts";
 import { parseCodexFeedbackCommand } from "./threadFeedback.ts";
 import type { createEnvironmentThreadDetailAtoms } from "./threadDetail.ts";
 import type { createEnvironmentThreadShellAtoms } from "./threadShell.ts";
+
+// The quiet projection retains this array while text streams. Resolve the
+// stable item ID once per snapshot, then read the current text from its atom.
+const replyIndexes = new WeakMap<
+  ReadonlyArray<ThreadStructureVisibleTurnItem>,
+  Map<string, string>
+>();
+
+function replyItemId(rows: ReadonlyArray<ThreadStructureVisibleTurnItem>, messageId: string) {
+  let index = replyIndexes.get(rows);
+  if (!index) {
+    index = new Map<string, string>();
+    for (const { item } of rows) {
+      if (item.type === "assistant_message" && !index.has(item.messageId)) {
+        index.set(item.messageId, item.id);
+      }
+    }
+    replyIndexes.set(rows, index);
+  }
+  return index.get(messageId);
+}
 
 const NO_ROUTES: ReadonlyArray<AnswerRoute> = [];
 export const NO_ANSWER_ROUTES_ATOM = Atom.make(NO_ROUTES).pipe(
@@ -64,13 +86,10 @@ export function createAnswerRouteAtoms(input: {
         prompt: citations,
         threadRef,
         readReply: (messageId) => {
-          const item = projection?.visibleTurnItems.find(
-            ({ item }) => item.type === "assistant_message" && item.messageId === messageId,
-          )?.item;
-          // The quiet thread leaves the texts of its replies out.
-          return item
-            ? (get(details.assistantMessageTextAtom(threadRef, item.id)) ?? undefined)
-            : undefined;
+          const id = projection ? replyItemId(projection.visibleTurnItems, messageId) : undefined;
+          return id === undefined
+            ? undefined
+            : (get(details.assistantMessageTextAtom(threadRef, id)) ?? undefined);
         },
         resolveThread: (link, label) =>
           resolveAnswerThread(link, label, environmentId, {

@@ -1,4 +1,9 @@
-import type { AssistantCitation, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type {
+  AssistantCitation,
+  EnvironmentId,
+  ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
 import {
   collectAssistantCitations,
   serializeAssistantCitation,
@@ -50,6 +55,25 @@ const answerRouteKey = ({ environmentId, threadId }: ScopedThreadRef) =>
     ? encodeURIComponent(JSON.stringify([environmentId, threadId]))
     : `${environmentId}/${threadId}`;
 
+// The shell atom preserves the array while membership stays the same. Keep a
+// separate index per snapshot so clients and stale drafts cannot share results.
+const refIndexes = new WeakMap<ReadonlyArray<ScopedThreadRef>, Map<ThreadId, ScopedThreadRef[]>>();
+
+function refsById(refs: ReadonlyArray<ScopedThreadRef>) {
+  let index = refIndexes.get(refs);
+  if (!index) {
+    index = new Map<ThreadId, ScopedThreadRef[]>();
+    for (const ref of refs) {
+      const id = ref.threadId;
+      const matches = index.get(id);
+      if (matches) matches.push(ref);
+      else index.set(id, [ref]);
+    }
+    refIndexes.set(refs, index);
+  }
+  return index;
+}
+
 /** The thread a link names, and whether an answer can go to it. */
 export function resolveAnswerThread(
   link: ThreadLink,
@@ -69,7 +93,12 @@ export function resolveAnswerThread(
   const candidates = threadLinkCandidates(link, messageEnvironmentId);
   const ref =
     candidates.find((candidate) => read.thread(candidate) !== null) ??
-    guessThreadLinkRef(link, read.threadRefs());
+    (link.environmentId === null
+      ? guessThreadLinkRef(
+          link,
+          candidates.flatMap(({ threadId }) => refsById(read.threadRefs()).get(threadId) ?? []),
+        )
+      : null);
   const thread = ref && read.thread(ref);
   if (!ref || !thread) {
     return { ref: candidates[0]!, title: label || link.threadId, status: "unknown" };
@@ -77,7 +106,7 @@ export function resolveAnswerThread(
   const ambiguous =
     link.environmentId === null &&
     (ref.environmentId !== messageEnvironmentId ||
-      read.threadRefs().filter(({ threadId }) => threadId === ref.threadId).length > 1);
+      (refsById(read.threadRefs()).get(ref.threadId)?.length ?? 0) > 1);
   return {
     ref,
     ...(ambiguous

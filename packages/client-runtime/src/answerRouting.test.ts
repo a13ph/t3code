@@ -283,6 +283,33 @@ it("does not start sending to a different machine when the local thread disappea
   expect(routes(enabled, true)).toMatchObject([{ send: false }]);
 });
 
+it("reuses the thread list while editing an answer and notices new ambiguity", () => {
+  const threadId = ThreadId.make("parser");
+  let reads = 0;
+  const refs = Array.from({ length: 40 }, (_, i) => ({
+    environmentId,
+    get threadId() {
+      reads++;
+      return i === 0 ? threadId : ThreadId.make("other-" + i);
+    },
+  }));
+  const resolve = (list: ReadonlyArray<typeof here>) =>
+    resolveAnswerThread({ environmentId: null, threadId }, "Parser", environmentId, {
+      thread: () => ({ title: "Parser", archived: false, waitsOnCard: false }),
+      threadRefs: () => list,
+      canSend: () => true,
+      machineName: (id) => id,
+    });
+  expect(resolve(refs).ambiguous).toBeUndefined();
+  expect(reads).toBeGreaterThan(0);
+  reads = 0;
+  expect(resolve(refs).ambiguous).toBeUndefined();
+  expect(reads).toBe(0);
+  expect(
+    resolve([...refs, { environmentId: EnvironmentId.make("second"), threadId }]).ambiguous,
+  ).toBe(true);
+});
+
 it("leaves a thread off for later comments once the user switched it off", () => {
   const prompt = cite("Which colour?", "blue");
   const off = withAnswerRouteChoice(prompt, plan(prompt), false);
