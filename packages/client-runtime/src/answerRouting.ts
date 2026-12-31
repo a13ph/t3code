@@ -1,7 +1,6 @@
-import type { EnvironmentId, QuickAnswerActions, ScopedThreadRef } from "@t3tools/contracts";
+import type { AssistantCitation, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   collectAssistantCitations,
-  quickAnswerFromComment,
   serializeAssistantCitation,
   withAnswersOff,
 } from "@t3tools/shared/assistantCitations";
@@ -32,6 +31,7 @@ export interface RoutedAnswer {
   readonly comment: string;
   /** The comment's own link in the draft. */
   readonly source: string;
+  readonly meaning?: AssistantCitation["answerMeaning"];
 }
 
 export interface AnswerRoute {
@@ -40,6 +40,7 @@ export interface AnswerRoute {
   readonly answers: ReadonlyArray<RoutedAnswer>;
   /** Goes out with the next send. */
   readonly send: boolean;
+  readonly waitingForDraft?: true;
 }
 
 const answerRouteKey = (ref: ScopedThreadRef) => `${ref.environmentId}/${ref.threadId}`;
@@ -98,7 +99,8 @@ export function planAnswerRoutes(input: {
   readonly threadRef: ScopedThreadRef;
   readonly readReply: (messageId: string) => string | undefined;
   readonly resolveThread: (link: ThreadLink, label: string) => AnswerThread;
-  readonly actions: QuickAnswerActions;
+  /** A disconnected client may have missed a new draft. */
+  readonly offline?: boolean;
 }): ReadonlyArray<AnswerRoute> {
   const here = answerRouteKey(input.threadRef);
   const found = new Map<
@@ -134,8 +136,9 @@ export function planAnswerRoutes(input: {
     const answersOne =
       threads.size === 1 &&
       asksSomething(citation.text) &&
-      quickAnswerFromComment(comment, input.actions) !== "later";
-    const answer = { quote: citation.text, comment, source };
+      citation.answerMeaning !== undefined &&
+      citation.answerMeaning !== "later";
+    const answer = { quote: citation.text, comment, source, meaning: citation.answerMeaning };
     for (const [key, { thread, asks }] of threads) {
       if (key === here) continue;
       const route = found.get(key) ?? { thread, wanted: [], asked: [], all: [] };
@@ -158,7 +161,8 @@ export function planAnswerRoutes(input: {
         key,
         thread,
         answers: [wanted, asked, all].find((answers) => answers.length > 0) ?? all,
-        send: wanted.length > 0 && thread.status === "ready",
+        ...(input.offline && { waitingForDraft: true as const }),
+        send: !input.offline && wanted.length > 0 && thread.status === "ready",
       },
     ];
   });
@@ -206,9 +210,8 @@ export const withAnswersSent = (prompt: string, routes: ReadonlyArray<AnswerRout
 const WORDS = { yes: "yes", no: "no", explain: "explain", later: "later" } as const;
 
 /** A sign alone says little to a thread that never saw the marks, so its word goes with it. */
-function answerText(comment: string, actions: QuickAnswerActions) {
-  const answer = quickAnswerFromComment(comment, actions);
-  return answer === null || WORDS[answer] === comment.toLowerCase()
+function answerText(comment: string, answer: RoutedAnswer["meaning"]) {
+  return !answer || answer === "plain" || WORDS[answer] === comment.toLowerCase()
     ? comment
     : `${WORDS[answer]} (${comment})`;
 }
@@ -229,13 +232,12 @@ const blockQuote = (text: string) =>
 
 /** The message the asking thread gets: each question quoted, with the user's words under it. */
 export function formatRoutedAnswers(
-  answers: ReadonlyArray<Pick<RoutedAnswer, "quote" | "comment">>,
+  answers: ReadonlyArray<Pick<RoutedAnswer, "quote" | "comment" | "meaning">>,
   source: { readonly ref: ScopedThreadRef; readonly title: string },
-  actions: QuickAnswerActions,
 ): string {
   const parts = answers.map(
-    ({ quote, comment }) =>
-      `${blockQuote(quote)}\n\n${withoutContextLinks(answerText(comment, actions))}`,
+    ({ quote, comment, meaning }) =>
+      `${blockQuote(quote)}\n\n${withoutContextLinks(answerText(comment, meaning))}`,
   );
   // oxlint-disable-next-line t3code/no-untranslated-copy -- sent to an agent
   return `${parts.join("\n\n")}\n\nQuoted from ${formatThreadLink(source.ref, source.title)}.`;

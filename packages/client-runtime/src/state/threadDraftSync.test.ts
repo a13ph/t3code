@@ -8,6 +8,12 @@ import {
   type ThreadDraftPutResult,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  serializeAssistantCitation,
+  withoutAnswerRouteChoices,
+} from "@t3tools/shared/assistantCitations";
+import { MessageId } from "@t3tools/contracts";
+import { draftFromWire, draftToWire } from "./draftAnswers.ts";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -46,7 +52,10 @@ class FakeServer {
     const others = (current?.edits ?? []).filter(({ client }) => client !== edit.client);
     const edits = [...others, edit];
     const { startedAt } = this.starts.at(-1)!;
-    if (current?.text === input.text) {
+    if (
+      current?.text === input.text &&
+      JSON.stringify(current.context) === JSON.stringify(input.context)
+    ) {
       const draft = { ...current, edits };
       this.rows.set(input.threadId, draft);
       return { accepted: true, draft, startedAt };
@@ -237,6 +246,65 @@ describe("thread draft sync", () => {
     for (const dispose of disposals.splice(0)) dispose();
     vi.useRealTimers();
     warn.mockRestore();
+  });
+
+  it("shares the decision with a returning phone while old clients see ordinary quotes", async () => {
+    const server = new FakeServer();
+    const desktop = startClient(server);
+    const phone = startClient(server);
+    const cite = (comment: string, answerMeaning: "later" | "plain") =>
+      serializeAssistantCitation({
+        version: 1,
+        environmentId,
+        threadId,
+        messageId: MessageId.make("reply"),
+        text: "Build?",
+        start: 0,
+        end: 6,
+        prefix: "",
+        suffix: "",
+        comment,
+        answerMeaning,
+      });
+    await settle();
+    desktop.type(cite("wait", "plain"));
+    await settle();
+    expect(phone.text).toBe(desktop.text);
+    expect(server.rows.get(threadId)?.text).toBe(withoutAnswerRouteChoices(desktop.text));
+    phone.close();
+    desktop.type(cite("wait", "later"));
+    await settle();
+    expect(phone.text).toBe(cite("wait", "plain"));
+    const reopened = startClient(server, {
+      draft: { text: phone.text, records: [] },
+      saved: phone.saved,
+    });
+    await settle();
+    expect(reopened.text).toBe(cite("wait", "later"));
+    const old = server.rows.get(threadId)!;
+    server.put({
+      threadId,
+      text: old.text.replace("wait", "defer"),
+      baseRevision: old.revision,
+      edit: { client: "old", edit: 1 },
+    });
+    await settle();
+    expect(reopened.text).toBe(withoutAnswerRouteChoices(cite("defer", "later")));
+    expect(desktop.text).toBe(reopened.text);
+  });
+
+  it("does not apply saved switches to a changed quote or overflow a draft record", () => {
+    const text =
+      "[Assistant quote](t3-citation://v1/env/thread/reply?text=Build%3F&start=0&end=6&prefix=&suffix=&comment=yes&routes=%7B%22env%2Fthere%22%3Atrue%7D)";
+    const wire = draftToWire({ text, records: [] });
+    expect(wire.text).toBe(withoutAnswerRouteChoices(text));
+    expect(draftFromWire(wire)).toEqual({ text, records: [] });
+    const changed = wire.text.replace("yes", "defer");
+    expect(draftFromWire({ ...wire, text: changed })).toEqual({ text: changed, records: [] });
+    expect(draftToWire({ text: text.repeat(600), records: [] })).toEqual({
+      text: wire.text.repeat(600),
+      records: [],
+    });
   });
 
   it("shows on one device what was typed on the other, and clears both on a send", async () => {

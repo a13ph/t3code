@@ -8,7 +8,7 @@ import {
 } from "@t3tools/client-runtime/answer-routing";
 import * as Effect from "effect/Effect";
 import * as Dialog from "../components/ui/Dialog";
-import { AuthOrchestrationOperateScope, DEFAULT_HIGHLIGHTER_SETTINGS } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { compactBeforeSendTokens } from "@t3tools/client-runtime/state/context-window";
@@ -686,7 +686,6 @@ export function useThreadComposerState(input: {
       answerRoutesAtom({
         threadRef: { environmentId: thread.environmentId, threadId: thread.id },
         prompt: draft.text,
-        actions: DEFAULT_HIGHLIGHTER_SETTINGS.actions,
       }),
     );
     const attachments = draft.attachments;
@@ -901,14 +900,10 @@ export function useThreadComposerState(input: {
           messageId: MessageId.make(metadata.messageId),
           commandId: CommandId.make(metadata.commandId),
           createdAt: metadata.createdAt,
-          text: formatRoutedAnswers(
-            route.answers,
-            {
-              ref: { environmentId: thread.environmentId, threadId: thread.id },
-              title: thread.title,
-            },
-            DEFAULT_HIGHLIGHTER_SETTINGS.actions,
-          ),
+          text: formatRoutedAnswers(route.answers, {
+            ref: { environmentId: thread.environmentId, threadId: thread.id },
+            title: thread.title,
+          }),
         },
       ];
     });

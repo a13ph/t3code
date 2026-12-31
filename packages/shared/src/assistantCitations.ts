@@ -36,13 +36,35 @@ function encodePathPart(value: string): string {
   );
 }
 
+function refusedRoutes(routes: AssistantCitation["answerRoutes"]) {
+  return routes && Object.fromEntries(Object.entries(routes).filter(([, send]) => !send));
+}
+
 export function withAssistantCitationComment(
   citation: AssistantCitation,
   comment: string,
 ): AssistantCitation {
-  const { comment: _previousComment, ...source } = citation;
   const trimmedComment = comment.trim();
-  return trimmedComment ? { ...source, comment: trimmedComment } : source;
+  if (trimmedComment === citation.comment) return citation;
+  const { comment: _previousComment, answerMeaning: _meaning, answerRoutes, ...source } = citation;
+  // A positive choice belongs to the old words. Keep explicit refusals on edits.
+  const routes = refusedRoutes(answerRoutes);
+  return {
+    ...source,
+    ...(routes && { answerRoutes: routes }),
+    ...(trimmedComment && { comment: trimmedComment }),
+  };
+}
+
+/** Resolve words once, where the author chose them. Never guess from a receiving device's defaults. */
+export function withDraftAnswer(
+  citation: AssistantCitation,
+  comment: string,
+  actions: QuickAnswerActions | undefined,
+): AssistantCitation {
+  const next = withAssistantCitationComment(citation, comment);
+  if (!next.comment || !actions || next === citation) return next;
+  return { ...next, answerMeaning: quickAnswerFromComment(next.comment, actions) ?? "plain" };
 }
 
 export function formatAssistantCitationHref(citation: AssistantCitation): string {
@@ -57,6 +79,7 @@ export function formatAssistantCitationHref(citation: AssistantCitation): string
     suffix: citation.suffix,
   });
   if (citation.comment !== undefined) query.set("comment", citation.comment);
+  if (citation.answerMeaning !== undefined) query.set("meaning", citation.answerMeaning);
   if (citation.answerRoutes !== undefined) {
     query.set(ANSWER_ROUTES_PARAM, JSON.stringify(citation.answerRoutes));
   }
@@ -85,9 +108,13 @@ export function parseAssistantCitationHref(href: string): AssistantCitation | nu
     const requiredKeys = ["text", "start", "end", "prefix", "suffix"];
     const comment = url.searchParams.get("comment");
     const answerRoutes = url.searchParams.get(ANSWER_ROUTES_PARAM);
+    const meaning = url.searchParams.get("meaning");
     if (
       url.searchParams.size !==
-        requiredKeys.length + (comment === null ? 0 : 1) + (answerRoutes === null ? 0 : 1) ||
+        requiredKeys.length +
+          (comment === null ? 0 : 1) +
+          (answerRoutes === null ? 0 : 1) +
+          (meaning === null ? 0 : 1) ||
       requiredKeys.some((key) => url.searchParams.getAll(key).length !== 1)
     ) {
       return null;
@@ -107,6 +134,7 @@ export function parseAssistantCitationHref(href: string): AssistantCitation | nu
         prefix: url.searchParams.get("prefix"),
         suffix: url.searchParams.get("suffix"),
         ...(comment === null ? {} : { comment }),
+        ...(meaning === null ? {} : { answerMeaning: meaning }),
         ...(answerRoutes === null ? {} : { answerRoutes: JSON.parse(answerRoutes) }),
       }),
     );
@@ -142,7 +170,7 @@ export function collectAssistantCitations(text: string) {
 }
 
 export function withoutCitationAnswerRoutes(citation: AssistantCitation): AssistantCitation {
-  const { answerRoutes: _answerRoutes, ...rest } = citation;
+  const { answerRoutes: _answerRoutes, answerMeaning: _meaning, ...rest } = citation;
   return rest;
 }
 
@@ -150,10 +178,37 @@ export function withoutCitationAnswerRoutes(citation: AssistantCitation): Assist
 export function withoutAnswerRouteChoices(text: string): string {
   return text.replace(CITATION_LINK, (source: string, href: string) => {
     const citation = parseAssistantCitationHref(href);
-    return citation?.answerRoutes === undefined
+    return citation?.answerRoutes === undefined && citation?.answerMeaning === undefined
       ? source
       : serializeAssistantCitation(withoutCitationAnswerRoutes(citation));
   });
+}
+
+/** Older readers get ordinary quotes. Only a matching set of quotes can recover its switches. */
+export function storeDraftAnswers(text: string) {
+  const bare = withoutAnswerRouteChoices(text);
+  return bare === text
+    ? { text }
+    : {
+        text: bare,
+        answerLinks: collectAssistantCitations(text).map(({ source }) => source),
+      };
+}
+
+export function restoreDraftAnswers(text: string, answerLinks: unknown): string {
+  if (!Array.isArray(answerLinks)) return text;
+  const links = collectAssistantCitations(text);
+  if (links.length !== answerLinks.length) return text;
+  let cursor = 0;
+  let restored = "";
+  for (const [index, link] of links.entries()) {
+    const source: unknown = answerLinks[index];
+    if (typeof source !== "string" || withoutAnswerRouteChoices(source) !== link.source)
+      return text;
+    restored += text.slice(cursor, link.start) + source;
+    cursor = link.end;
+  }
+  return restored + text.slice(cursor);
 }
 
 /**
@@ -188,6 +243,24 @@ export function quickAnswerFromComment(
     QUICK_ANSWERS.find((answer) => actions[answer].synonyms.some(means)) ??
     null
   );
+}
+
+/** A settings edit can withdraw permission, never grant it to an existing comment. */
+export function holdNewLaterAnswers(text: string, actions: QuickAnswerActions): string {
+  return text.replace(CITATION_LINK, (source: string, href: string) => {
+    const citation = parseAssistantCitationHref(href);
+    if (
+      !citation ||
+      citation.answerMeaning === "later" ||
+      quickAnswerFromComment(citation.comment, actions) !== "later"
+    )
+      return source;
+    return serializeAssistantCitation({
+      ...citation,
+      answerMeaning: "later",
+      answerRoutes: refusedRoutes(citation.answerRoutes) ?? {},
+    });
+  });
 }
 
 const LIST_LINE = /\n[^\S\n]*[-\u2212]\s/;

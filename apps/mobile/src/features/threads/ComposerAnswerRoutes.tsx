@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { withAnswerRouteChoice, type AnswerRoute } from "@t3tools/client-runtime/answer-routing";
-import { DEFAULT_HIGHLIGHTER_SETTINGS, type ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { View } from "react-native";
 
@@ -32,7 +32,6 @@ export function ComposerAnswerRoutes(props: {
     answerRoutesAtom({
       threadRef: props.threadRef,
       prompt: useComposerDraft(props.draftKey).text,
-      actions: DEFAULT_HIGHLIGHTER_SETTINGS.actions,
     }),
   );
   if (routes.length === 0) return null;
@@ -79,6 +78,7 @@ function AnswerRouteRow(props: { readonly route: AnswerRoute; readonly draftKey:
         <ThemedSwitch
           accessibilityLabel={gt`Send this answer to ${{ title }} too`}
           value={send}
+          disabled={props.route.waitingForDraft === true}
           onValueChange={(checked) =>
             setComposerDraftText(
               props.draftKey,

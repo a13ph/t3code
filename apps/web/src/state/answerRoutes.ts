@@ -11,6 +11,8 @@ export const { routesAtom: answerRoutesAtom } = createAnswerRouteAtoms({
   threadDetails: () => environmentThreadDetails,
   threadShells: () => environmentThreadShells,
   machines: () => environmentSummaries.identitiesAtom,
+  session: () => environmentSession,
+  connected: (get, id) => get(environmentPresentations.connectionPhaseAtom(id)) === "connected",
   canSend: (get, environmentId) =>
     get(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected" &&
     sessionHasScope(

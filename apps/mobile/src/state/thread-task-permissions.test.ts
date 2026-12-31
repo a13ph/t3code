@@ -34,6 +34,8 @@ const { OVERVIEW_REPLY, OVERVIEW_ASK } = vi.hoisted(() => ({
 }));
 const state = vi.hoisted(() => ({
   sessionAtom: null as unknown,
+  syncDrafts: false,
+  transport: {},
   grantedEnvironments: new Set<string>(),
   connectionState: "connected",
   draft: {
@@ -164,15 +166,26 @@ vi.mock("./entities", () => ({ useEnvironmentServerConfig: () => null }));
 vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("./presentation", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { environmentIdentitiesAtom: Atom.make([]) };
+  return {
+    environmentIdentitiesAtom: Atom.make([]),
+    environmentPresentations: { connectionPhaseAtom: () => Atom.make(state.connectionState) },
+  };
 });
 vi.mock("./query", () => ({ useEnvironmentQuery: () => ({ data: undefined }) }));
-vi.mock("./session", () => ({
-  environmentSession: { sessionStateAtom: () => state.sessionAtom },
-  sessionDeniesScope: () => false,
-  readEnvironmentScope: (environmentId: string, scope: string) =>
-    scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
-}));
+vi.mock("./session", async () => {
+  const { Atom, AsyncResult } = await import("effect/reactivity");
+  const Option = await import("effect/Option");
+  return {
+    environmentSession: {
+      sessionStateAtom: () => state.sessionAtom,
+      initialConfigValueAtom: () => Atom.make({ threadDrafts: state.syncDrafts }),
+      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some(state.transport))),
+    },
+    sessionDeniesScope: () => false,
+    readEnvironmentScope: (environmentId: string, scope: string) =>
+      scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
+  };
+});
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
     selectedThread: state.thread,
@@ -296,6 +309,7 @@ import { useThreadComposerState } from "./use-thread-composer-state";
 import { mobilePreferencesAtom } from "./preferences";
 import { useSelectedThreadRequests } from "./use-selected-thread-requests";
 import { appAtomRegistry } from "./atom-registry";
+import { draftSessionAtom } from "@t3tools/client-runtime/state/thread-draft-sync";
 import { questionAttachmentDraftKey } from "./question-attachments";
 import { appendComposerDraftText, composerDraftsAtom } from "./use-composer-drafts";
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
@@ -304,6 +318,8 @@ const NO_SIDE_CHATS = { startSideChat: async () => false };
 
 beforeEach(() => {
   state.sessionAtom = mobilePreferencesAtom;
+  state.syncDrafts = false;
+  appAtomRegistry.set(draftSessionAtom(EnvironmentId.make("secondary")), null);
   state.queuedEdit = null;
   state.grantedEnvironments = new Set(["primary"]);
   state.connectionState = "connected";
@@ -367,18 +383,62 @@ describe("mobile task permissions", () => {
   });
 
   describe("a comment on another thread's question", () => {
-    const comment = (answerRoutes?: Record<string, boolean>) =>
+    const comment = (
+      answerRoutes?: Record<string, boolean>,
+      word = "+",
+      meaning: "yes" | "later" | "plain" | null = "yes",
+    ) =>
       serializeAssistantCitation({
         version: 1,
         environmentId: EnvironmentId.make("secondary"),
         threadId: ThreadId.make("thread"),
         messageId: MessageId.make("reply"),
         ...createAssistantTextSelector(OVERVIEW_ASK, 0, OVERVIEW_ASK.length)!,
-        comment: "+",
+        comment: word,
+        ...(meaning && { answerMeaning: meaning }),
         ...(answerRoutes ? { answerRoutes } : {}),
       });
     const off = { "secondary/asker": false };
     const text = `> ${OVERVIEW_ASK}\n\nyes (+)`;
+
+    it("holds a custom Later, an old draft, and an answer while offline", async () => {
+      state.grantedEnvironments.add("secondary");
+      for (const draft of [
+        comment(undefined, "defer", "later"),
+        comment(undefined, "defer", null),
+      ]) {
+        state.draft.text = draft;
+        state.enqueue.mockClear();
+        await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+        expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+          expect.not.objectContaining({ answers: expect.anything() }),
+        );
+      }
+      state.connectionState = "disconnected";
+      state.draft.text = comment(undefined, "postpone", "plain");
+      state.enqueue.mockClear();
+      await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+      expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+        expect.not.objectContaining({ answers: expect.anything() }),
+      );
+    });
+
+    it("waits for the reconnected session and its draft before forwarding", async () => {
+      state.grantedEnvironments.add("secondary");
+      state.syncDrafts = true;
+      const sync = draftSessionAtom(EnvironmentId.make("secondary"));
+      const send = async (session: object, behind: string[]) => {
+        appAtomRegistry.set(sync, { session: session as never, behind: new Set(behind) });
+        state.draft.text = comment(undefined, "proceed", "plain");
+        state.enqueue.mockClear();
+        await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+        expect(state.enqueue).toHaveBeenCalledTimes(1);
+        return state.enqueue.mock.calls[0]![0].answers;
+      };
+      expect(await send({}, [])).toBeUndefined();
+      expect(await send(state.transport, ["thread"])).toBeUndefined();
+      expect(await send(state.transport, [])).toHaveLength(1);
+    });
 
     it("leaves with the message, unless its switch is off", async () => {
       state.grantedEnvironments.add("secondary");

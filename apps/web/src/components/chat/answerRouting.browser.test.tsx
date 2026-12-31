@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- the app connects through the fake server, as in upstream's ChatView tests.
 import {
+  DEFAULT_CLIENT_SETTINGS,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderSessionId,
@@ -19,6 +20,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import "~/components/ChatView";
+import { __setClientSettingsForTests, updateHighlighter } from "~/hooks/useSettings";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import {
   answerRpc,
@@ -81,7 +83,7 @@ function draftAnswer(thread: FakeThread, comment: string, before = "") {
       environmentId: ENVIRONMENT_ID,
       threadId: thread.id,
       messageId: reply.messageId,
-      ...(comment ? { comment } : {}),
+      ...(comment ? { comment, answerMeaning: "plain" as const } : {}),
       ...createAssistantTextSelector(ASK, 0, ASK.length)!,
     })} `,
   );
@@ -92,6 +94,66 @@ const messagesTo = (thread: FakeThread) =>
     (command): command is Message =>
       command.type === "message.dispatch" && command.threadId === thread.id,
   );
+
+it("withdraws an existing draft's automatic send when its word becomes Later", async () => {
+  await page.viewport(1100, 800);
+  const here = overview();
+  using _environment = installFakeEnvironment([here, asking], { acceptCommands: true });
+  draftAnswer(here, "defer");
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${here.id}`);
+  const send = page.getByRole("switch", { name: "Send this answer to Rename the parser too" });
+  await expect.element(send).toBeChecked();
+  try {
+    await updateHighlighter((current) => ({
+      ...current,
+      actions: {
+        ...current.actions,
+        later: { ...current.actions.later, comment: "defer" },
+      },
+    }));
+    await expect.element(send).not.toBeChecked();
+    expect(draftOf(here)).toContain("meaning=later");
+  } finally {
+    await updateHighlighter(() => DEFAULT_CLIENT_SETTINGS.highlighter);
+  }
+  await expect.element(send).not.toBeChecked();
+  await userEvent.click(page.getByRole("textbox", { name: `Message ${here.title}` }));
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => messagesTo(here)).toHaveLength(1);
+  expect(messagesTo(asking)).toEqual([]);
+});
+
+it("keeps a custom Later in this thread when the comment box sends it", async () => {
+  await page.viewport(1100, 800);
+  const here = overview();
+  using _environment = installFakeEnvironment([here, asking], { acceptCommands: true });
+  draftAnswer(here, "");
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${here.id}`);
+  const { highlighter } = DEFAULT_CLIENT_SETTINGS;
+  const { actions } = highlighter;
+  try {
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      highlighter: {
+        ...highlighter,
+        actions: {
+          ...actions,
+          later: { ...actions.later, comment: "defer" },
+        },
+      },
+    });
+    await page.getByRole("button", { name: "Add comment to citation" }).click();
+    const box = page.getByRole("textbox", { name: "Comment on selected text" });
+    await userEvent.type(box, "defer");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await expect.poll(() => messagesTo(here)).toHaveLength(1);
+    expect(messagesTo(here)[0]?.text).toContain("comment=defer");
+    expect(messagesTo(here)[0]?.text).not.toContain("meaning=");
+    expect(messagesTo(asking)).toEqual([]);
+  } finally {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  }
+});
 
 it("delivers an answer to the thread that asked, and keeps it when that thread refuses", async () => {
   await page.viewport(1100, 800);
@@ -255,6 +317,23 @@ it("offers an unconfirmed answer after the app restarts, and sends it only on a 
     await expect.poll(() => localStorage.getItem(OUTBOX_ITEM)).toBe("[]");
   }
   // What a crash before the reply leaves behind.
+  localStorage.setItem(OUTBOX_ITEM, storedAtSend!);
+  {
+    await using _beforeRollback = await openApp(`/${ENVIRONMENT_ID}/${here.id}`);
+    await expect.element(page.getByText("The app closed before it was confirmed.")).toBeVisible();
+    await page.getByRole("button", { name: "Dismiss notification" }).last().click();
+    await expect
+      .element(page.getByText("The app closed before it was confirmed."))
+      .not.toBeInTheDocument();
+  }
+  expect(localStorage.getItem(OUTBOX_ITEM)).toBe(storedAtSend);
+  expect(sent).toHaveLength(1);
+  {
+    await using _discard = await openApp(`/${ENVIRONMENT_ID}/${here.id}`);
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect.poll(() => localStorage.getItem(OUTBOX_ITEM)).toBe("[]");
+    expect(sent).toHaveLength(1);
+  }
   localStorage.setItem(OUTBOX_ITEM, storedAtSend!);
 
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${here.id}`);

@@ -1759,6 +1759,19 @@ describe("mobile composer drafts", () => {
     });
   });
 
+  it("stores an ordinary quote for older apps and restores only matching choices", async () => {
+    const key = "environment-1:thread-1";
+    const text =
+      "[Assistant quote](t3-citation://v1/env/thread/reply?text=Build%3F&start=0&end=6&prefix=&suffix=&comment=defer&meaning=later)";
+    setComposerDraftText(key, text);
+    await flushComposerDrafts();
+    const stored = JSON.parse(composerDraftFileMocks.getDocument());
+    expect(stored.drafts[key].text).toBe(text.replace("&meaning=later", ""));
+    expect(decodePersistedComposerState(stored).drafts[key]?.text).toBe(text);
+    stored.drafts[key].text = stored.drafts[key].text.replace("defer", "wait");
+    expect(decodePersistedComposerState(stored).drafts[key]?.text).toBe(stored.drafts[key].text);
+  });
+
   it("lands a still-debounced draft write when flushed", async () => {
     const draftKey = "environment-1:thread-1";
     setComposerDraftText(draftKey, "typed right before the restart");

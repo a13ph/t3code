@@ -25,6 +25,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { holdLaterDraftAnswers } from "~/composerDraftStore";
 import { ensureLocalApi } from "~/localApi";
 import { subscribeBrowserClientSettingsWrites } from "~/clientPersistenceStorage";
 import {
@@ -278,6 +279,10 @@ function splitPatch(patch: UnifiedSettingsPatch): {
 
 export function getClientSettings(): ClientSettings {
   return getClientSettingsSnapshot();
+}
+
+export function draftAnswerActions() {
+  return getClientSettingsHydratedSnapshot() ? getClientSettings().highlighter.actions : undefined;
 }
 
 export function isClientSettingsHydrated(): boolean {
@@ -687,6 +692,9 @@ export function updateHighlighter(
       const saved = (await storage.getClientSettings()) ?? getClientSettingsSnapshot();
       const highlighter = edit(saved.highlighter);
       await storage.setClientSettings({ ...saved, highlighter });
+      if (!Equal.equals(saved.highlighter.actions.later, highlighter.actions.later)) {
+        holdLaterDraftAnswers(highlighter.actions);
+      }
       replaceClientSettingsSnapshot({ ...getClientSettingsSnapshot(), highlighter });
     };
     if (typeof navigator !== "undefined" && navigator.locks) {

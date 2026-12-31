@@ -20,6 +20,8 @@ export const AssistantCitation = Schema.Struct({
   comment: Schema.optional(
     Schema.String.check(Schema.isMaxLength(ASSISTANT_CITATION_MAX_COMMENT_LENGTH)),
   ),
+  /** The meaning at the time the author wrote the comment. Absent on older drafts. */
+  answerMeaning: Schema.optional(Schema.Literals(["yes", "no", "explain", "later", "plain"])),
   /**
    * Which other threads the user switched this comment on or off for, by thread. Once it is
    * there, a thread it does not name is off. Only drafts hold it; a message is sent without it.

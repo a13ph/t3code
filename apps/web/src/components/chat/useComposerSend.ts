@@ -123,7 +123,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { startComposerTurn, threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
-import { getClientSettings, useClientSettingsHydrated } from "../../hooks/useSettings";
+import { useClientSettingsHydrated } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { environmentPresentations } from "../../state/presentation";
 import {
@@ -513,14 +513,12 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
-    const answerActions = getClientSettings().highlighter.actions;
     const planAnswers = (prompt: string) =>
       appAtomRegistry.get(
         isServerThread && activeThread
           ? answerRoutesAtom({
               threadRef: scopeThreadRef(environmentId, activeThread.id),
               prompt,
-              actions: answerActions,
             })
           : NO_ANSWER_ROUTES_ATOM,
       );
@@ -1262,11 +1260,10 @@ export function useComposerSend(input: ComposerSendInput) {
         to: "/$environmentId/$threadId",
         params: buildThreadRouteParams(ref),
       });
-    const routedAnswers = makeAnswers(
-      answerRoutes,
-      { ref: scopeThreadRef(environmentId, threadIdForSend), title: activeThread.title },
-      answerActions,
-    );
+    const routedAnswers = makeAnswers(answerRoutes, {
+      ref: scopeThreadRef(environmentId, threadIdForSend),
+      title: activeThread.title,
+    });
     const deliverRoutedAnswers = () => {
       for (const answer of routedAnswers) void deliverAnswer(answer, m, openAnswerThread);
     };

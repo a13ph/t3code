@@ -1,11 +1,9 @@
-import type {
-  EnvironmentId,
-  QuickAnswerActions,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { parseSideChatCommand } from "@t3tools/shared/composerTrigger";
-import { Atom } from "effect/reactivity";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
+import type { createEnvironmentSessionAtoms } from "./session.ts";
+import { draftSessionAtom } from "./threadDraftSync.ts";
 
 import { planAnswerRoutes, resolveAnswerThread, type AnswerRoute } from "../answerRouting.ts";
 import { draftCitationSources } from "../quickAnswers.ts";
@@ -31,20 +29,37 @@ export function createAnswerRouteAtoms(input: {
   readonly machines: () => Atom.Atom<
     ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly label: string }>
   >;
+  readonly session: () => Pick<
+    ReturnType<typeof createEnvironmentSessionAtoms>,
+    "initialConfigValueAtom" | "transportSessionAtom"
+  >;
+  readonly connected: (get: Atom.AtomContext, environmentId: EnvironmentId) => boolean;
   readonly canSend: (get: Atom.AtomContext, environmentId: EnvironmentId) => boolean;
 }) {
   const routesAtomFamily = Atom.family((key: string) => {
-    const [environmentId, threadId, citations, actions] = JSON.parse(key) as [
+    const [environmentId, threadId, citations] = JSON.parse(key) as [
       EnvironmentId,
       ThreadId,
       string,
-      QuickAnswerActions,
     ];
     const threadRef = { environmentId, threadId };
     return Atom.make((get) => {
       const details = input.threadDetails();
       const shells = input.threadShells();
       const projection = get(details.quietThreadAtom(threadRef))?.projection;
+      const session = input.session();
+      const config = get(session.initialConfigValueAtom(environmentId));
+      const synced = get(draftSessionAtom(environmentId));
+      const current =
+        config &&
+        (!config.threadDrafts ||
+          (synced &&
+            !synced.behind.has(threadId) &&
+            Option.getOrNull(
+              AsyncResult.getOrElse(get(session.transportSessionAtom(environmentId)), () =>
+                Option.none(),
+              ),
+            ) === synced.session));
       return planAnswerRoutes({
         prompt: citations,
         threadRef,
@@ -75,17 +90,13 @@ export function createAnswerRouteAtoms(input: {
               get(input.machines()).find((machine) => machine.environmentId === target)?.label ??
               target,
           }),
-        actions,
+        offline: !current || !input.connected(get, environmentId),
       });
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel("answer-routes"));
   });
 
   /** The other threads that a draft's comments answer, as the composer shows and the send uses them. */
-  const routesAtom = (draft: {
-    readonly threadRef: ScopedThreadRef;
-    readonly prompt: string;
-    readonly actions: QuickAnswerActions;
-  }) => {
+  const routesAtom = (draft: { readonly threadRef: ScopedThreadRef; readonly prompt: string }) => {
     // These take the text elsewhere, so it is no message that could carry answers.
     const command =
       parseSideChatCommand(draft.prompt) !== null ||
@@ -94,12 +105,7 @@ export function createAnswerRouteAtoms(input: {
     return citations === ""
       ? NO_ANSWER_ROUTES_ATOM
       : routesAtomFamily(
-          JSON.stringify([
-            draft.threadRef.environmentId,
-            draft.threadRef.threadId,
-            citations,
-            draft.actions,
-          ]),
+          JSON.stringify([draft.threadRef.environmentId, draft.threadRef.threadId, citations]),
         );
   };
 

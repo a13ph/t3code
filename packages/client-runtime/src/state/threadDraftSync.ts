@@ -9,17 +9,21 @@ import {
   type ThreadDraftHistory,
   WS_METHODS,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
+import { draftFromWire, draftToWire } from "./draftAnswers.ts";
+import { subscribeDynamicWithSession, type EnvironmentRpcInput } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { parseScopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import {
   createEnvironmentRpcCommand,
-  createEnvironmentRpcSubscriptionAtomFamily,
+  createEnvironmentSubscriptionAtomFamily,
   runAtomCommand,
 } from "./runtime.ts";
 import {
@@ -48,6 +52,7 @@ const RETRY_MAX_MS = 60_000;
 
 /** Every draft the server sent since the subscription began, newest revision per thread. */
 interface LiveThreadDrafts {
+  readonly session?: RpcSession;
   readonly drafts: ReadonlyMap<string, ThreadDraft>;
   /** A new object after each reconnect. */
   readonly history?: ThreadDraftHistory;
@@ -58,20 +63,28 @@ const isLost = ({ newest, starts }: ThreadDraftHistory, revision: number): boole
   revision > newest ||
   starts.some((start) => start.newest < revision && revision < start.startedAt);
 
+/** A socket can be ready before its draft subscription, or before a pending edit can be shown. */
+export const draftSessionAtom = Atom.family((id: EnvironmentId) =>
+  Atom.make<{ readonly session: RpcSession; readonly behind: ReadonlySet<string> } | null>(
+    null,
+  ).pipe(Atom.keepAlive, Atom.withLabel(`draft-session:${id}`)),
+);
+
 export function createThreadDraftAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
   return {
-    live: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    live: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:thread-drafts:live",
-      tag: WS_METHODS.threadDraftsSubscribe,
       idleTtlMs: 0,
       // An atom keeps only its newest value, so each value carries the earlier ones too.
-      transform: (stream) =>
-        stream.pipe(
+      subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.threadDraftsSubscribe>) =>
+        subscribeDynamicWithSession(WS_METHODS.threadDraftsSubscribe, () =>
+          Effect.succeed(input),
+        ).pipe(
           Stream.scan(
             (): LiveThreadDrafts => ({ drafts: new Map() }),
-            (previous, { drafts, history }) => {
+            (previous, [session, { drafts, history }]) => {
               const next = new Map(
                 [...previous.drafts].filter(
                   ([, { revision }]) => history === undefined || !isLost(history, revision),
@@ -79,7 +92,7 @@ export function createThreadDraftAtoms<R, E>(
               );
               for (const draft of drafts) next.set(draft.threadId, draft);
               const known = history ?? previous.history;
-              return { drafts: next, ...(known === undefined ? {} : { history: known }) };
+              return { session, drafts: next, ...(known === undefined ? {} : { history: known }) };
             },
           ),
           // The scan's own first value says nothing about the server.
@@ -196,10 +209,11 @@ interface Environment {
   stop: () => void;
 }
 
-const contentOf = (draft: ThreadDraft): DraftContent => ({
-  text: draft.text,
-  records: draft.context?.records ?? [],
-});
+const contentOf = (draft: ThreadDraft): DraftContent =>
+  draftFromWire({
+    text: draft.text,
+    records: draft.context?.records ?? [],
+  });
 
 const isSavedIn = (draft: ThreadDraft, { client, edit }: ThreadDraftEdit): boolean =>
   // oxlint-disable-next-line t3code/no-rpc-permission-bypass -- The id of an edit's device, not an RPC client.
@@ -301,6 +315,17 @@ export function startThreadDraftSync<R, E>(
   };
   const setBase = (key: string, base: Base) => {
     bases.set(key, base);
+    const ref = parseScopedThreadKey(key);
+    if (ref) {
+      const atom = draftSessionAtom(ref.environmentId);
+      const current = registry.get(atom);
+      const latest = environments.get(ref.environmentId)?.drafts?.get(ref.threadId);
+      if (current?.behind.has(ref.threadId) && latest && base.revision >= latest.revision) {
+        const behind = new Set(current.behind);
+        behind.delete(ref.threadId);
+        registry.set(atom, { session: current.session, behind });
+      }
+    }
     scheduleSave();
   };
   const setUnanswered = (key: string, edits: ReadonlyArray<UnansweredEdit>) => {
@@ -477,6 +502,7 @@ export function startThreadDraftSync<R, E>(
     // Saved at once: an app killed before it would take the empty composer for a lost draft.
     if (isEmptyDraftContent(local)) void save();
 
+    const wire = draftToWire(content);
     environment.sending.add(key);
     const result = await runAtomCommand(
       registry,
@@ -487,10 +513,10 @@ export function startThreadDraftSync<R, E>(
           threadId: ref.threadId,
           baseRevision: base.revision,
           edit,
-          text: content.text,
-          ...(content.records.length === 0
+          text: wire.text,
+          ...(wire.records.length === 0
             ? {}
-            : { context: { version: 1 as const, records: content.records } }),
+            : { context: { version: 1 as const, records: wire.records } }),
         },
       },
       { reportFailure: false },
@@ -663,17 +689,26 @@ export function startThreadDraftSync<R, E>(
         environment.retryDelay = RETRY_MIN_MS;
         if (isFirst) {
           syncEnvironment(environmentId, environment);
-          return;
+        } else {
+          for (const [threadId, draft] of drafts) {
+            if (previous.get(threadId) !== draft) {
+              syncDraft(environmentId, environment, `${environmentId}:${threadId}`);
+            }
+          }
         }
-        for (const [threadId, draft] of drafts) {
-          if (previous.get(threadId) !== draft) {
-            syncDraft(environmentId, environment, `${environmentId}:${threadId}`);
+        if (live.session) {
+          const atom = draftSessionAtom(environmentId);
+          const current = registry.get(atom);
+          const behind = new Set(threadsBehind(environmentId, environment));
+          if (current?.session !== live.session || current.behind.size || behind.size) {
+            registry.set(atom, { session: live.session, behind });
           }
         }
       },
       { immediate: true },
     );
     environment.stop = () => {
+      registry.set(draftSessionAtom(environmentId), null);
       clearTimeout(environment.retry);
       unsubscribe();
     };

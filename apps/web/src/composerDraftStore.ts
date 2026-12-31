@@ -1,4 +1,9 @@
 import {
+  holdNewLaterAnswers,
+  restoreDraftAnswers,
+  storeDraftAnswers,
+} from "@t3tools/shared/assistantCitations";
+import {
   composerFileAttachmentMimeType,
   composerImageDedupKey,
   rememberComposerImageBytes,
@@ -176,12 +181,34 @@ let composerDraftWriteFailed = false;
 // unchanged (undo, failed send) equals the last save and is skipped like any unedited draft.
 const composerDraftClearedKeys = new Set<string>();
 
+function encodeDraftStorage(state: PersistedComposerDraftStoreState, version?: number) {
+  const draftsByThreadKey = Object.fromEntries(
+    Object.entries(state.draftsByThreadKey).map(([key, draft]) => {
+      const { text, answerLinks } = storeDraftAnswers(draft.prompt);
+      return [key, answerLinks ? { ...draft, prompt: text, answerLinks } : draft];
+    }),
+  );
+  return JSON.stringify({ state: { ...state, draftsByThreadKey }, version });
+}
+
+function decodeDraftStorage(raw: string): StorageValue<PersistedComposerDraftStoreState> {
+  const value = JSON.parse(raw) as StorageValue<PersistedComposerDraftStoreState>;
+  for (const draft of Object.values(value.state?.draftsByThreadKey ?? {})) {
+    if (draft && typeof draft.prompt === "string" && "answerLinks" in draft) {
+      // Only mutate the freshly parsed copy, before hydration or cross-tab comparison.
+      Object.assign(draft, { prompt: restoreDraftAnswers(draft.prompt, draft.answerLinks) });
+      Reflect.deleteProperty(draft, "answerLinks");
+    }
+  }
+  return value;
+}
+
 function readStoredComposerDraftState(): PersistedComposerDraftStoreState | null {
   const text = composerDraftBaseStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
   if (typeof text !== "string") return null;
   if (text === composerDraftLastWrite?.text) return composerDraftLastWrite.merged;
   try {
-    const parsed = JSON.parse(text) as StorageValue<PersistedComposerDraftStoreState>;
+    const parsed = decodeDraftStorage(text);
     return parsed.version === COMPOSER_DRAFT_STORAGE_VERSION ? parsed.state : null;
   } catch {
     return null;
@@ -199,6 +226,17 @@ function isDraftOutdated(key: string): boolean {
     return stored !== null && stored.draftsByThreadKey[key]?.prompt !== known;
   } catch {
     return false;
+  }
+}
+
+export function holdLaterDraftAnswers(actions: Parameters<typeof holdNewLaterAnswers>[1]) {
+  const drafts = useComposerDraftStore.getState();
+  for (const [key, draft] of Object.entries(drafts.draftsByThreadKey)) {
+    const ref = parseScopedThreadKey(key);
+    if (!ref) continue;
+    const prompt = holdNewLaterAnswers(draft.prompt, actions);
+    // Do not restore a draft another tab has already changed or sent.
+    if (prompt !== draft.prompt && !isDraftOutdated(key)) drafts.setPrompt(ref, prompt);
   }
 }
 
@@ -269,7 +307,7 @@ function mergeComposerDraftStates(
 
 function serializeComposerDraftState(value: StorageValue<ComposerPersistState>): string | null {
   if (!("capturedState" in value.state)) {
-    return JSON.stringify({ state: value.state, version: value.version });
+    return encodeDraftStorage(value.state, value.version);
   }
   const baseline = composerDraftLastWrite?.local ?? composerDraftLoadedState;
   let stored;
@@ -291,7 +329,7 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
   );
   const merged =
     stored && baseline ? mergeComposerDraftStates(stored, local, baseline, cleared) : local;
-  const text = JSON.stringify({ state: merged, version: value.version });
+  const text = encodeDraftStorage(merged, value.version);
   composerDraftPendingWrite = { text, local, merged, cleared };
   return text;
 }
@@ -340,7 +378,7 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
     if (typeof raw !== "string") {
       return null;
     }
-    return JSON.parse(raw) as StorageValue<ComposerPersistState>;
+    return decodeDraftStorage(raw);
   },
   setItem: (name, value) => composerDebouncedStorage.setItem(name, value),
   removeItem: (name) => composerDebouncedStorage.removeItem(name),

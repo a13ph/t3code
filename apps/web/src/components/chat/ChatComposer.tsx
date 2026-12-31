@@ -84,7 +84,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { findCitationOf, quickAnswerEdit } from "@t3tools/client-runtime/quick-answers";
-import { getClientSettings } from "../../hooks/useSettings";
+import { draftAnswerActions } from "../../hooks/useSettings";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import {
   detectPastedSecrets,
@@ -3614,7 +3614,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? answerRoutesAtom({
           threadRef: routeThreadRef,
           prompt: text,
-          actions: settings.highlighter.actions,
         })
       : NO_ANSWER_ROUTES_ATOM;
   const answerRoutes = useAtomValue(answerRoutesOf(prompt));
@@ -4708,16 +4707,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       citeAssistantText: (citation, sourceAnchor) =>
         insertComposerTextStable(
-          formatAssistantCitationForComposer(citation, citation.comment),
+          formatAssistantCitationForComposer(citation, citation.comment, draftAnswerActions()),
           "cursor",
           { ensureLeadingBoundary: true, citationCommentAnchor: sourceAnchor },
         ),
       answerAssistantText: (citation, answer) => {
-        const { actions } = getClientSettings().highlighter;
+        const actions = draftAnswerActions();
+        if (!actions) return false;
         const edit = quickAnswerEdit(promptRef.current, citation, answer, actions);
         if (!edit) {
           return insertComposerTextStable(
-            formatAssistantCitationForComposer(citation, actions[answer].comment),
+            formatAssistantCitationForComposer(citation, actions[answer].comment, actions),
             "cursor",
             { ensureLeadingBoundary: true, focus: false },
           );

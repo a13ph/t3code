@@ -13,6 +13,7 @@ import {
   QUICK_ANSWERS,
   serializeAssistantCitation,
   withAssistantCitationComment,
+  withDraftAnswer,
   type CitedAssistantSpan,
   type QuickAnswer,
 } from "@t3tools/shared/assistantCitations";
@@ -188,7 +189,7 @@ export function QuickAnswerText(props: {
     if (edit) {
       insertComposerDraftText(draftKey, edit.text, { text, start: edit.start, end: edit.end });
     } else {
-      onCite?.({ ...citation, comment: ACTIONS[picked].comment }, { focus: false });
+      onCite?.(withDraftAnswer(citation, ACTIONS[picked].comment, ACTIONS), { focus: false });
     }
   };
 

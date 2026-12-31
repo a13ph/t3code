@@ -54,6 +54,7 @@ export function answerRouteBannerItems(
         <Switch
           size="sm"
           checked={send}
+          disabled={route.waitingForDraft === true}
           aria-label={resolve(msg`Send this answer to ${{ title }} too`)}
           onCheckedChange={(checked) => input.onChoose(route, checked)}
         />

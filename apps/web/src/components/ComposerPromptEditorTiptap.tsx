@@ -47,10 +47,7 @@ import {
   type ComposerContextClipboardFragment,
   type ServerProviderSkill,
 } from "@t3tools/contracts";
-import {
-  serializeAssistantCitation,
-  withAssistantCitationComment,
-} from "@t3tools/shared/assistantCitations";
+import { serializeAssistantCitation, withDraftAnswer } from "@t3tools/shared/assistantCitations";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,
@@ -76,7 +73,7 @@ import {
   expandCollapsedComposerCursor,
   pastedPathQueryLength,
 } from "~/composer-logic";
-import { useClientSettings } from "~/hooks/useSettings";
+import { draftAnswerActions, useClientSettings } from "~/hooks/useSettings";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import {
@@ -694,7 +691,7 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
     const current = editor.state.doc.nodeAt(pos);
     if (!current || current.type.name !== "composer-citation") return false;
     const currentCitation = current.attrs.citation as AssistantCitation;
-    const next = withAssistantCitationComment(currentCitation, comment);
+    const next = withDraftAnswer(currentCitation, comment, draftAnswerActions());
     // An unchanged comment would still record an undo step that does nothing.
     if (next.comment === currentCitation.comment) return true;
     const tr = editor.state.tr.setNodeMarkup(pos, undefined, {
@@ -794,7 +791,9 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
             ((comment) =>
               commentContext.answerRoutes!(
                 serializeAssistantCitation(citation),
-                serializeAssistantCitation(withAssistantCitationComment(citation, comment)),
+                serializeAssistantCitation(
+                  withDraftAnswer(citation, comment, draftAnswerActions()),
+                ),
               )),
           onSave: onSaveComment,
           onDraftChange: (comment) => commentContext.onDraftChange(citeKey, comment),
@@ -2299,7 +2298,7 @@ function ComposerPromptEditorTiptapInner(
         savedComment: citation.comment,
       });
       if (dismissal.kind !== "commit") return current.state;
-      const next = withAssistantCitationComment(citation, dismissal.comment);
+      const next = withDraftAnswer(citation, dismissal.comment, draftAnswerActions());
       const tr = current.state.tr
         .setNodeMarkup(pos, undefined, {
           ...node.attrs,

@@ -5,7 +5,6 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
-  type QuickAnswerActions,
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
@@ -70,7 +69,6 @@ export function discardAnswers(answers: ReadonlyArray<OutboxAnswer>) {
 export function makeAnswers(
   routes: ReadonlyArray<AnswerRoute>,
   source: { readonly ref: ScopedThreadRef; readonly title: string },
-  actions: QuickAnswerActions,
 ): ReadonlyArray<OutboxAnswer> {
   return routes
     .filter((route) => route.send)
@@ -80,7 +78,7 @@ export function makeAnswers(
       environmentId: thread.ref.environmentId,
       threadId: thread.ref.threadId,
       title: thread.title,
-      text: formatRoutedAnswers(answers, source, actions),
+      text: formatRoutedAnswers(answers, source),
     }));
 }
 
@@ -141,8 +139,20 @@ function showUnsentAnswer(
             });
           },
         },
-        additionalActions: [{ id: "open", props: openAction(answer, m, openThread) }],
-        onClose: () => discardAnswers([answer]),
+        // Closing the notice, including during an update, leaves the answer for the next start.
+        additionalActions: [
+          { id: "open", props: openAction(answer, m, openThread) },
+          {
+            id: "discard",
+            props: {
+              children: m(msg("Discard")),
+              onClick: () => {
+                toastManager.close(toastId);
+                discardAnswers([answer]);
+              },
+            },
+          },
+        ],
       },
     }),
   );

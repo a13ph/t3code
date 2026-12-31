@@ -9,6 +9,7 @@ import {
   quickAnswerFromComment,
   serializeAssistantCitation,
   withAssistantCitationComment,
+  withDraftAnswer,
   withoutCitationAnswerRoutes,
   type QuickAnswer,
 } from "@t3tools/shared/assistantCitations";
@@ -83,7 +84,7 @@ export function quickAnswerEdit(
     start: match.start,
     end: match.end,
     text: serializeAssistantCitation(
-      withAssistantCitationComment(match.citation, actions[answer].comment),
+      withDraftAnswer(match.citation, actions[answer].comment, actions),
     ),
   };
 }
