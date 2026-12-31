@@ -31,6 +31,8 @@ import {
 } from "./ComposerModelEffort";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
+import { ModelPresetList } from "./ModelPresetList";
+import { useEnvironmentModelPresets } from "../../hooks/useSettings";
 
 /**
  * The composer footer controls: the model picker (which also holds effort, speed and
@@ -167,6 +169,13 @@ export function ComposerControlsBar(props: {
     onPromptEdit,
   });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
+  const modelPresets = useEnvironmentModelPresets(environmentId);
+  const applyPreset = (index: number) => {
+    const preset = modelPresets[index];
+    if (preset) {
+      onProviderModelSelect(preset.provider, preset.model, { options: preset.options });
+    }
+  };
   const restingBlockDefs = showModeBlock
     ? [
         {
@@ -226,6 +235,27 @@ export function ComposerControlsBar(props: {
       triggerShortcuts={
         pickerOwnsModeShortcut ? "composer.effort composer.mode" : "composer.effort"
       }
+      {...(multipleModelsEnabled
+        ? {}
+        : {
+            presets: {
+              count: modelPresets.length,
+              apply: applyPreset,
+              list: (
+                <ModelPresetList
+                  environmentId={environmentId}
+                  instanceEntries={providerInstanceEntries}
+                  selection={selectedModelSelection}
+                  disabled={providerCatalogPending || isSendBusy}
+                  onApply={(preset) =>
+                    onProviderModelSelect(preset.provider, preset.model, {
+                      options: preset.options,
+                    })
+                  }
+                />
+              ),
+            },
+          })}
       effortColumn={<ComposerEffortColumn traits={traitsInput} />}
       footer={
         <ComposerPickerFooter

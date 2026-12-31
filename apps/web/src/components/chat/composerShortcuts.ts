@@ -1,4 +1,8 @@
-import type { KeybindingCommand } from "@t3tools/contracts";
+import {
+  type KeybindingCommand,
+  MODEL_PRESET_KEYBINDING_COMMANDS,
+  type ModelPresetKeybindingCommand,
+} from "@t3tools/contracts";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { BranchToolbarHandle } from "../BranchToolbar";
 import { closeOpenPopups } from "../ui/open-popups";
@@ -6,6 +10,7 @@ import type { ChatComposerHandle } from "./ChatComposer";
 import type { ChatShortcutCommands, ChatShortcutHandler } from "./useChatShortcuts";
 
 const COMPOSER_SHORTCUT_KEYS = [
+  ...MODEL_PRESET_KEYBINDING_COMMANDS,
   "modelPicker.toggle",
   "composer.increaseEffort",
   "composer.decreaseEffort",
@@ -44,6 +49,14 @@ export function composerShortcutCommands(
     "composer.decreaseEffort": ({ event }) => {
       if (!event.repeat) composerRef.current?.stepReasoningEffort(-1);
     },
+    ...(Object.fromEntries(
+      MODEL_PRESET_KEYBINDING_COMMANDS.map((command, index) => [
+        command,
+        (({ event }) => {
+          if (!event.repeat) composerRef.current?.applyModelPreset(index);
+        }) satisfies ChatShortcutHandler,
+      ]),
+    ) as Record<ModelPresetKeybindingCommand, ChatShortcutHandler>),
     "composer.host": openControl(composerRef, "composer.host"),
     "composer.effort": openControl(composerRef, "composer.effort"),
     "composer.mode": openControl(composerRef, "composer.mode"),

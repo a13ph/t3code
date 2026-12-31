@@ -399,6 +399,13 @@ export const ModelFavorite = Schema.Struct({
   model: TrimmedNonEmptyString,
 });
 export const ModelFavorites = Schema.Array(ModelFavorite);
+/** A model with its options, such as effort, that one pick or key switches to. */
+export const ModelPreset = Schema.Struct({
+  ...ModelFavorite.fields,
+  options: ProviderOptionSelections,
+});
+export type ModelPreset = typeof ModelPreset.Type;
+export const ModelPresets = Schema.Array(ModelPreset);
 export const ProviderModelPreferences = Schema.Record(
   ProviderInstanceId,
   Schema.Struct({
@@ -1553,6 +1560,8 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** In key order: the first answers `modelPreset.apply.1`. */
+  modelPresets: ModelPresets.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2358,6 +2367,10 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({ provider: ProviderInstanceId, modelOrder: Schema.Array(TrimmedString) }),
   ),
   favorites: Schema.optionalKey(ModelFavorites),
+  /** Adds or removes presets one at a time, so two clients do not overwrite each other. */
+  setModelPresets: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ ...ModelPreset.fields, saved: Schema.Boolean })),
+  ),
   providerModelPreferences: Schema.optionalKey(ProviderModelPreferences),
   // Applied under the settings service's write lock, only while still unset.
   migrateModelPreferences: Schema.optionalKey(

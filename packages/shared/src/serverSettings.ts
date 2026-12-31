@@ -32,6 +32,7 @@ import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 import { createModelSelection, readCustomModelEntries } from "./model.ts";
+import { applyModelPresetChanges } from "./modelPresets.ts";
 import {
   getBackgroundActivityBaseProfile,
   normalizeBackgroundActivitySettings,
@@ -425,6 +426,7 @@ export function applyServerSettingsPatch(
   const {
     migrateModelPreferences,
     setModelFavorites,
+    setModelPresets,
     setModelsHidden,
     setProviderModelOrder,
     providerModelPreferences,
@@ -567,6 +569,9 @@ export function applyServerSettingsPatch(
       ? setMembership(next.eagerMcpServers, setMcpServerEager.name, setMcpServerEager.eager)
       : next.eagerMcpServers,
     favorites,
+    ...(setModelPresets
+      ? { modelPresets: applyModelPresetChanges(current.modelPresets, setModelPresets) }
+      : {}),
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined
       ? {}

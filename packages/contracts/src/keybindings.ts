@@ -35,6 +35,19 @@ export const MODEL_PICKER_JUMP_KEYBINDING_COMMANDS = [
 export type ModelPickerJumpKeybindingCommand =
   (typeof MODEL_PICKER_JUMP_KEYBINDING_COMMANDS)[number];
 
+export const MODEL_PRESET_KEYBINDING_COMMANDS = [
+  "modelPreset.apply.1",
+  "modelPreset.apply.2",
+  "modelPreset.apply.3",
+  "modelPreset.apply.4",
+  "modelPreset.apply.5",
+  "modelPreset.apply.6",
+  "modelPreset.apply.7",
+  "modelPreset.apply.8",
+  "modelPreset.apply.9",
+] as const;
+export type ModelPresetKeybindingCommand = (typeof MODEL_PRESET_KEYBINDING_COMMANDS)[number];
+
 export const PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS = [
   "projectScope.jump.1",
   "projectScope.jump.2",
@@ -77,6 +90,7 @@ const MODEL_PICKER_KEYBINDING_COMMANDS = [
   "modelPicker.previousProvider",
   "modelPicker.nextProvider",
   ...MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
+  ...MODEL_PRESET_KEYBINDING_COMMANDS,
 ] as const;
 
 export const STATIC_KEYBINDING_COMMANDS = [

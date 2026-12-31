@@ -36,6 +36,23 @@ const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 
 const FOLDED_SERVER_SETTINGS = { ...DEFAULT_SERVER_SETTINGS, projectSettingsFolded: true };
 
+describe("model presets", () => {
+  const provider = ProviderInstanceId.make("claude");
+  const preset = (effort: string) => ({
+    provider,
+    model: "opus",
+    options: [{ id: "effort", value: effort }],
+  });
+  const apply = (current: typeof DEFAULT_SERVER_SETTINGS, effort: string, saved: boolean) =>
+    applyServerSettingsPatch(current, { setModelPresets: [{ ...preset(effort), saved }] });
+
+  it("keeps saved positions and removes only the named combination", () => {
+    const two = apply(apply(DEFAULT_SERVER_SETTINGS, "high", true), "low", true);
+    expect(apply(two, "high", true).modelPresets).toEqual([preset("high"), preset("low")]);
+    expect(apply(two, "high", false).modelPresets).toEqual([preset("low")]);
+  });
+});
+
 describe("fallbackTextGenerationModelSelection", () => {
   it("uses Big Pickle when only OpenCode is enabled", () => {
     expect(

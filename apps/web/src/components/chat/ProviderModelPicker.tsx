@@ -8,6 +8,7 @@ import {
 import { RegistryContext } from "@effect/atom-react";
 import { T, useGT, plural, part } from "gt-react";
 import {
+  type ComponentProps,
   createContext,
   memo,
   type ReactNode,
@@ -128,6 +129,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   onAddProvider?: () => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  presets?: ComponentProps<typeof ModelPickerContent>["presets"];
   /** Shown after the model name inside the same trigger, such as the effort level. */
   triggerSuffix?: ReactNode;
   /** Names the suffix for the tooltip and screen readers. */
@@ -353,6 +355,18 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           : (props.getModelDisabledReason?.(instanceId, model) ?? null)
       }
       onInstanceModelChange={handleInstanceModelChange}
+      {...(props.presets
+        ? {
+            presets: {
+              ...props.presets,
+              apply: (index: number) => {
+                if (props.disabled) return;
+                props.presets?.apply(index);
+                setIsMenuOpen(false);
+              },
+            },
+          }
+        : {})}
       {...(docked
         ? {
             docked,
