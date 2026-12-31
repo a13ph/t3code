@@ -22,7 +22,7 @@ export interface AnswerThread {
    * `unknown`: this client does not have it, so its title is the link's label.
    */
   readonly status: "ready" | "question-card" | "unreachable" | "archived" | "unknown";
-  /** The link names no machine and several have this thread, so `title` names the one meant. */
+  /** The machine is inferred or ambiguous, so include its name and require a choice. */
   readonly ambiguous?: true;
 }
 
@@ -76,7 +76,8 @@ export function resolveAnswerThread(
   }
   const ambiguous =
     link.environmentId === null &&
-    read.threadRefs().filter(({ threadId }) => threadId === ref.threadId).length > 1;
+    (ref.environmentId !== messageEnvironmentId ||
+      read.threadRefs().filter(({ threadId }) => threadId === ref.threadId).length > 1);
   return {
     ref,
     ...(ambiguous

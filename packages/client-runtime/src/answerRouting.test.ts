@@ -253,6 +253,36 @@ it("names the machine, and sends nothing by itself, when a link fits a thread on
   expect(routes).toMatchObject([{ send: false }]);
 });
 
+it("does not start sending to a different machine when the local thread disappears", () => {
+  const other = EnvironmentId.make("other");
+  const remote = { environmentId: other, threadId: ThreadId.make("parser") };
+  const draft = cite(ASK, "+");
+  const routes = (prompt: string, local: boolean) =>
+    planAnswerRoutes({
+      prompt,
+      threadRef: here,
+      readReply: () => REPLY,
+      resolveThread: (link, label) =>
+        resolveAnswerThread(link, label, environmentId, {
+          thread: (ref) =>
+            local || ref.environmentId === other
+              ? { title: "Parser", waitsOnCard: false, archived: false }
+              : null,
+          threadRefs: () => (local ? [{ ...remote, environmentId }, remote] : [remote]),
+          canSend: () => true,
+          machineName: (id) => id,
+        }),
+    });
+  expect(routes(draft, true)).toMatchObject([{ send: false }]);
+  const guessed = routes(draft, false);
+  expect(guessed).toMatchObject([
+    { thread: { ref: remote, title: "Parser (other)" }, send: false },
+  ]);
+  const enabled = withAnswerRouteChoice(draft, guessed, true);
+  expect(routes(enabled, false)).toMatchObject([{ thread: { ref: remote }, send: true }]);
+  expect(routes(enabled, true)).toMatchObject([{ send: false }]);
+});
+
 it("leaves a thread off for later comments once the user switched it off", () => {
   const prompt = cite("Which colour?", "blue");
   const off = withAnswerRouteChoice(prompt, plan(prompt), false);
