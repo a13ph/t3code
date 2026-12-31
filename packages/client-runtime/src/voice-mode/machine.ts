@@ -106,6 +106,7 @@ export type VoiceModeState =
 export type VoiceModeEvent =
   | {
       readonly type: "enable";
+      readonly dictating?: boolean;
       readonly threadKey: string;
       readonly at: number;
       readonly turn: VoiceModeTurn;
@@ -378,15 +379,13 @@ export function transitionVoiceMode(
       attempt: 0,
       noVoiceNoticeShown: false,
     };
+    if (event.dictating && (isActive(event.turn) || event.turn.request)) return stay(state);
     if (event.turn.request && event.turn.runId === null) {
       return stay({ ...context, phase: "paused", reason: event.turn.request, runId: null });
     }
     // The host checks for an existing reading before starting dictation.
     return event.turn.runId !== null && (isActive(event.turn) || event.turn.request !== null)
-      ? withEffectsFirst(
-          [{ type: "cancel-listening" }],
-          followRun(context, event.turn.runId, event.at),
-        )
+      ? followRun(context, event.turn.runId, event.at)
       : listen(context, event.at);
   }
   switch (event.type) {

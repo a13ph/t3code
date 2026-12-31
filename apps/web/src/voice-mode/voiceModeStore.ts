@@ -456,7 +456,14 @@ export function enableVoiceMode(ref: ScopedThreadRef) {
   if (state.phase !== "off") dispatch({ type: "disable" });
   startWatching(next);
   const shell = appAtomRegistry.get(environmentThreadShells.quietThreadShellAtom(ref));
-  dispatch({ type: "enable", threadKey: hostKey(ref), at: Date.now(), turn: turnOf(shell) });
+  const session = next.session();
+  dispatch({
+    type: "enable",
+    threadKey: hostKey(ref),
+    at: Date.now(),
+    turn: turnOf(shell),
+    dictating: session?.ownerKey === next.ownerKey() && session.getSnapshot().state.phase !== "idle",
+  });
 }
 
 export function disableVoiceMode(ref?: ScopedThreadRef) {

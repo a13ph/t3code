@@ -65,3 +65,15 @@ it("waits for an existing reading before opening the microphone", () => {
     { type: "start-listening", attempt: 2 },
   ]);
 });
+
+it("leaves an existing manual take alone when a running turn prevents listening", () => {
+  const result = transitionVoiceMode(VOICE_MODE_OFF, {
+    type: "enable",
+    at: 0,
+    threadKey: "thread",
+    turn: { ...complete, status: "running" },
+    dictating: true,
+  });
+  expect(result.effects).toEqual([]);
+  expect(result.state.phase).toBe("off");
+});
