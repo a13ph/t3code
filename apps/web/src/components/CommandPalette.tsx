@@ -310,6 +310,7 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
 import { IssueGlyph } from "~/components/issue/issuePresentation";
+import { useOwnerWindow } from "../lib/ownerWindow";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -962,10 +963,12 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadKey = activeThread
     ? scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id))
     : null;
-  const voiceModeView = useSyncExternalStore(subscribeVoiceMode, getVoiceModeView);
+  const voiceWindow = useOwnerWindow();
+  const voiceModeView = useSyncExternalStore(subscribeVoiceMode, () => getVoiceModeView(voiceWindow));
   const voiceModeAvailable = useSyncExternalStore(subscribeVoiceMode, () =>
     voiceModeHostAvailable(
       activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+      voiceWindow,
     ),
   );
   const previewPanelThreadRef = activeThread
@@ -1757,7 +1760,7 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: "composer.voiceMode",
       run: async () => {
         if (voiceModeOn) disableVoiceMode(voiceModeThreadRef);
-        else enableVoiceMode(voiceModeThreadRef);
+        else enableVoiceMode(voiceModeThreadRef, voiceWindow);
       },
     });
   }

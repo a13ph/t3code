@@ -549,3 +549,35 @@ it("releases the hold button when an observed run disappears from the thread", a
   expect(fixture.play).not.toHaveBeenCalled();
   expect(fixture.listeners.get("detail")?.size).toBe(0);
 });
+
+it("binds a hold and its focus changes to the window that enabled it", async () => {
+  const otherSend = vi.fn(async () => true);
+  const other = new EventTarget() as Window;
+  const close = mode.registerVoiceModeHost({
+    threadRef: ref,
+    view: other,
+    source: () => ({ session, context: { cleanup: false } as VoiceRecordingContext }),
+    submit: otherSend,
+    openVoiceSettings: () => {},
+  });
+  try {
+    mode.enableVoiceMode(ref, window);
+    expect(mode.getVoiceModeView(other).phase).toBe("off");
+    expect(mode.pressVoiceMode(ref, other)).toBeNull();
+    const press = mode.pressVoiceMode(ref, window)!;
+    await flush();
+    expect(session.state.phase).toBe("recording");
+    window.dispatchEvent(new Event("blur"));
+    mode.releaseVoiceMode(ref, press);
+    await flush();
+    expect(otherSend).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(mode.getVoiceModeView()).toMatchObject({ phase: "draft", text: "yes" });
+    mode.sendVoiceDraft(ref);
+    await flush();
+    expect(send).toHaveBeenCalledOnce();
+    expect(otherSend).not.toHaveBeenCalled();
+  } finally {
+    close();
+  }
+});

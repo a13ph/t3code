@@ -326,9 +326,10 @@ function interrupt(live: Active) {
   else if (take.session.state.phase === "recording") void take.session.stop();
 }
 
-export function pressVoiceMode(ref: ScopedThreadRef): symbol | null {
+export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): symbol | null {
   const live = current(ref);
-  if (!live || takes.has(live.key) || live.reply || blocked(ref)) return null;
+  if (!live || live.host.view !== owner || takes.has(live.key) || live.reply || blocked(ref))
+    return null;
   const source = live.host.source();
   if (!source) {
     live.host.openVoiceSettings();
@@ -476,9 +477,9 @@ export function registerVoiceModeHost(next: VoiceModeHost) {
   };
 }
 
-export function enableVoiceMode(ref: ScopedThreadRef) {
+export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
   const key = hostKey(ref);
-  const host = hosts.get(key)?.at(-1);
+  const host = hosts.get(key)?.findLast((candidate) => candidate.view === owner);
   if (!host) return;
   disableVoiceMode();
   const win = host.view;
@@ -547,14 +548,14 @@ export function disableVoiceMode(ref?: ScopedThreadRef) {
   publish();
 }
 
-export function toggleVoiceMode(ref: ScopedThreadRef) {
-  if (current(ref)) disableVoiceMode(ref);
-  else enableVoiceMode(ref);
+export function toggleVoiceMode(ref: ScopedThreadRef, owner: Window) {
+  if (current(ref)?.host.view === owner) disableVoiceMode(ref);
+  else enableVoiceMode(ref, owner);
 }
 
-export function voiceModeTakesEscape(ref: ScopedThreadRef): boolean {
+export function voiceModeTakesEscape(ref: ScopedThreadRef, owner: Window): boolean {
   const live = current(ref);
-  if (!live) return false;
+  if (!live || live.host.view !== owner) return false;
   if (live.reading) stopReply(live);
   else if (
     takes.get(live.key)?.phase === "recording" ||
@@ -572,8 +573,10 @@ export function subscribeVoiceMode(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export const getVoiceModeView = (): VoiceModeView => view;
+const off: VoiceModeView = { phase: "off" };
+export const getVoiceModeView = (owner: Window = window): VoiceModeView =>
+  active?.host.view === owner ? view : off;
 
-export function voiceModeHostAvailable(ref: ScopedThreadRef | null): boolean {
-  return ref !== null && hosts.has(hostKey(ref));
+export function voiceModeHostAvailable(ref: ScopedThreadRef | null, owner: Window): boolean {
+  return ref !== null && hosts.get(hostKey(ref))?.some((host) => host.view === owner) === true;
 }

@@ -2569,7 +2569,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
-    escape: () => voiceModeThreadRef !== null && voiceModeTakesEscape(voiceModeThreadRef),
+    escape: () => voiceModeThreadRef !== null && voiceModeTakesEscape(voiceModeThreadRef, view),
     menuOpen: composerSuggestionsVisible,
     disabled: dictationDisabled,
     terminalOpen,

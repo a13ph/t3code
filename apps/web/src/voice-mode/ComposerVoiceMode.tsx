@@ -76,7 +76,7 @@ export function useVoiceModeHost(input: {
       {
         "composer.voiceMode": (event) => {
           event.preventDefault();
-          if (!event.repeat) toggleVoiceMode(threadRef);
+          if (!event.repeat) toggleVoiceMode(threadRef, view);
         },
       },
       {
@@ -94,7 +94,8 @@ export function useVoiceModeHost(input: {
 
 /** Voice mode as the composer shows it; null when it runs on another thread or is off. */
 export function useComposerVoiceMode(threadRef: ScopedThreadRef | null) {
-  const view = useSyncExternalStore(subscribeVoiceMode, getVoiceModeView);
+  const owner = useOwnerWindow();
+  const view = useSyncExternalStore(subscribeVoiceMode, () => getVoiceModeView(owner));
   if (view.phase === "off" || threadRef === null || view.threadKey !== scopedThreadKey(threadRef))
     return null;
   return { view, threadRef };
@@ -109,6 +110,7 @@ export function ComposerVoiceModeButton(props: {
   readonly shortcutLabel: string | null;
 }) {
   const gt = useGT();
+  const owner = useOwnerWindow();
   const destination = useVoiceTranscriptionDestination();
   const label = props.voiceMode ? gt`End voice mode` : gt`Start voice mode`;
   const on = props.voiceMode !== null;
@@ -129,7 +131,7 @@ export function ComposerVoiceModeButton(props: {
           aria-pressed={on}
           disabled={!on && props.disabled}
           onPointerDown={keepFocus}
-          onClick={() => toggleVoiceMode(props.threadRef)}
+          onClick={() => toggleVoiceMode(props.threadRef, owner)}
         />
       }
       label={
@@ -179,7 +181,7 @@ function HoldButton({ threadRef }: { threadRef: ScopedThreadRef }) {
   const held = useRef<{ key: number | string; id: symbol } | null>(null);
   const start = (key: number | string) => {
     if (held.current) return;
-    const id = pressVoiceMode(threadRef);
+    const id = pressVoiceMode(threadRef, win);
     if (id) held.current = { key, id };
   };
   const end = (key: number | string, send: boolean) => {
