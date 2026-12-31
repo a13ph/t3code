@@ -368,15 +368,7 @@ export const make = Effect.gen(function* () {
         if (number === undefined) params.append("summary", `~${literal(query)}`);
         else params.append("id", number);
       }
-      const answer = yield* get(operation, `/query?${params.toString()}`, saved).pipe(
-        Effect.map((result) => ({ base: result.base, body: result.body })),
-        // Trac answers a page past the last with an error.
-        Effect.catchIf(
-          (error) => page > 1 && error.reason === "failed",
-          () => Effect.succeed(null),
-        ),
-      );
-      if (answer === null) return { items: [], nextCursor: null };
+      const answer = yield* get(operation, `/query?${params.toString()}`, saved);
       const items = parseQuery(answer.body, answer.base);
       if (items === null) return yield* web.unreadable(operation);
       return { items, nextCursor: items.length === input.limit ? String(page + 1) : null };
