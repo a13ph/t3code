@@ -247,7 +247,7 @@ export function parseHistory(body: string, base: string, issueUrl: string, offse
     const id = /^change-(\d+)$/u.exec(Html.attr(journal, "id") ?? "")?.[1];
     const header = Html.first(journal, "h4");
     const printed = journalTime(journal);
-    if (id === undefined || printed === null) continue;
+    if (id === undefined || printed === null) return null;
     const author = actor(Html.first(header, "a.user"));
     const createdAt = iso(printed, offset);
     const note = Html.markdown(Html.first(journal, "div.wiki"), base);
@@ -362,7 +362,9 @@ export const make = Effect.gen(function* () {
     if (issue === null) return yield* web.unreadable(operation);
     const offset = yield* offsetFor(operation, base, key, issue.created);
     const url = `${base}/issues/${key}`;
-    const { comments, events } = parseHistory(history, base, url, offset);
+    const parsed = parseHistory(history, base, url, offset);
+    if (parsed === null) return yield* web.unreadable(operation);
+    const { comments, events } = parsed;
     return { issue, comments, events, url, offset };
   });
 
