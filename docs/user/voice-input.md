@@ -76,7 +76,9 @@ if you switch windows or it takes a while. They wait for **Send** or
 - another turn starts, or an approval or a question arrives
 - you leave the thread or end voice mode
 - transcription takes five tries
-- the thread is not connected
+
+If the thread is not connected when the transcript arrives, the words
+go out by themselves once it is, unless one of these happens first.
 
 If the connection drops before a message is confirmed, voice mode says
 it may already have been sent. **Send** does not send it twice.

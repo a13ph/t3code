@@ -851,6 +851,44 @@ it("says why words did not leave, and holds Send while the agent works", async (
   expect(send.mock.lastCall![0].messageId).not.toBe(first.messageId);
 });
 
+it.each(["back", "synced", "turn", "end"])(
+  "holds words for a lost connection, and sends them once it is back (%s)",
+  async (then) => {
+    if (then === "synced") {
+      const words = Promise.withResolvers<string>();
+      fixture.transcribe.mockReturnValue(words.promise);
+      const press = mode.pressVoiceMode(ref)!;
+      await flush();
+      emit("shell", null);
+      mode.releaseVoiceMode(ref, press);
+      await flush();
+      words.resolve("yes");
+      await flush();
+    } else {
+      send.mockResolvedValueOnce({ kind: "not-sent", reason: "Not connected.", offline: true });
+      await speak();
+      expect(send).toHaveBeenCalledOnce();
+      send.mockClear();
+    }
+    expect(mode.getVoiceModeView()).toMatchObject({ phase: "draft", text: "yes", waits: true });
+    if (then === "turn") emit("shell", shell("other", "completed"));
+    if (then === "end") {
+      mode.disableVoiceMode(ref);
+      mode.enableVoiceMode(ref);
+    }
+    if (then === "synced") emit("shell", shell());
+    else mode.sendWaitingVoice(ref);
+    await flush();
+    if (then === "turn" || then === "end") {
+      expect(send).not.toHaveBeenCalled();
+      expect(mode.getVoiceModeView()).toMatchObject({ phase: "draft", waits: false });
+    } else {
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.lastCall![0].text).toBe("yes");
+    }
+  },
+);
+
 it("sends again under the same ids while the outcome is unknown", async () => {
   send.mockResolvedValueOnce({ kind: "unknown" });
   const first = await speak();

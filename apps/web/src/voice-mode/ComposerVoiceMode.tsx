@@ -26,6 +26,7 @@ import {
   releaseVoiceMode,
   retryVoiceDraft,
   sendVoiceDraft,
+  sendWaitingVoice,
   disableVoiceMode,
   getVoiceModeView,
   registerVoiceModeHost,
@@ -42,6 +43,7 @@ export function useVoiceModeHost(input: {
   /** The thread's title, for a notice shown away from it. */
   readonly label: string | null;
   readonly open: () => void;
+  readonly connected: boolean;
   readonly embedded: boolean;
   readonly terminalOpen: boolean;
 }) {
@@ -69,7 +71,7 @@ export function useVoiceModeHost(input: {
   });
   const environmentId = input.threadRef?.environmentId ?? null;
   const threadId = input.threadRef?.threadId ?? null;
-  const { embedded } = input;
+  const { connected, embedded } = input;
   const shortcutContext = useStableCallback(() => ({ terminalOpen: input.terminalOpen }));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- offers this thread to the voice mode store while its composer is mounted
@@ -103,6 +105,12 @@ export function useVoiceModeHost(input: {
       unregister();
     };
   }, [environmentId, threadId, embedded, view, shortcutContext, source, submit, openVoiceSettings]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the voice mode store that the thread's connection is back
+  useEffect(() => {
+    if (connected && environmentId !== null && threadId !== null)
+      sendWaitingVoice({ environmentId, threadId });
+  }, [connected, environmentId, threadId]);
 }
 
 /** Voice mode as the composer shows it; null when it runs on another thread or is off. */
@@ -231,8 +239,6 @@ function heldBackText(gt: ReturnType<typeof useGT>, reason: VoiceHoldBack) {
     case "working":
     case "turn":
       return gt`Not sent: the thread moved on meanwhile.`;
-    case "offline":
-      return gt`Not sent: this thread was not connected.`;
     case "left":
       return gt`Not sent: you left this thread.`;
     case "retries":
@@ -249,6 +255,7 @@ function heldBackText(gt: ReturnType<typeof useGT>, reason: VoiceHoldBack) {
 /** Why the shown words did not go out by themselves. */
 function noteText(gt: ReturnType<typeof useGT>, view: ShownView) {
   if (view.phase !== "draft" && view.phase !== "transcribing") return null;
+  if (view.waits) return gt`Not sent yet: it goes out once this thread is connected.`;
   if (view.unconfirmed)
     return gt`This may already have been sent. Sending again will not send it twice.`;
   if (view.refusal !== null) return gt`Not sent: ${{ reason: view.refusal }}`;

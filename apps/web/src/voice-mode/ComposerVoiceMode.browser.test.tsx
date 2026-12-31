@@ -34,6 +34,7 @@ function shownView(change: Partial<ShownView> = {}): ShownView {
     blocked: null,
     heldBack: null,
     refusal: null,
+    waits: false,
     unconfirmed: false,
     silent: false,
     ...change,

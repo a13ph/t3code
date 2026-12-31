@@ -2145,7 +2145,8 @@ export function useComposerSend(input: ComposerSendInput) {
         return notSent(m(msg("This thread is no longer open here.")));
       const blocked = blockNow();
       if (blocked !== null) return notSent(blocked);
-      if (activeEnvironmentUnavailable) return notSent(m(msg("This thread is not connected.")));
+      if (activeEnvironmentUnavailable)
+        return { ...notSent(m(msg("This thread is not connected."))), offline: true };
       if (context.shownPendingApprovalIds.length > 0)
         return notSent(m(msg("Decide on the approval first.")));
       if (activePendingUserInput || context.answeringPendingUserInput)

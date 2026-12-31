@@ -3214,9 +3214,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     open: openDraftRoute,
     // The typed draft and its attachments stay out of a spoken message, so they never block it.
     submit: async (turn, current) => {
+      if (environmentUnavailable !== null)
+        return { kind: "not-sent", reason: gt`This thread is not connected.`, offline: true };
       const reason =
         externalSendDisabledReason ??
-        (environmentUnavailable !== null ? gt`This thread is not connected.` : null) ??
         (noProviderAvailable ? gt`This provider is not available on this environment.` : null) ??
         turnBlockReason ??
         (detectPastedSecrets(turn.text) !== null
@@ -3227,6 +3228,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return { kind: "not-sent", reason: gt`This thread is no longer open here.` };
       return sendVoiceTurn(voiceModeThreadRef, turn, current);
     },
+    connected: environmentUnavailable === null,
     embedded: backgroundThread,
     terminalOpen,
   });

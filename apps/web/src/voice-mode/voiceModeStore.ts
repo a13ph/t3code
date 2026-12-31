@@ -53,8 +53,14 @@ export type VoiceTurn = {
 
 export type VoiceSendOutcome =
   | { readonly kind: "sent" }
-  /** `answered` when the server refused it; otherwise nothing left this client. */
-  | { readonly kind: "not-sent"; readonly reason: string; readonly answered?: boolean }
+  | {
+      readonly kind: "not-sent";
+      readonly reason: string;
+      /** The server refused it; otherwise nothing left this client. */
+      readonly answered?: boolean;
+      /** Only the connection was missing. */
+      readonly offline?: boolean;
+    }
   | { readonly kind: "unknown" };
 
 export type VoiceModeHost = {
@@ -73,7 +79,7 @@ export type VoiceBlock = "approval" | "input" | "working" | "offline";
 
 /** Why spoken words wait for the user instead of sending themselves. */
 export type VoiceHoldBack =
-  | VoiceBlock
+  | Exclude<VoiceBlock, "offline">
   | "turn"
   | "left"
   | "retries"
@@ -92,6 +98,8 @@ type Take = {
   interrupted: boolean;
   heldBack: VoiceHoldBack | null;
   refusal: string | null;
+  /** Only the connection is missing, and the words go once it is back. */
+  waits: boolean;
   /** Kept while an outcome is unknown: the server answers a repeated command from its receipt. */
   ids: { readonly messageId: MessageId; readonly commandId: CommandId } | null;
   unconfirmed: boolean;
@@ -122,6 +130,7 @@ export type VoiceModeView =
       blocked: VoiceBlock | null;
       heldBack: VoiceHoldBack | null;
       refusal: string | null;
+      waits: boolean;
       unconfirmed: boolean;
       /** The kept recording held no speech. */
       silent: boolean;
@@ -235,6 +244,7 @@ function publish() {
         blocked,
         heldBack: take?.heldBack ?? null,
         refusal: take?.refusal ?? null,
+        waits: take?.waits ?? false,
         unconfirmed: take?.unconfirmed ?? false,
         silent: take !== undefined && isSilent(take),
       });
@@ -534,11 +544,13 @@ async function submit(live: Active, take: Take) {
   if (active !== live || take.phase !== "draft" || !take.draft.text) return;
   const block = blockOf(live.host.threadRef);
   if (block) {
-    take.heldBack ??= block;
+    if (block === "offline") take.waits = true;
+    else take.heldBack ??= block;
     publish();
     return;
   }
   take.phase = "sending";
+  take.waits = false;
   take.interrupted = false;
   take.heldBack = null;
   take.refusal = null;
@@ -559,6 +571,7 @@ async function submit(live: Active, take: Take) {
     if (outcome.kind === "unknown") take.unconfirmed = true;
     else {
       take.refusal = outcome.reason;
+      take.waits = outcome.offline === true && !take.interrupted;
       // An earlier try may still have arrived, and only the server's answer says it did not.
       if (outcome.answered || !take.unconfirmed) {
         take.ids = null;
@@ -571,11 +584,22 @@ async function submit(live: Active, take: Take) {
   publish();
 }
 
+/** The connection is back, so words that only waited for it go out. */
+export function sendWaitingVoice(ref: ScopedThreadRef) {
+  const live = current(ref);
+  const take = live && takes.get(live.key);
+  if (live && take?.waits) void submit(live, take);
+}
+
 function interrupt(live: Active, reason: VoiceHoldBack) {
   const take = takes.get(live.key);
   if (!take) return;
   take.interrupted = true;
   take.heldBack ??= reason;
+  if (take.waits) {
+    take.waits = false;
+    take.refusal = null;
+  }
   take.draft.interrupt();
   if (take.session.ownerKey !== take.target.ownerKey) return;
   if (take.session.state.phase === "preparing" && take.phase === "preparing") {
@@ -656,6 +680,7 @@ export function pressVoiceMode(ref: ScopedThreadRef, owner: Window = window): sy
     interrupted: false,
     heldBack: null,
     refusal: null,
+    waits: false,
     ids: null,
     unconfirmed: false,
     notice: null,
@@ -730,7 +755,7 @@ export function releaseVoiceMode(ref: ScopedThreadRef, press: symbol) {
   const block = blockOf(ref);
   const { phase } = take.session.state;
   if (phase === "preparing") interrupt(live, "stopped");
-  else if (block) interrupt(live, block);
+  else if (block && block !== "offline") interrupt(live, block);
   // A recording that reached its time limit is being transcribed already.
   else if (phase === "recording") void take.session.stop();
 }
@@ -799,7 +824,7 @@ export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
     const block = blockOf(ref);
     // A connection that went away says nothing about the thread.
     if (now) {
-      if (block) interrupt(live, block === "working" ? "turn" : block);
+      if (block && block !== "offline") interrupt(live, block === "working" ? "turn" : block);
       else if (
         previous &&
         (now.latestRun?.runId !== previous.latestRun?.runId ||
@@ -811,6 +836,7 @@ export function enableVoiceMode(ref: ScopedThreadRef, owner: Window = window) {
     }
     // Only the sound gives way to a decision; an answer still to come is waited for.
     if ((block === "approval" || block === "input") && live.reading) stopReply(live);
+    if (!block) sendWaitingVoice(ref);
     publish();
   };
   const blur = () => interruptHeld(live, "window");
