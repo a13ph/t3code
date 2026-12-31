@@ -60,6 +60,8 @@ export const ServerProviderUsageLimits = Schema.Struct({
   resetCredits: Schema.optional(ServerProviderResetCredits),
   /** Null when the source knows that no reset is announced; absent when it cannot tell. */
   announcedReset: Schema.optional(Schema.NullOr(AnnouncedUsageReset)),
+  /** This user's part of the weekly use, when a hub knows that others use the same sign-in. */
+  ownShare: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
   externalUsage: Schema.optional(
     Schema.Struct({
       label: TrimmedNonEmptyString,

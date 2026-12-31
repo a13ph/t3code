@@ -177,6 +177,8 @@ export const UsageQuotaWeek = Schema.Struct({
   accountKey: TrimmedNonEmptyString,
   resetsAt: Schema.String,
   usedPercent: Schema.Number,
+  /** This user's part of `usedPercent`, from 0 to 1, with its own time: most readings lack it. */
+  ownShare: Schema.optional(Schema.Struct({ share: Schema.Number, readAt: Schema.String })),
   monthlyPriceUsd: Schema.Number,
   /** When the meter last showed it; absent for a week known to be complete. */
   observedAt: Schema.optional(Schema.String),

@@ -8,7 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { isSameQuotaWeek } from "@t3tools/shared/usageQuota";
+import { isSameQuotaWeek, newestOwnShare } from "@t3tools/shared/usageQuota";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -117,6 +117,14 @@ export function recordReadings(
       accountKey,
       resetsAt,
       usedPercent: window.usedPercent,
+      ...(reading.usageLimits.ownShare === undefined
+        ? {}
+        : {
+            ownShare: {
+              share: reading.usageLimits.ownShare,
+              readAt: reading.usageLimits.checkedAt,
+            },
+          }),
       monthlyPriceUsd,
       observedAt: reading.usageLimits.checkedAt,
     };
@@ -131,13 +139,19 @@ export function recordReadings(
       previous.monthlyPriceUsd === monthlyPriceUsd
         ? Math.max(previous.usedPercent, read.usedPercent)
         : read.usedPercent;
+    // Only a hub knows the part, and the provider's own reading of the week comes without it.
+    const ownShare = newestOwnShare(previous, read);
     const isLater =
-      previous.observedAt !== undefined &&
-      Date.parse(reading.usageLimits.checkedAt) >=
-        Date.parse(previous.observedAt) + OBSERVED_STEP_MS;
+      (previous.observedAt !== undefined &&
+        Date.parse(reading.usageLimits.checkedAt) >=
+          Date.parse(previous.observedAt) + OBSERVED_STEP_MS) ||
+      (previous.ownShare !== undefined &&
+        ownShare !== undefined &&
+        Date.parse(ownShare.readAt) >= Date.parse(previous.ownShare.readAt) + OBSERVED_STEP_MS);
     if (
       !isLater &&
       previous.usedPercent === usedPercent &&
+      previous.ownShare?.share === ownShare?.share &&
       previous.monthlyPriceUsd === monthlyPriceUsd
     ) {
       continue;
@@ -145,6 +159,7 @@ export function recordReadings(
     next[index] = {
       ...previous,
       usedPercent,
+      ...(ownShare === undefined ? {} : { ownShare }),
       monthlyPriceUsd,
       ...(previous.observedAt === undefined ? {} : { observedAt: read.observedAt }),
     };

@@ -282,6 +282,28 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
+  it.effect.each([
+    [0.25, 0.25],
+    [0, 0],
+    [1.5, undefined],
+    ["a quarter", undefined],
+    [null, undefined],
+    [undefined, undefined],
+  ] as const)("reads this user's part of a shared sign-in: %j", ([own_share, expected]) =>
+    Effect.gen(function* () {
+      const test = fixture({
+        upstream: () => ({
+          status: 200,
+          body: { rate_limit: { primary_window: { used_percent: 12 } }, own_share },
+        }),
+      });
+      const api = yield* test.api;
+      const { accounts: result } = yield* api.readAccounts(config);
+      expect(result[0]?.usageLimits.windows[0]?.usedPercent).toBe(12);
+      expect(result[0]?.usageLimits.ownShare).toBe(expected);
+    }),
+  );
+
   it.effect("isolates a failed account and never publishes upstream error bodies", () =>
     Effect.gen(function* () {
       const test = fixture({

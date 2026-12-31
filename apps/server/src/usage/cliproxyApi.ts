@@ -74,9 +74,13 @@ const CodexUsage = Schema.Struct({
       secondary_window: Schema.optional(Schema.NullOr(CodexWindow)),
     }),
   ),
-  // Not part of OpenAI's reply: a hub may add it. Decoded apart, so a bad one costs no bars.
+  // Not part of OpenAI's reply: a hub may add them. Decoded apart, so a bad one costs no bars.
   announced_reset: Schema.optional(Schema.Unknown),
+  own_share: Schema.optional(Schema.Unknown),
 });
+const decodeOwnShare = Schema.decodeUnknownOption(
+  Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+);
 const CodexAnnouncedReset = Schema.NullOr(
   Schema.Struct({
     text: Schema.optional(Schema.NullOr(Schema.String)),
@@ -354,6 +358,7 @@ const CODEX_HUB: HubProvider = {
         : null;
     const next = available?.[0];
     const announcedReset = codexAnnouncedReset(usage.announced_reset);
+    const ownShare = Option.getOrUndefined(decodeOwnShare(usage.own_share));
     const planType =
       usage.plan_type ?? account.id_token?.plan_type ?? account.id_token?.chatgpt_plan_type;
     return {
@@ -369,6 +374,7 @@ const CODEX_HUB: HubProvider = {
           },
         }),
         ...(announcedReset === undefined ? {} : { announcedReset }),
+        ...(ownShare === undefined ? {} : { ownShare }),
         ...(available
           ? {
               resetCredits: {

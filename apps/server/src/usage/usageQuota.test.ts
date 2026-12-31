@@ -63,6 +63,27 @@ describe("subscription meter history", () => {
     expect(later.map((week) => week.observedAt)).toEqual(["2026-08-08T01:00:00.000Z"]);
   });
 
+  it("keeps the newest part of a shared sign-in, and keeps it through a read without one", () => {
+    const resetsAt = "2026-08-10T16:00:00.000Z";
+    const own = (share: number, checkedAt: string) => {
+      const read = reading(40, resetsAt, checkedAt);
+      return { ...read, usageLimits: { ...read.usageLimits, ownShare: share } };
+    };
+    const newest = { share: 0.2, readAt: "2026-08-08T01:00:00.000Z" };
+    const first = recordReadings([], [own(0.9, "2026-08-08T00:00:00.000Z")]);
+    const later = recordReadings(first, [own(0.2, newest.readAt)]);
+    expect(later.map((week) => week.ownShare)).toEqual([newest]);
+
+    const without = recordReadings(later, [reading(41, resetsAt, "2026-08-10T15:29:59.000Z")]);
+    expect(without.map((week) => [week.usedPercent, week.ownShare])).toEqual([[41, newest]]);
+    // A reading that arrives late is not news.
+    expect(recordReadings(without, [own(0.9, "2026-08-08T00:00:00.000Z")])).toBe(without);
+    // The same part again is newer, though the meter itself was read only just now.
+    const again = recordReadings(without, [own(0.2, "2026-08-10T15:30:01.000Z")]);
+    expect(again[0]?.ownShare).toEqual({ share: 0.2, readAt: "2026-08-10T15:30:01.000Z" });
+    expect(recordReadings([], [reading(40, resetsAt)])[0]).not.toHaveProperty("ownShare");
+  });
+
   it("starts the week's share again when the plan changes, since the meter is rescaled", () => {
     const resetsAt = "2026-08-10T16:00:00.000Z";
     const small = reading(80, resetsAt, undefined, "Claude Max 5x Subscription");

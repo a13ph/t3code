@@ -35,6 +35,11 @@ export function isSameQuotaWeek(a: UsageQuotaWeek, b: UsageQuotaWeek): boolean {
   );
 }
 
+export function newestOwnShare(a: UsageQuotaWeek, b: UsageQuotaWeek): UsageQuotaWeek["ownShare"] {
+  if (a.ownShare === undefined || b.ownShare === undefined) return a.ownShare ?? b.ownShare;
+  return Date.parse(a.ownShare.readAt) > Date.parse(b.ownShare.readAt) ? a.ownShare : b.ownShare;
+}
+
 /** Servers read one meter at different times; it only climbs within a week, unless the plan changes. */
 function joinWeeks(weeks: readonly UsageQuotaWeek[]): readonly UsageQuotaWeek[] {
   const joined: UsageQuotaWeek[] = [];
@@ -51,7 +56,9 @@ function joinWeeks(weeks: readonly UsageQuotaWeek[]): readonly UsageQuotaWeek[] 
         ? week.usedPercent > other.usedPercent
         : Date.parse(week.observedAt ?? "") > Date.parse(other.observedAt ?? "");
     const top = isTop ? week : other;
-    const { observedAt: _, ...read } = top;
+    const ownShare = newestOwnShare(other, week);
+    const { observedAt: _, ...rest } = top;
+    const read = { ...rest, ...(ownShare === undefined ? {} : { ownShare }) };
     joined[index] =
       week.observedAt === undefined || other.observedAt === undefined
         ? read
@@ -113,7 +120,8 @@ export function subscriptionRates({
     // A week cut short was paid for only as long as it ran.
     const weekUsd = (week.monthlyPriceUsd / WEEKS_PER_MONTH) * ((endMs - startMs) / WEEK_MS);
     const weekApiUsd = inWeek.reduce((sum, [, cost]) => sum + cost, 0);
-    const factor = Math.min((weekUsd * (week.usedPercent / 100)) / apiUsd, weekUsd / weekApiUsd);
+    const usedShare = (week.usedPercent / 100) * (week.ownShare?.share ?? 1);
+    const factor = Math.min((weekUsd * usedShare) / apiUsd, weekUsd / weekApiUsd);
     // Usage does not name its account, so with two of them the split between them is unknown.
     const estimated =
       stale ||
@@ -140,8 +148,9 @@ export function subscriptionRates({
       paidUsd += usd;
       apiUsd += days.get(day) ?? 0;
     }
-    // Without use in a recorded week there is no rate yet, only the plan's price.
-    const average = apiUsd > 0 ? paidUsd / apiUsd : 1;
+    // Without use in a recorded week there is no rate yet, only the plan's price. Nor is there one
+    // while a hub has not counted this user's first calls of the week and sends a part of 0.
+    const average = paidUsd > 0 ? paidUsd / apiUsd : 1;
 
     const recorded = joined
       .filter((week) => week.provider === provider)

@@ -440,6 +440,54 @@ describe("mergeUsage", () => {
       expect(merged.planCost?.unconvertedUsd).toBe(0);
     });
 
+    it("charges only this user's part of a sign-in that others use too", () => {
+      const observedAt = "2026-08-10T00:00:00.000Z";
+      const own = (share: number, readAt: string) => ({ ownShare: { share, readAt } });
+      const servers = [
+        server("no hub", [], [{ ...week, usedPercent: 49, observedAt }]),
+        // Its meter was read last and is the highest, but its hub stopped sending the part early on.
+        server(
+          "one",
+          [on("2026-08-07"), on("2026-09-07", 1)],
+          [{ ...week, observedAt, ...own(0.9, "2026-08-05T00:00:00.000Z") }],
+        ),
+        server(
+          "two",
+          [],
+          [
+            {
+              ...week,
+              usedPercent: 49,
+              observedAt: "2026-08-08T00:00:00.000Z",
+              ...own(0.1, "2026-08-08T00:00:00.000Z"),
+            },
+          ],
+        ),
+      ];
+      for (const order of [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+      ]) {
+        const merged = mergeUsage(
+          order.map((index) => servers[index]!),
+          USAGE_CONTRACT_VERSION,
+        );
+        expect(merged.costUsd).toBeCloseTo(paid * 0.1 * 1.01);
+      }
+
+      // A hub that has not counted the week's first calls says 0, which is no price for older days.
+      const early = server(
+        "one",
+        [on("2026-08-07"), on("2026-09-07")],
+        [{ ...week, observedAt, ...own(0, observedAt) }],
+      );
+      expect(mergeUsage([early], USAGE_CONTRACT_VERSION).costUsd).toBeCloseTo(paid * 2);
+    });
+
     it("gives one server or one day its part of the week, not all of it", () => {
       const plan = {
         environments: [
