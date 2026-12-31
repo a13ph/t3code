@@ -1752,7 +1752,7 @@ function OpenCommandPaletteDialog(props: {
       kind: "action",
       value: "voice-mode",
       title: voiceModeOn ? gt`End voice mode` : gt`Start voice mode`,
-      searchTerms: ["voice", "talk", "speak", "listen", "hands-free", "conversation"],
+      searchTerms: ["voice", "talk", "speak", "hold", "conversation"],
       icon: <AudioLinesIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "composer.voiceMode",
       run: async () => {

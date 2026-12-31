@@ -419,17 +419,6 @@ export class VoiceInputSession {
     return true;
   }
 
-  /** Withdraw just this send, keeping transcription and any later manual Send intact. */
-  bindSubmissionWithdrawal(ownerKey: string): (() => void) | null {
-    const pending = this.pendingSubmission;
-    if (!pending || pending.ownerKey !== ownerKey) return null;
-    return () => {
-      if (this.pendingSubmission !== pending) return;
-      this.pendingSubmission = null;
-      this.publish({ ...this.snapshot, sendPending: false });
-    };
-  }
-
   stop(): Promise<void> {
     return this.controller.stop();
   }
@@ -514,7 +503,7 @@ function findSession(key: SessionKey): VoiceInputSession | null {
 }
 
 /** Every holder of a destination shares one session; the last release disposes it. */
-function retainVoiceInputSession(session: VoiceInputSession): () => void {
+export function retainVoiceInputSession(session: VoiceInputSession): () => void {
   sessions.set(session, (sessions.get(session) ?? 0) + 1);
   for (const listener of registryListeners) listener();
   let released = false;

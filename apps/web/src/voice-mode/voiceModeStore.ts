@@ -1,205 +1,107 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { scopedThreadKey as hostKey } from "@t3tools/client-runtime/environment";
 import {
-  transitionVoiceMode,
-  VOICE_MODE_OFF,
-  voiceModeNeedsClock,
-  voiceModeView,
-  type VoiceModeDictation,
-  type VoiceModeEffect,
-  type VoiceModeEvent,
-  type VoiceModeNotice,
-  type VoiceModeState,
-  type VoiceModeTurn,
-  type VoiceModeView,
-} from "@t3tools/client-runtime/voice-mode";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ReadAloudSettings, ScopedThreadRef } from "@t3tools/contracts";
+  voiceInputHoldsMicrophone,
+  voiceRetryReleasesSend,
+} from "@t3tools/client-runtime/voice-input";
+import { VoiceDraft } from "@t3tools/client-runtime/voice-mode";
+import type { MessageId, ReadAloudSettings, ScopedThreadRef } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { getMessages, msg } from "gt-react";
 
+import { toastManager } from "../components/ui/toast";
 import { getClientSettings } from "../hooks/useSettings";
+import { newMessageId } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readAloudController } from "../speech/readAloud";
-import type { VoiceInputSession } from "../speech/voiceInputSession";
+import {
+  presentVoiceOwner,
+  retainVoiceInputSession,
+  type VoiceInputSession,
+  type VoiceInputTarget,
+  type VoiceRecordingContext,
+} from "../speech/voiceInputSession";
 import { environmentThreadDetails, environmentThreadShells } from "../state/threads";
-import { toastManager } from "../components/ui/toast";
 
-/** The thread composer that voice mode listens and sends through. */
 export type VoiceModeHost = {
   readonly threadRef: ScopedThreadRef;
-  /** The dictation owner key of the composer's draft, read when a recording starts. */
-  readonly ownerKey: () => string;
-  /** The session the composer records with, once it has a transcription destination. */
-  readonly session: () => VoiceInputSession | null;
-  /** The microphone button: records, or shows the setup that recording needs. */
-  readonly startDictation: () => Promise<void>;
-  /** Send while recording: the transcript is sent once dictation finishes it. */
-  readonly submit: () => void;
-  readonly cancelDictation: () => void;
-  readonly openVoiceSettings: (section: "transcription" | "read-aloud") => void;
+  readonly view: Window;
+  readonly source: () => { session: VoiceInputSession; context: VoiceRecordingContext } | null;
+  readonly submit: (text: string, id: MessageId, current: () => boolean) => Promise<boolean>;
+  readonly openVoiceSettings: () => void;
 };
 
-const TICK_MS = 250;
-// The completed run's reply can reach the thread detail a moment after its status.
+type Take = {
+  press: symbol;
+  interrupted: boolean;
+  draft: VoiceDraft;
+  session: VoiceInputSession;
+  target: VoiceInputTarget;
+  phase: "preparing" | "recording" | "transcribing" | "retry" | "draft" | "sending";
+  cleanup: () => void;
+};
+
+type Active = {
+  host: VoiceModeHost;
+  key: string;
+  close: () => void;
+  reply: AbortController | null;
+  reading: string | null;
+};
+
+export type VoiceModeView =
+  | { phase: "off" }
+  | { threadKey: string; phase: "paused"; reason: "approval" | "input" }
+  | { threadKey: string; phase: "ready" | "working" | "speaking" | Take["phase"]; text: string };
+
 const REPLY_WAIT_MS = 10_000;
-// Browsers fill the system voice list shortly after load, not on the first call.
 const VOICES_WAIT_MS = 1_500;
-
-// A thread can be open in two composers at once, such as a side chat and the main view.
 const hosts = new Map<string, ReadonlyArray<VoiceModeHost>>();
-const hostKey = scopedThreadKey;
-
-let state: VoiceModeState = VOICE_MODE_OFF;
-let view: VoiceModeView = { phase: "off" };
-let host: VoiceModeHost | null = null;
 const listeners = new Set<() => void>();
-let releaseWatchers: (() => void) | null = null;
-let releaseDictation: (() => void) | null = null;
-let clock: ReturnType<typeof setInterval> | null = null;
-let lastDictation: VoiceModeDictation | null = null;
-let withdrawAutomaticSend: (() => void) | null = null;
-// The recording voice mode follows, which the composer stops owning once it shows another thread.
-let followed: { readonly session: VoiceInputSession; readonly ownerKey: string } | null = null;
-// The draft voice mode last started a recording for, known before that recording has a session.
-let listeningOwner: string | null = null;
+// Interrupted drafts stay in the originating tab until explicitly sent or discarded.
+const takes = new Map<string, Take>();
+let active: Active | null = null;
+let view: VoiceModeView = { phase: "off" };
 
-/** The composer now mounted for `started`'s thread; a second composer for it replaces the first. */
-function liveHost(started: VoiceModeHost): VoiceModeHost | null {
-  return host && hostKey(host.threadRef) === hostKey(started.threadRef) ? host : null;
+function current(ref: ScopedThreadRef) {
+  return active?.key === hostKey(ref) ? active : null;
 }
 
-function sameView(a: VoiceModeView, b: VoiceModeView) {
-  return (
-    a.phase === b.phase &&
-    (a.phase === "off" || (b.phase !== "off" && a.threadKey === b.threadKey)) &&
-    (a.phase !== "paused" || (b.phase === "paused" && a.reason === b.reason))
+function readShell(ref: ScopedThreadRef) {
+  return appAtomRegistry.get(environmentThreadShells.quietThreadShellAtom(ref));
+}
+
+function blocked(ref: ScopedThreadRef) {
+  const shell = readShell(ref);
+  if (!shell || shell.hasPendingApprovals || shell.hasPendingUserInput) return true;
+  return ["preparing", "queued", "starting", "running", "waiting"].includes(
+    shell.latestRun?.status ?? "",
   );
 }
 
-function dispatch(event: VoiceModeEvent) {
-  const current = host;
-  const transition = transitionVoiceMode(state, event);
-  state = transition.state;
-  if (state.phase !== "sending" && withdrawAutomaticSend) {
-    const withdraw = withdrawAutomaticSend;
-    withdrawAutomaticSend = null;
-    withdraw();
+function publish() {
+  const live = active;
+  if (!live) view = { phase: "off" };
+  else {
+    const {
+      key: threadKey,
+      host: { threadRef },
+    } = live;
+    const shell = readShell(threadRef);
+    const take = takes.get(threadKey);
+    if (shell?.hasPendingApprovals || shell?.hasPendingUserInput) {
+      view = {
+        threadKey,
+        phase: "paused",
+        reason: shell.hasPendingApprovals ? "approval" : "input",
+      };
+    } else {
+      const phase =
+        take?.phase ??
+        (live.reading ? "speaking" : live.reply || blocked(threadRef) ? "working" : "ready");
+      view = { threadKey, phase, text: take?.draft.text ?? "" };
+    }
   }
-  if (state.phase !== "working" || !state.settled) {
-    pendingReply?.abort();
-    pendingReply = null;
-  }
-  syncClock();
-  const next = voiceModeView(state);
-  if (!sameView(view, next)) {
-    view = next;
-    for (const listener of listeners) listener();
-  }
-  // Effects of the step that ended voice mode, such as releasing the microphone, still run.
-  if (current) for (const effect of transition.effects) runEffect(effect, current);
-  if (state.phase === "off" && host === current) stopWatching();
-}
-
-function syncClock() {
-  const needs = voiceModeNeedsClock(state);
-  if (needs && clock === null)
-    clock = setInterval(() => dispatch({ type: "tick", at: Date.now() }), TICK_MS);
-  else if (!needs && clock !== null) {
-    clearInterval(clock);
-    clock = null;
-  }
-}
-
-function turnOf(shell: EnvironmentThreadShell | null): VoiceModeTurn {
-  return {
-    runId: shell?.latestRun?.runId ?? null,
-    status: shell?.latestRun?.status ?? null,
-    request: shell?.hasPendingApprovals ? "approval" : shell?.hasPendingUserInput ? "input" : null,
-  };
-}
-
-function readDictation(session: VoiceInputSession, ownerKey: string): VoiceModeDictation {
-  const snapshot = session.getSnapshot();
-  const owned = snapshot.target?.ownerKey === ownerKey;
-  return {
-    phase: owned ? snapshot.state.phase : "idle",
-    errorCode: owned ? (snapshot.state.errorCode ?? null) : null,
-    sendQueued: owned && snapshot.sendPending,
-  };
-}
-
-function followDictation(session: VoiceInputSession, ownerKey: string) {
-  releaseDictation?.();
-  followed = { session, ownerKey };
-  lastDictation = readDictation(session, ownerKey);
-  const onSnapshot = () => {
-    const dictation = readDictation(session, ownerKey);
-    if (
-      lastDictation?.phase === dictation.phase &&
-      lastDictation.errorCode === dictation.errorCode &&
-      lastDictation.sendQueued === dictation.sendQueued
-    )
-      return;
-    lastDictation = dictation;
-    dispatch({ type: "dictation", at: Date.now(), dictation });
-  };
-  // Levels arrive about 20 times a second; they reach only the machine, never a React render.
-  const onLevel = () => {
-    if (state.phase !== "listening") return;
-    const preview = session.getActivity().preview;
-    // The session publishes its activity after this listener runs; the history already has the level.
-    const levels = session.getLevelHistory();
-    dispatch({
-      type: "sample",
-      at: Date.now(),
-      level: levels[levels.length - 1] ?? 0,
-      previewLength: preview ? preview.committed.length + preview.tentative.length : 0,
-    });
-  };
-  const offSnapshot = session.subscribe(onSnapshot);
-  const offLevel = session.subscribeLevel(onLevel);
-  releaseDictation = () => {
-    offSnapshot();
-    offLevel();
-  };
-}
-
-function stopWatching() {
-  releaseWatchers?.();
-  releaseWatchers = null;
-  releaseDictation?.();
-  releaseDictation = null;
-  lastDictation = null;
-  followed = null;
-  listeningOwner = null;
-  host = null;
-}
-
-function startWatching(current: VoiceModeHost) {
-  host = current;
-  const shellAtom = environmentThreadShells.quietThreadShellAtom(current.threadRef);
-  const offShell = appAtomRegistry.subscribe(shellAtom, (shell) =>
-    dispatch({ type: "turn", at: Date.now(), turn: turnOf(shell) }),
-  );
-  // A reading restarted from a clicked word or a new speed passes through idle within one task,
-  // so the state is read once that task has settled.
-  let readingQueued = false;
-  const offReading = readAloudController.subscribe(() => {
-    if (readingQueued) return;
-    readingQueued = true;
-    queueMicrotask(() => {
-      readingQueued = false;
-      if (liveHost(current))
-        dispatch({ type: "reading", at: Date.now(), reading: readAloudController.getSnapshot() });
-    });
-  });
-  // Closing or reloading the tab ends voice mode, which releases the microphone.
-  const onPageHide = () => disableVoiceMode(current.threadRef);
-  window.addEventListener("pagehide", onPageHide);
-  releaseWatchers = () => {
-    offShell();
-    offReading();
-    window.removeEventListener("pagehide", onPageHide);
-  };
+  for (const listener of listeners) listener();
 }
 
 /** Only explicitly final messages are eligible for automatic playback. */
@@ -263,230 +165,342 @@ async function readingSettings(signal: AbortSignal): Promise<ReadAloudSettings |
   return (await systemVoicesReady(signal)) ? { ...settings, provider: "system", voice: "" } : null;
 }
 
-let pendingReply: AbortController | null = null;
-let speakSettings: ReadAloudSettings | null = null;
-
-async function resolveReply(current: VoiceModeHost, runId: string) {
-  pendingReply?.abort();
-  const lookup = new AbortController();
-  pendingReply = lookup;
-  const [reply, settings] = await Promise.all([
-    waitForReply(current.threadRef, runId, lookup.signal),
-    readingSettings(lookup.signal),
-  ]);
-  if (lookup.signal.aborted || !liveHost(current)) return;
-  pendingReply = null;
-  speakSettings = settings;
-  dispatch({
-    type: "reply",
-    at: Date.now(),
-    runId,
-    // The timeline's Read Aloud id, so its highlight and the reading bar follow this reading.
-    reply: reply
-      ? { readId: `${hostKey(current.threadRef)}:${reply.messageId}`, markdown: reply.text }
-      : null,
-    voice: settings !== null,
-  });
-}
-
-async function showNotice(notice: VoiceModeNotice, current: VoiceModeHost | null) {
-  const m = await getMessages();
-  switch (notice.kind) {
-    case "silence":
-      toastManager.add({
-        type: "info",
-        title: m(msg("Voice mode turned off")),
-        description: m(msg("Nothing was heard for 2 minutes.")),
-      });
-      return;
-    case "unconfirmed":
-      toastManager.add({
-        type: "warning",
-        title: m(msg("Voice mode turned off")),
-        description: m(msg("Delivery is unconfirmed. The original message may still arrive.")),
-      });
-      return;
-    case "not-sent":
-      toastManager.add({
-        type: "warning",
-        title: m(msg("Voice mode turned off")),
-        description: m(msg("Your message was not sent. It may still be in the composer.")),
-      });
-      return;
-    case "read-error":
-      toastManager.add({
-        type: "error",
-        title: m(msg("Could not read aloud")),
-        ...(notice.message ? { description: notice.message } : {}),
-      });
-      return;
-    case "no-voice":
-      toastManager.add({
-        type: "warning",
-        title: m(msg("Replies cannot be read aloud")),
-        description: m(
-          msg("Choose a voice in Settings → Voice. Voice mode keeps listening and sending."),
-        ),
-        timeout: 10_000,
-        ...(current
-          ? {
-              actionProps: {
-                children: m(msg("Voice settings")),
-                onClick: () => current.openVoiceSettings("read-aloud"),
-              },
-            }
-          : {}),
-      });
-      return;
+function stopReply(live: Active) {
+  live.reply?.abort();
+  live.reply = null;
+  if (live.reading !== null) {
+    const id = live.reading;
+    live.reading = null;
+    const reading = readAloudController.getSnapshot();
+    if (reading.id === id || reading.id === null) readAloudController.stop();
   }
 }
 
-function runEffect(effect: VoiceModeEffect, current: VoiceModeHost) {
-  switch (effect.type) {
-    case "start-listening": {
-      // A reply already being read keeps the microphone closed until the reading ends.
-      const reading = readAloudController.getSnapshot();
-      if (reading.status === "loading" || reading.status === "playing") {
-        dispatch({ type: "reading", at: Date.now(), reading });
-        return;
-      }
-      const session = current.session();
-      listeningOwner = current.ownerKey();
-      if (session) followDictation(session, listeningOwner);
-      void current.startDictation().finally(() => {
-        const live = liveHost(current);
-        if (!live) return;
-        const latest = live.session();
-        if (latest && latest !== session) followDictation(latest, live.ownerKey());
-        dispatch({
-          type: "listen-settled",
-          at: Date.now(),
-          attempt: effect.attempt,
-          dictation: latest
-            ? readDictation(latest, live.ownerKey())
-            : { phase: "idle", errorCode: null, sendQueued: false },
-        });
-      });
+// Match the locally dispatched message, never the latest run of the thread.
+function watchReply(live: Active, id: MessageId) {
+  const ref = live.host.threadRef;
+  const controller = new AbortController();
+  const { signal } = controller;
+  live.reply = controller;
+  const atom = environmentThreadDetails.stateAtom(ref);
+  const check = () => {
+    const thread = Option.getOrNull(appAtomRegistry.get(atom).data);
+    const run = thread?.runs.find((candidate) => candidate.userMessageId === id);
+    if (!run || signal.aborted) return;
+    clearTimeout(timer);
+    if (["preparing", "queued", "starting", "running", "waiting"].includes(run.status)) return;
+    unsubscribe();
+    if (run.status !== "completed") {
+      stopReply(live);
+      publish();
       return;
     }
-    case "submit": {
-      const recording = followed;
-      if (!recording || recording.ownerKey !== current.ownerKey()) return;
-      current.submit();
-      withdrawAutomaticSend = recording.session.bindSubmissionWithdrawal(recording.ownerKey);
-      return;
-    }
-    case "cancel-listening": {
-      // A first recording gets its session while it starts, after there was one to follow.
-      const session = followed?.session ?? current.session();
-      const owner = followed?.ownerKey ?? listeningOwner;
-      if (session && owner !== null && session.ownerKey === owner) session.cancel();
-      // Also drops a start still waiting on setup, which would record after voice mode ended.
-      // A composer that shows another thread by now keeps that thread's own dictation.
-      if (owner === null || current.ownerKey() === owner) current.cancelDictation();
-      return;
-    }
-    case "find-reply":
-      void resolveReply(current, effect.runId);
-      return;
-    case "speak": {
-      const settings = speakSettings;
-      if (!settings) return;
-      // A recording begun by hand is not read over; the machine takes it as the next utterance.
-      const session = current.session();
-      if (session) {
-        listeningOwner = current.ownerKey();
-        followDictation(session, listeningOwner);
-        const dictation = readDictation(session, listeningOwner);
-        if (dictation.phase === "preparing" || dictation.phase === "recording") {
-          dispatch({ type: "dictation", at: Date.now(), dictation });
+    void Promise.all([waitForReply(ref, run.id, signal), readingSettings(signal)]).then(
+      async ([reply, settings]) => {
+        if (signal.aborted || active !== live) return;
+        live.reply = null;
+        const reading = readAloudController.getSnapshot();
+        if (
+          !reply ||
+          !settings ||
+          blocked(ref) ||
+          reading.status !== "idle" ||
+          live.host.source()?.session.state.phase !== "idle"
+        ) {
+          publish();
           return;
         }
-      }
-      void readAloudController.start(effect.readId, effect.markdown, settings).then(() => {
-        if (liveHost(current))
-          dispatch({
-            type: "speak-settled",
-            at: Date.now(),
-            readId: effect.readId,
-            reading: readAloudController.getSnapshot(),
-          });
-      });
-      return;
-    }
-    case "stop-speaking":
-      // Also cancels a reading still loading its words, which reports idle until it starts.
-      readAloudController.stop();
-      return;
-    case "notice":
-      void showNotice(effect.notice, current);
-      return;
-  }
+        const readId = live.key + ":" + reply.messageId;
+        live.reading = readId;
+        publish();
+        try {
+          await readAloudController.start(readId, reply.text, settings);
+        } finally {
+          syncReading(live);
+        }
+      },
+    );
+  };
+  const unsubscribe = appAtomRegistry.subscribe(atom, check);
+  const timer = setTimeout(() => {
+    stopReply(live);
+    publish();
+  }, 15_000);
+  signal.addEventListener(
+    "abort",
+    () => {
+      clearTimeout(timer);
+      unsubscribe();
+    },
+    { once: true },
+  );
+  check();
 }
 
-/** The thread composer offers voice mode while it is mounted. */
-export function registerVoiceModeHost(next: VoiceModeHost): () => void {
+function syncReading(live: Active) {
+  if (active !== live) return;
+  const reading = readAloudController.getSnapshot();
+  if (
+    live.reading &&
+    (reading.id !== live.reading || reading.status === "idle" || reading.status === "error")
+  ) {
+    live.reading = null;
+    publish();
+  }
+  if (reading.status === "playing" || reading.status === "loading") interrupt(live);
+}
+
+async function submit(live: Active, take: Take) {
+  if (active !== live || take.phase !== "draft" || !take.draft.text || blocked(live.host.threadRef))
+    return;
+  take.phase = "sending";
+  publish();
+  const id = newMessageId();
+  take.interrupted = false;
+  const valid = () => active === live && !take.interrupted && !blocked(live.host.threadRef);
+  const accepted = await live.host.submit(take.draft.text, id, valid).catch(() => false);
+  if (accepted) {
+    takes.delete(live.key);
+    if (active === live) watchReply(live, id);
+  } else {
+    take.phase = "draft";
+    const m = await getMessages();
+    toastManager.add({
+      type: "warning",
+      title: m(msg("Delivery is unconfirmed. The original message may still arrive.")),
+    });
+  }
+  publish();
+}
+
+function interrupt(live: Active) {
+  const take = takes.get(live.key);
+  if (!take) return;
+  take.interrupted = true;
+  take.draft.interrupt();
+  if (take.session.ownerKey !== take.target.ownerKey) return;
+  if (take.session.state.phase === "preparing" && take.phase === "preparing") take.session.cancel();
+  else if (take.session.state.phase === "recording") void take.session.stop();
+}
+
+export function pressVoiceMode(ref: ScopedThreadRef): symbol | null {
+  const live = current(ref);
+  if (!live || takes.has(live.key) || live.reply || blocked(ref)) return null;
+  const source = live.host.source();
+  if (!source) {
+    live.host.openVoiceSettings();
+    return null;
+  }
+  const { session, context } = source;
+  if (voiceInputHoldsMicrophone(session.state)) return null;
+  stopReply(live);
+  if (readAloudController.getSnapshot().status !== "idle") readAloudController.stop();
+  const draft = new VoiceDraft();
+  const id = draft.press()!;
+  let text = "";
+  const target: VoiceInputTarget = {
+    ownerKey: "voice-mode:" + live.key,
+    label: null,
+    persistent: true,
+    open: null,
+    readContext: () => context,
+    readDraft: () => ({ text, selection: { start: text.length, end: text.length } }),
+    commitDraft: (value) => {
+      text = value;
+    },
+  };
+  const release = retainVoiceInputSession(session);
+  const unpresent = presentVoiceOwner(target.ownerKey);
+  const take: Take = {
+    press: id,
+    interrupted: false,
+    draft,
+    session,
+    target,
+    phase: "preparing",
+    cleanup: () => {
+      unsubscribe();
+      unpresent();
+      release();
+    },
+  };
+  takes.set(live.key, take);
+  let started = false;
+  const unsubscribe = session.subscribe(() => {
+    if (session.ownerKey !== target.ownerKey) return;
+    const state = session.state;
+    // start() publishes the new target before it enters preparing.
+    if (state.phase === "preparing") started = true;
+    if (!started) return;
+    if (voiceRetryReleasesSend(state)) draft.interrupt();
+    if (state.phase === "preparing" || state.phase === "recording") {
+      if (take.phase !== "retry") take.phase = state.phase;
+    } else if (state.phase === "transcribing" || state.phase === "post-processing") {
+      take.phase = "transcribing";
+    } else if (state.phase === "error" && state.recordingKept) {
+      draft.interrupt();
+      take.phase = "retry";
+    } else if (take.phase !== "preparing" || state.phase === "error") {
+      take.cleanup();
+      const send = draft.finish(text);
+      if (draft.text) {
+        take.phase = "draft";
+        if (send && state.phase === "idle") void submit(live, take);
+      } else {
+        takes.delete(live.key);
+        if (state.phase === "error") {
+          void getMessages().then((m) =>
+            toastManager.add({
+              type: "warning",
+              title: m(msg("Voice input failed")),
+              description: state.error ?? m(msg("No speech was detected.")),
+            }),
+          );
+        }
+      }
+    }
+    publish();
+  });
+  void session.start(target).finally(() => {
+    if (
+      takes.get(live.key) === take &&
+      take.phase === "preparing" &&
+      session.state.phase === "idle"
+    ) {
+      take.cleanup();
+      takes.delete(live.key);
+      publish();
+    }
+  });
+  return id;
+}
+
+export function releaseVoiceMode(ref: ScopedThreadRef, press: symbol) {
+  const live = current(ref);
+  const take = live && takes.get(live.key);
+  if (!live || !take || !take.draft.release(press)) return;
+  if (blocked(ref) || take.session.state.phase !== "recording") interrupt(live);
+  else void take.session.stop();
+}
+
+export function cancelVoicePress(ref: ScopedThreadRef, press: symbol) {
+  const live = current(ref);
+  if (live && takes.get(live.key)?.press === press) interrupt(live);
+}
+
+export function retryVoiceDraft(ref: ScopedThreadRef) {
+  const live = current(ref);
+  const take = live && takes.get(live.key);
+  if (
+    take?.phase !== "retry" ||
+    !take.session.state.recordingKept ||
+    take.session.ownerKey !== take.target.ownerKey ||
+    blocked(ref)
+  )
+    return;
+  void take.session.start(take.target);
+}
+
+export function sendVoiceDraft(ref: ScopedThreadRef) {
+  const live = current(ref);
+  const take = live && takes.get(live.key);
+  if (live && take) void submit(live, take);
+}
+
+export function discardVoiceDraft(ref: ScopedThreadRef) {
+  const live = current(ref);
+  const take = live && takes.get(live.key);
+  if (!live || !take || (take.phase !== "retry" && take.phase !== "draft")) return;
+  takes.delete(live.key);
+  if (take.phase === "retry") {
+    take.cleanup();
+    if (take.session.ownerKey === take.target.ownerKey) take.session.cancel();
+  }
+  publish();
+}
+
+export function registerVoiceModeHost(next: VoiceModeHost) {
   const key = hostKey(next.threadRef);
   hosts.set(key, [...(hosts.get(key) ?? []), next]);
-  if (host && hostKey(host.threadRef) === key) host = next;
-  for (const listener of listeners) listener();
+  publish();
   return () => {
     const rest = (hosts.get(key) ?? []).filter((mounted) => mounted !== next);
-    if (rest.length > 0) hosts.set(key, rest);
+    if (rest.length) hosts.set(key, rest);
     else hosts.delete(key);
-    if (host === next) {
-      const other = rest.at(-1);
-      // The thread's last composer left: another thread is open, so voice mode ends.
-      if (other) host = other;
-      else dispatch({ type: "disable" });
-    }
-    for (const listener of listeners) listener();
+    if (active?.host === next) disableVoiceMode(next.threadRef);
+    else publish();
   };
 }
 
 export function enableVoiceMode(ref: ScopedThreadRef) {
-  const next = hosts.get(hostKey(ref))?.at(-1);
-  if (!next) return;
-  if (state.phase !== "off") dispatch({ type: "disable" });
-  startWatching(next);
-  const shell = appAtomRegistry.get(environmentThreadShells.quietThreadShellAtom(ref));
-  const session = next.session();
-  dispatch({
-    type: "enable",
-    threadKey: hostKey(ref),
-    at: Date.now(),
-    turn: turnOf(shell),
-    dictating: session?.ownerKey === next.ownerKey() && session.getSnapshot().state.phase !== "idle",
-  });
+  const key = hostKey(ref);
+  const host = hosts.get(key)?.at(-1);
+  if (!host) return;
+  disableVoiceMode();
+  const win = host.view;
+  const shell = environmentThreadShells.quietThreadShellAtom(ref);
+  let latest = readShell(ref)?.latestRun?.runId;
+  const changed = () => {
+    const now = readShell(ref);
+    if (blocked(ref) || now?.latestRun?.runId !== latest) interrupt(live);
+    latest = now?.latestRun?.runId;
+    if (!now || now.hasPendingApprovals || now.hasPendingUserInput) stopReply(live);
+    publish();
+  };
+  const blur = () => interrupt(live);
+  const hide = () => disableVoiceMode(ref);
+  const visibility = () => {
+    if (win.document.hidden) blur();
+  };
+  const live: Active = {
+    host,
+    key,
+    reply: null,
+    reading: null,
+    close() {
+      offShell();
+      offReading();
+      win.removeEventListener("blur", blur);
+      win.removeEventListener("pagehide", hide);
+      win.document?.removeEventListener("visibilitychange", visibility);
+    },
+  };
+  active = live;
+  const offShell = appAtomRegistry.subscribe(shell, changed);
+  const offReading = readAloudController.subscribe(() => syncReading(live));
+  win.addEventListener("blur", blur);
+  win.addEventListener("pagehide", hide);
+  win.document?.addEventListener("visibilitychange", visibility);
+  publish();
 }
 
 export function disableVoiceMode(ref?: ScopedThreadRef) {
-  if (state.phase === "off" || (ref && state.threadKey !== hostKey(ref))) return;
-  dispatch({ type: "disable" });
+  const live = active;
+  if (!live || (ref && live.key !== hostKey(ref))) return;
+  active = null;
+  live.close();
+  stopReply(live);
+  interrupt(live);
+  publish();
 }
 
-/** The voice mode control, palette action and shortcut: turns it on, or does what its state offers. */
 export function toggleVoiceMode(ref: ScopedThreadRef) {
-  if (state.phase === "off" || state.threadKey !== hostKey(ref)) enableVoiceMode(ref);
-  else dispatch({ type: "toggle", at: Date.now() });
+  if (current(ref)) disableVoiceMode(ref);
+  else enableVoiceMode(ref);
 }
 
-/** Escape stops a reading and returns to listening; false when voice mode has no use for it. */
 export function voiceModeTakesEscape(ref: ScopedThreadRef): boolean {
-  if (state.phase !== "speaking" || state.threadKey !== hostKey(ref)) return false;
-  dispatch({ type: "escape", at: Date.now() });
-  return true;
-}
-
-/**
- * Send pressed by hand while voice mode listens and nothing was said yet: sends the typed draft on
- * its own and closes the recording, which stays open when the draft could not be sent. False when
- * the recording has speech to send with it.
- */
-export function voiceModeSendsTyped(ref: ScopedThreadRef, send: () => boolean): boolean {
-  if (state.phase !== "listening" || state.threadKey !== hostKey(ref)) return false;
-  if (state.endpointer.lastSpeechAt !== null || state.submittedAt !== null) return false;
-  if (send()) dispatch({ type: "send-typed", at: Date.now() });
+  const live = current(ref);
+  if (!live) return false;
+  if (live.reading) stopReply(live);
+  else if (
+    takes.get(live.key)?.phase === "recording" ||
+    takes.get(live.key)?.phase === "preparing" ||
+    takes.get(live.key)?.phase === "transcribing"
+  )
+    interrupt(live);
+  else return false;
+  publish();
   return true;
 }
 

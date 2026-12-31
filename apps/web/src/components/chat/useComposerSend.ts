@@ -31,6 +31,7 @@ import {
   type ComposerContextRecord,
   DEFAULT_MODEL,
   type EnvironmentId,
+  type MessageId,
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
@@ -2079,5 +2080,86 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend };
+  // A held recording never borrows the editor's prompt, replies, attachments,
+  // command parser, pending answer or approval redirect.
+  const sendVoiceTurn = useStableCallback(
+    async (
+      ref: ScopedThreadRef,
+      text: string,
+      messageId: MessageId,
+      stillCurrent: () => boolean,
+    ) => {
+      const composer = composerRef.current;
+      const ready = () =>
+        stillCurrent() &&
+        currentRouteThreadKeyRef.current === routeThreadKey &&
+        pendingApprovalsRef.current.length === 0 &&
+        !readPendingEnvironmentChange() &&
+        readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+      if (
+        !composer ||
+        !activeThread ||
+        !isServerThread ||
+        ref.environmentId !== environmentId ||
+        ref.threadId !== activeThread.id ||
+        !ready() ||
+        activePendingUserInput ||
+        isSendBusy ||
+        isRevertingCheckpoint ||
+        sendInFlightRef.current ||
+        queuedRunEdit.isEditing ||
+        input.workspaceMissing ||
+        threadDetailLoading ||
+        !clientSettingsHydrated ||
+        activeEnvironmentUnavailable ||
+        needsLoadBalancing ||
+        !text.trim()
+      )
+        return false;
+      const context = composer.getSendContext();
+      if (
+        !context.providerAvailable ||
+        context.multipleModelSelections ||
+        context.answeringPendingUserInput ||
+        context.shownPendingApprovalIds.length
+      )
+        return false;
+      const prompt = formatOutgoingPrompt({
+        provider: context.selectedProvider,
+        model: context.selectedModel,
+        models: context.selectedProviderModels,
+        effort: context.selectedPromptEffort,
+        text,
+      });
+      if (!composer.validateProviderInput(prompt)) return false;
+      sendInFlightRef.current = true;
+      try {
+        const result = await persistThreadSettingsForNextTurn({
+          threadId: ref.threadId,
+          createdAt: new Date().toISOString(),
+          ...(localCheckoutBranchMismatch
+            ? { branch: localCheckoutBranchMismatch.currentBranch }
+            : {}),
+          runtimeMode,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+        });
+        if (result._tag === "Failure" || !ready()) return false;
+        const sent = await startThreadTurn({
+          environmentId,
+          input: {
+            threadId: ref.threadId,
+            message: { messageId, role: "user", text: prompt, attachments: [] },
+            modelSelection: context.selectedModelSelection,
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            dispatchMode: "start",
+          },
+        });
+        return sent._tag === "Success";
+      } finally {
+        sendInFlightRef.current = false;
+      }
+    },
+  );
+  return { onSend: onSendWithRouting, captureDetachedSend, sendVoiceTurn };
 }

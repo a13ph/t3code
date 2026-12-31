@@ -47,14 +47,26 @@ The **Model** line downloads the selected model. To pick another, open **Advance
 
 ## Voice mode
 
-Voice mode lets you talk with a thread's agent hands-free on web and desktop. Press the voice mode button beside the microphone, or choose **Start voice mode** in the command palette. You can bind a shortcut to it in [Keybindings](./keybindings.md).
+On web and desktop, choose **Start voice mode** beside the microphone
+or in the command palette. This arms only the open thread.
+Choose a transcription destination in Voice settings first.
+Use the regular microphone for **Raw audio**.
 
-- **Listening**: Speak as you would when dictating. When you stop talking for about a second, your message is sent. Your transcription settings, dictionary, cleanup, and **Raw audio** apply as usual.
-- **Working**: The agent works on your message. The microphone is off.
-- **Reading the reply**: When the agent finishes, its reply is read aloud with your [read aloud](./composer.md#read-replies-aloud) voice. If read aloud is off, voice mode uses your system voice. Stop the reading with the reading bar, the voice mode button, or `Esc` to talk again.
-- **Paused**: Voice mode waits while the agent needs an approval or an answer, and continues once you give it. If a turn fails or is stopped, press **Resume** to talk again.
+Hold **Hold to speak** with the pointer or focus it and hold Space.
+Wait for **Release to send**, then speak. Releasing sends only the
+transcript. Your typed draft and its attachments stay in the composer.
+Pauses do nothing. Pressing during playback stops it.
 
-Voice mode turns off when you open another thread, close the tab, press `Esc` while it's listening, or stay quiet for 2 minutes. You can still type and press **Send** yourself at any time. The microphone stays closed while a reply is read, so speaking over it doesn't interrupt it.
+Voice mode reads only the final answer to a voice message from this
+window. It uses your Read Aloud settings or the system voice.
+The microphone stays closed until the next press.
+
+If focus changes, another turn starts or a decision arrives, the
+recording stops and its transcript waits for **Send** or **Discard**.
+Use **Retry transcription** to recover a failed take, then review it.
+**End voice mode** or leaving the thread turns the mode off.
+Reopen voice mode in the same tab to recover a pending draft.
+Closing or reloading the tab loses unsent voice drafts.
 
 ## Improve recognition and cleanup
 

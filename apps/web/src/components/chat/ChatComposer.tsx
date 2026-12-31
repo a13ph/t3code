@@ -44,6 +44,7 @@ import type {
   ChatAttachment as ContractChatAttachment,
   ChatFileAttachment,
   EnvironmentId,
+  MessageId,
   ModelSelection,
   ProjectId,
   PreviewAnnotationPayload,
@@ -209,7 +210,7 @@ import {
   useComposerVoiceMode,
   useVoiceModeHost,
 } from "../../voice-mode/ComposerVoiceMode";
-import { voiceModeSendsTyped, voiceModeTakesEscape } from "../../voice-mode/voiceModeStore";
+import { voiceModeTakesEscape } from "../../voice-mode/voiceModeStore";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import {
   useEnvironmentSpeechInput,
@@ -641,6 +642,12 @@ export interface ChatComposerProps {
     submissionIntent?: ComposerSubmissionIntent,
   ) => void;
   onSteerNextQueuedMessage: () => boolean;
+  sendVoiceTurn?: (
+    ref: ScopedThreadRef,
+    text: string,
+    id: MessageId,
+    current: () => boolean,
+  ) => Promise<boolean>;
   captureDetachedSend?: () => (
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -829,6 +836,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onSend,
     onSteerNextQueuedMessage,
     captureDetachedSend,
+    sendVoiceTurn,
     onResume,
     onInterrupt,
     onSelectActivePendingUserInputOption,
@@ -2646,10 +2654,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             voiceMode={voiceMode?.view ?? null}
             micShown={Boolean(showMic)}
             disabled={
-              !canOperateThread ||
-              environmentUnavailable !== null ||
-              projectSelectionRequired ||
-              speechInput.busyElsewhere
+              !canOperateThread || environmentUnavailable !== null || projectSelectionRequired
             }
             shortcutLabel={shortcutLabelForCommand(keybindings, "composer.voiceMode", {
               context: { terminalFocus: false, terminalOpen },
@@ -3029,14 +3034,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   ) => {
     if (voiceInputActive && !options?.afterDictation) {
       event?.preventDefault();
-      if (
-        hasMessageToSend &&
-        voiceModeThreadRef !== null &&
-        voiceModeSendsTyped(voiceModeThreadRef, () =>
-          submitComposerRef.current(dispatchMode, submissionIntent, { afterDictation: true }),
-        )
-      )
-        return false;
       const queuedOwnerKey = attachmentTargetKey;
       const cancelGeneration = composerAttachmentCancelGeneration(queuedOwnerKey);
       const capturedDraftTarget = composerDraftTarget;
@@ -3198,9 +3195,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [submitComposerStable]);
   useVoiceModeHost({
     threadRef: voiceModeThreadRef,
-    ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
-    speech: speechInput,
-    submit: () => submitComposerRef.current(),
+    source: speechInput.voiceModeSource,
+    submit: async (text, id, current) => {
+      if (
+        !voiceModeThreadRef ||
+        !sendVoiceTurn ||
+        submissionBlocked ||
+        dictationDisabled ||
+        activePendingProgress ||
+        isEditingQueuedMessage ||
+        isSendBusy ||
+        isComposerApprovalState ||
+        detectPastedSecrets(text) !== null
+      )
+        return false;
+      return sendVoiceTurn(voiceModeThreadRef, text, id, current);
+    },
     embedded: backgroundThread,
     terminalOpen,
   });
