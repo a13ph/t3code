@@ -218,11 +218,21 @@ function watchReply(live: Active, id: MessageId) {
   const { signal } = controller;
   live.reply = controller;
   const atom = environmentThreadDetails.stateAtom(ref);
+  const expire = () => {
+    stopReply(live);
+    publish();
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const check = () => {
     const thread = Option.getOrNull(appAtomRegistry.get(atom).data);
     const run = thread?.runs.find((candidate) => candidate.userMessageId === id);
-    if (!run || signal.aborted) return;
+    if (signal.aborted) return;
+    if (!run) {
+      timer ??= setTimeout(expire, 15_000);
+      return;
+    }
     clearTimeout(timer);
+    timer = undefined;
     if (threadRunStatusIsActive(run.status)) return;
     unsubscribe();
     if (run.status !== "completed") {
@@ -259,10 +269,6 @@ function watchReply(live: Active, id: MessageId) {
     );
   };
   const unsubscribe = appAtomRegistry.subscribe(atom, check);
-  const timer = setTimeout(() => {
-    stopReply(live);
-    publish();
-  }, 15_000);
   signal.addEventListener(
     "abort",
     () => {

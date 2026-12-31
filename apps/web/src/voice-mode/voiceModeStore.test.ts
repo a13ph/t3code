@@ -531,3 +531,21 @@ it.each(["superseded", "interrupted", "omitted", "steered"])(
     );
   },
 );
+
+it("releases the hold button when an observed run disappears from the thread", async () => {
+  const press = mode.pressVoiceMode(ref)!;
+  await flush();
+  mode.releaseVoiceMode(ref, press);
+  await flush();
+  const id = send.mock.calls[0]![1];
+  emit("detail", {
+    data: Option.some({ runs: [{ id: "run", userMessageId: id, status: "running" }] }),
+  });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(mode.getVoiceModeView().phase).toBe("working");
+  emit("detail", { data: Option.some({ runs: [] }) });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(mode.getVoiceModeView().phase).toBe("ready");
+  expect(fixture.play).not.toHaveBeenCalled();
+  expect(fixture.listeners.get("detail")?.size).toBe(0);
+});
