@@ -3,7 +3,15 @@ import {
   onThreadRequestsResolved,
   type ThreadRequestsResolved,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import {
+  deriveLogicalProjectKeyFromSettings,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -17,20 +25,26 @@ import {
 } from "../components/chat/assistantCitationCommentDismissal";
 import {
   composerTargetKey,
+  type DraftId,
   readComposerDraftPrompt,
   resolveLiveComposerDraftTarget,
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { getClientSettings, readEnvironmentSettings } from "../hooks/useSettings";
+import { useStableCallback } from "../hooks/useStableCallback";
+import { newDraftId, newThreadId } from "../lib/utils";
 import { isPendingUserInputRequestLive } from "../questionAttachments";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readProject, readThreadShell } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { useEnvironmentScope, usePreparedConnection } from "../state/session";
+import { environmentShell } from "../state/shell";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../threadRoutes";
 import {
   claimVoiceTake,
+  discardVoiceTake,
   usePendingVoiceTakes,
   type PendingVoiceTake,
-  type VoiceTakePlace,
 } from "./pendingTakeStore";
 import {
   useVoiceInputSessionSnapshot,
@@ -67,9 +81,37 @@ export function useCleanupConnection(environmentId: EnvironmentId | null) {
   return supported && allowed ? connection : null;
 }
 
-function storedDraft({ draft, thread, draftRoute, citation }: VoiceTakePlace) {
+/** The project's new-thread draft, for words whose own thread was removed since. */
+function draftForRemovedThread({ place, projectId }: PendingVoiceTake): DraftId | null {
+  const { environmentId } = place.thread;
+  // Only a live list of threads can tell.
+  const { status } = appAtomRegistry.get(environmentShell.stateValueAtom(environmentId));
+  if (projectId === null || status !== "live" || readThreadShell(place.thread)) return null;
+  const projectRef = scopeProjectRef(environmentId, projectId);
+  const project = readProject(projectRef);
+  if (!project) return null;
+  const store = useComposerDraftStore.getState();
+  const key = deriveLogicalProjectKeyFromSettings(
+    project,
+    selectProjectGroupingSettings(getClientSettings()),
+  );
+  const current = store.getDraftSessionByLogicalProjectKey(key);
+  if (current && current.promotedTo == null) return current.draftId;
+  const draftId = newDraftId();
+  store.setLogicalProjectDraftThreadId(key, projectRef, draftId, { threadId: newThreadId() });
+  return draftId;
+}
+
+function storedDraft(take: PendingVoiceTake) {
+  const { draft, thread, draftRoute, citation } = take.place;
+  const own = resolveLiveComposerDraftTarget(draft);
+  let replacement: DraftId | null = null;
   // A draft that was sent since lives on as its thread.
-  const target = () => resolveLiveComposerDraftTarget(draft) ?? thread;
+  const target = () => {
+    // The list of threads is often live only after the take was picked up.
+    if (typeof own !== "string") replacement ??= draftForRemovedThread(take);
+    return replacement ?? resolveLiveComposerDraftTarget(draft) ?? thread;
+  };
   const readPrompt = () => readComposerDraftPrompt(target()) ?? "";
   const commitPrompt = (text: string) => useComposerDraftStore.getState().setPrompt(target(), text);
   const comment = () =>
@@ -82,7 +124,7 @@ function storedDraft({ draft, thread, draftRoute, citation }: VoiceTakePlace) {
     composerKey: composerTargetKey(target()),
     route: () => {
       const now = target();
-      return draftRoute && typeof now === "string" ? now : null;
+      return (draftRoute || replacement) && typeof now === "string" ? now : null;
     },
     read: () => (intoCitation ? comment() : readPrompt()),
     commit: (text: string) => {
@@ -98,12 +140,13 @@ function storedDraft({ draft, thread, draftRoute, citation }: VoiceTakePlace) {
 
 /**
  * Sends the takes that an earlier run of the app left behind, one at a time: there is one
- * microphone, and a take holds it until its text is in the draft.
+ * microphone, and a take holds it until its text is in the draft. Returns the take whose turn
+ * has not come, so that it can be seen, opened and given up meanwhile.
  */
 export function useRestoredVoiceTakes(
   session: VoiceInputSession | null,
   destinationSession: VoiceInputSession | null,
-): void {
+) {
   const navigate = useNavigate();
   const takes = usePendingVoiceTakes();
   const requests = useSyncExternalStore(subscribeOpenRequests, () => openRequests);
@@ -133,11 +176,27 @@ export function useRestoredVoiceTakes(
     if (cleanupPrepared) cleanupRef.current = cleanupPrepared;
   }, [cleanupPrepared]);
 
+  const open = useStableCallback(
+    (waiting: PendingVoiceTake, draft: ReturnType<typeof storedDraft> = storedDraft(waiting)) => {
+      const draftId = draft.route();
+      void (draftId === null
+        ? navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(waiting.place.thread),
+          })
+        : navigate({ to: "/draft/$draftId", params: buildDraftThreadRouteParams(draftId) }));
+    },
+  );
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands a stored take to the shared recording session once both exist
   useEffect(() => {
+    // The closed question had this text in its answer.
+    if (take?.place.question && take.answered) return void discardVoiceTake(take.id);
     if (!free || !take || !destinationSession) return;
     const { place } = take;
-    const draft = storedDraft(place.question ? { ...place, citation: undefined } : place);
+    const draft = storedDraft(
+      place.question ? { ...take, place: { ...place, citation: undefined } } : take,
+    );
     // Words spoken into text that is gone follow what the draft holds now.
     const moved = !draft.intoCitation && draft.composerKey !== take.ownerKey;
     const target: VoiceInputTarget = {
@@ -145,15 +204,7 @@ export function useRestoredVoiceTakes(
       label: take.label,
       persistent: true,
       restored: take.environmentId,
-      open: () => {
-        const draftId = draft.route();
-        void (draftId === null
-          ? navigate({
-              to: "/$environmentId/$threadId",
-              params: buildThreadRouteParams(place.thread),
-            })
-          : navigate({ to: "/draft/$draftId", params: buildDraftThreadRouteParams(draftId) }));
-      },
+      open: () => open(take, draft),
       readDraft: () => {
         const text = draft.read();
         return text === null ? null : { text, selection: { start: text.length, end: text.length } };
@@ -175,7 +226,16 @@ export function useRestoredVoiceTakes(
       }),
     };
     void restoreVoiceTake(destinationSession, take, target, moved);
-  }, [free, take, destinationSession, navigate]);
+  }, [free, take, destinationSession, open]);
+
+  const waiting = takes.find(({ answered }) => !answered);
+  // One that can be sent now is on its way into the session.
+  if (!waiting || (free && take)) return null;
+  return {
+    label: waiting.label,
+    open: () => open(waiting),
+    discard: () => void discardVoiceTake(waiting.id),
+  };
 }
 
 /** `moved` puts the text after what the draft holds now, not where its caret was. */

@@ -149,7 +149,9 @@ export class VoiceInputSession {
   readonly key: SessionKey;
   private readonly controller: VoiceInputController;
   private target: VoiceInputTarget | null = null;
-  private storedTake: { readonly uri: string; readonly held: HeldVoiceTake } | null = null;
+  /** By recording, since one can still be cleaned up after the next has started. */
+  private readonly storedTakes = new Map<string, HeldVoiceTake>();
+  private takeUri: string | null = null;
   private pendingSubmission: {
     readonly ownerKey: string;
     readonly submit: (text: string) => void;
@@ -298,7 +300,7 @@ export class VoiceInputSession {
       deleteRecording: (uri) => {
         platform.deleteRecording(uri);
         // A session that ends leaves its take to the next one.
-        if (!this.disposed && this.storedTake?.uri === uri) this.takeStoredTake()?.forget();
+        if (!this.disposed) this.takeStoredTake(uri)?.forget();
       },
       onTakeCaptured: ({ uri, draft: { text, selection } }) => {
         const target = this.target;
@@ -317,7 +319,8 @@ export class VoiceInputSession {
           },
           fetch(uri).then((response) => response.blob()),
         );
-        this.storedTake = { uri, held };
+        this.storedTakes.set(uri, held);
+        this.takeUri = uri;
       },
       postProcess,
       onPostProcessingError: async (error) => {
@@ -345,9 +348,12 @@ export class VoiceInputSession {
       },
       commitDraft: (text, selection) => {
         const ownerKey = this.target?.ownerKey ?? null;
+        const place = this.target?.place;
         this.target?.commitDraft(text, selection);
+        const held = this.takeStoredTake(this.takeUri);
+        if (place?.question) held?.answered(place, flushComposerDraftStorage);
         // In the same step as the draft, so a crash finds both or neither.
-        this.takeStoredTake()?.delivered(flushComposerDraftStorage());
+        else held?.delivered(flushComposerDraftStorage);
         if (ownerKey !== null && this.pendingSubmission?.ownerKey === ownerKey) {
           this.pendingSubmission.text = text;
         }
@@ -444,7 +450,8 @@ export class VoiceInputSession {
       return Promise.resolve();
     }
     const uri = URL.createObjectURL(take.audio);
-    this.storedTake = { uri, held };
+    this.storedTakes.set(uri, held);
+    this.takeUri = uri;
     this.pendingSubmission = null;
     this.target = target;
     this.onSpeechStatus = undefined;
@@ -505,14 +512,16 @@ export class VoiceInputSession {
     this.disposed = true;
     this.pendingSubmission = null;
     this.controller.dispose();
-    this.takeStoredTake()?.release();
+    for (const held of this.storedTakes.values()) held.release();
+    this.storedTakes.clear();
     this.listeners.clear();
     this.activityListeners.clear();
   }
 
-  private takeStoredTake(): HeldVoiceTake | undefined {
-    const held = this.storedTake?.held;
-    this.storedTake = null;
+  private takeStoredTake(uri: string | null): HeldVoiceTake | undefined {
+    if (uri === null) return undefined;
+    const held = this.storedTakes.get(uri);
+    this.storedTakes.delete(uri);
     return held;
   }
 

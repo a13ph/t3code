@@ -4,6 +4,7 @@ import type {
   RuntimeRequestId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
+import { onThreadRequestsResolved } from "@t3tools/client-runtime/state/thread-requests";
 import { useSyncExternalStore } from "react";
 
 import type { AssistantCitationOccurrence } from "../components/chat/assistantCitationCommentDismissal";
@@ -15,7 +16,7 @@ import { randomUUID } from "../lib/utils";
 const DATABASE_NAME = "t3code:pending-voice-takes";
 const STORE_NAME = "takes";
 const LOCK_PREFIX = "t3code:pending-voice-take:";
-const DELIVERED_PREFIX = "t3code:pending-voice-take-delivered:";
+const MARK_PREFIX = "t3code:pending-voice-take-delivered:";
 // The browser writes localStorage to disk some seconds late. Until then a crash loses both the
 // draft's new text and the delivered mark, and the take must still be there to be sent again.
 const DELIVERED_KEEP_MS = 60_000;
@@ -51,10 +52,18 @@ export type PendingVoiceTake = {
   readonly savedAt: number;
 };
 
+/** A stored take that no session works on. */
+export type WaitingVoiceTake = PendingVoiceTake & {
+  /** Its text was in the answer to its question, which is not stored itself. */
+  readonly answered: boolean;
+};
+
 /** This window's hold on a take. The first call ends it, later ones do nothing. */
 export type HeldVoiceTake = {
-  /** The text is in the draft; `draftSaved` when that draft has reached its storage. */
-  readonly delivered: (draftSaved: boolean) => void;
+  /** The text is in the draft. `saveDraft` tells whether that draft reached its storage. */
+  readonly delivered: (saveDraft: () => boolean) => void;
+  /** The text is in an unsent answer, which a restart loses: kept until the question closes. */
+  readonly answered: (place: VoiceTakePlace, saveDraft: () => boolean) => void;
   /** The audio was given up. */
   readonly forget: () => void;
   /** Leaves the take for another session or window. */
@@ -103,25 +112,26 @@ async function withStore<A>(
   return request.result;
 }
 
-const removeTake = (id: string) => withStore("readwrite", (store) => store.delete(id));
+type VoiceTakeMark = "delivered" | "answered";
 
-function markDelivered(id: string): void {
+function markTake(id: string, mark: VoiceTakeMark): void {
   try {
-    localStorage.setItem(DELIVERED_PREFIX + id, "1");
+    localStorage.setItem(MARK_PREFIX + id, mark);
   } catch {}
 }
 
-function wasDelivered(id: string): boolean {
+function hasMark(id: string, mark: VoiceTakeMark): boolean {
   try {
-    return localStorage.getItem(DELIVERED_PREFIX + id) !== null;
+    return localStorage.getItem(MARK_PREFIX + id) === mark;
   } catch {
     return false;
   }
 }
 
-function clearDelivered(id: string): void {
+async function removeTake(id: string): Promise<void> {
+  await withStore("readwrite", (store) => store.delete(id));
   try {
-    localStorage.removeItem(DELIVERED_PREFIX + id);
+    localStorage.removeItem(MARK_PREFIX + id);
   } catch {}
 }
 
@@ -139,10 +149,10 @@ function lockTake(id: string): Promise<(() => void) | null> {
 
 /** Takes this window works on, from before their lock is granted until it is released. */
 const heldIds = new Set<string>();
-let waiting: ReadonlyArray<PendingVoiceTake> = [];
+let waiting: ReadonlyArray<WaitingVoiceTake> = [];
 const listeners = new Set<() => void>();
 
-function publish(next: ReadonlyArray<PendingVoiceTake>): void {
+function publish(next: ReadonlyArray<WaitingVoiceTake>): void {
   if (next.length === 0 && waiting.length === 0) return;
   waiting = next;
   for (const listener of listeners) listener();
@@ -155,15 +165,19 @@ async function refresh(): Promise<void> {
   const refreshId = ++refreshes;
   try {
     const stored = (await withStore("readonly", (store) => store.getAll())) as PendingVoiceTake[];
+    // Another window shows the takes it works on itself.
+    const locks = (await navigator.locks.query()).held ?? [];
     if (refreshId !== refreshes) return;
+    const free = stored.filter(
+      ({ id }) => !heldIds.has(id) && !locks.some(({ name }) => name === LOCK_PREFIX + id),
+    );
     publish(
-      stored
-        .filter(({ id }) => !heldIds.has(id) && !wasDelivered(id))
+      free
+        .filter(({ id }) => !hasMark(id, "delivered"))
+        .map((take) => ({ ...take, answered: hasMark(take.id, "answered") }))
         .sort((a, b) => a.savedAt - b.savedAt),
     );
-    for (const { id } of stored) {
-      if (!heldIds.has(id) && wasDelivered(id)) await removeTake(id).then(() => clearDelivered(id));
-    }
+    for (const { id } of free) if (hasMark(id, "delivered")) await removeTake(id);
   } catch {}
 }
 
@@ -182,14 +196,38 @@ function hold(id: string, ready: Promise<unknown>, unlock: () => void): HeldVoic
         return refresh();
       });
   };
-  return {
-    delivered: (draftSaved) => {
-      if (ended) return;
-      if (draftSaved) markDelivered(id);
-      end(async () => {
+  const delivered = (saveDraft: () => boolean) => {
+    if (ended) return;
+    const save = () => {
+      const saved = saveDraft();
+      if (saved) markTake(id, "delivered");
+      return saved;
+    };
+    let saved = save();
+    end(async () => {
+      // A draft that cannot be stored now, on a full disk, is tried again.
+      for (let settled = false; !settled;) {
+        settled = saved;
         await new Promise((resolve) => setTimeout(resolve, DELIVERED_KEEP_MS));
-        await removeTake(id);
-        clearDelivered(id);
+        saved ||= save();
+      }
+      await removeTake(id);
+    });
+  };
+  return {
+    delivered,
+    answered: ({ thread, question }, saveDraft) => {
+      if (ended) return;
+      markTake(id, "answered");
+      const stop = onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds }) => {
+        if (
+          environmentId !== thread.environmentId ||
+          threadId !== thread.threadId ||
+          (question && pendingRequestIds.includes(question.requestId))
+        )
+          return;
+        stop();
+        delivered(saveDraft);
       });
     },
     forget: () => end(() => removeTake(id)),
@@ -229,20 +267,26 @@ export async function claimVoiceTake(
     const stored = unlock
       ? ((await withStore("readonly", (store) => store.get(id))) as PendingVoiceTake | undefined)
       : undefined;
-    if (unlock && stored && !wasDelivered(id)) {
+    if (unlock && stored && !hasMark(id, "delivered")) {
       const held = hold(id, Promise.resolve(), unlock);
       try {
-        // A stored blob can turn out unreadable, which no retry would change.
         const audio = new Blob([await stored.audio.arrayBuffer()], { type: stored.audio.type });
         if (audio.size > 0) return { take: { ...stored, audio }, held };
-      } catch {}
-      held.forget();
+        held.forget();
+      } catch {
+        // Still held, so that only the next start of the app tries to read it again.
+      }
       return null;
     }
   } catch {}
   heldIds.delete(id);
   unlock?.();
   return null;
+}
+
+/** Gives up a take that no session works on. */
+export async function discardVoiceTake(id: string): Promise<void> {
+  (await claimVoiceTake(id))?.held.forget();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -259,6 +303,6 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** Stored takes that no session works on, oldest first. */
-export function usePendingVoiceTakes(): ReadonlyArray<PendingVoiceTake> {
+export function usePendingVoiceTakes(): ReadonlyArray<WaitingVoiceTake> {
   return useSyncExternalStore(subscribe, () => waiting);
 }

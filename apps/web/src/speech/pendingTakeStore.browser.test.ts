@@ -2,6 +2,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 import { claimVoiceTake, keepVoiceTake } from "./pendingTakeStore";
+import { fakeTimers } from "../../test/render";
 import {
   clearStoredVoiceTakes,
   countHeldVoiceTakes,
@@ -74,7 +75,7 @@ it("leaves a take alone that another window holds", async () => {
 it("never hands out a take again whose text is in a saved draft", async () => {
   const { held, id } = await keep();
   const [record] = await readStoredVoiceTakes();
-  held.delivered(true);
+  held.delivered(() => true);
   const mark = "t3code:pending-voice-take-delivered:";
   const delivered = localStorage.getItem(mark + id);
   expect(delivered).not.toBeNull();
@@ -86,6 +87,24 @@ it("never hands out a take again whose text is in a saved draft", async () => {
   const claimed = await claimVoiceTake("unmarked");
   expect(claimed).not.toBeNull();
   claimed!.held.forget();
+});
+
+it("keeps a take until its draft could be saved", async () => {
+  const { held } = await keep();
+  using _timers = fakeTimers();
+  let full = true;
+  const saveDraft = vi.fn(() => !full);
+  held.delivered(saveDraft);
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(saveDraft.mock.calls.length).toBeGreaterThan(2);
+  });
+  expect(await readStoredVoiceTakes()).toHaveLength(1);
+  full = false;
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await readStoredVoiceTakes()).toEqual([]);
+  });
 });
 
 it("leaves nothing behind when a take is given up while it is still being saved", async () => {
