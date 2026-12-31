@@ -2480,7 +2480,7 @@ export function deriveThreadFeedPresentation(
     separateSubagentWakeRunIds(latestRun),
   );
   const restatedFinals = restatedFeedAnswers(tail);
-  const rewrittenReplies = emptyRewrittenReplies();
+  const rewrittenReplies = emptyRewrittenReplies(restatedFinals);
   const foldRetainedAssistantIds = deriveFeedFoldRetainedAssistantIds(
     groupsByRunId,
     restatedFinals,

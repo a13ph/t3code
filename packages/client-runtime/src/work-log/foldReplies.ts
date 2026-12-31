@@ -76,8 +76,10 @@ export interface RewrittenReplies {
   readonly restatedIds: Set<string>;
 }
 
-export function emptyRewrittenReplies(): RewrittenReplies {
-  return { replacedIds: new Set(), restatedIds: new Set() };
+export function emptyRewrittenReplies(
+  restatedFinals: ReadonlyMap<string, string>,
+): RewrittenReplies {
+  return { replacedIds: new Set(restatedFinals.keys()), restatedIds: new Set() };
 }
 
 /** Adds one turn's rewritten replies to `rewritten` and returns the ones that stay in view. */
@@ -90,7 +92,6 @@ export function collectTurnFoldReplies(
   const fold = selectTurnFoldReplies(replies, steps, restatedFinals);
   for (const id of fold.replacedIds) rewritten.replacedIds.add(id);
   for (const id of fold.restatedIds) rewritten.restatedIds.add(id);
-  for (const id of restatedFinals.keys()) rewritten.replacedIds.add(id);
   return fold.retainedIds;
 }
 
