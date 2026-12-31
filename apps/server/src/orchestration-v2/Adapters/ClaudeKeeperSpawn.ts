@@ -170,20 +170,23 @@ function makeLineCursor(threadId: string, start: number) {
     requestLines.clear();
     console.warn(`t3-keeper: thread ${threadId} stops acknowledging lines: ${reason}`);
   };
-  const markHandled = (n: number, yielded: boolean) => {
+  const markHandled = (n: number) => {
     if (broken || !open.delete(n)) return;
-    // Messages are handled in the order they were yielded, so one settles the yielded lines
-    // before it; a control request waits for its own answer.
-    if (yielded) {
-      const requests = new Set(requestLines.values());
-      for (const pending of open) if (pending < n && !requests.has(pending)) open.delete(pending);
+    // Yielded messages arrive in sequence. Control requests have their own lifetime.
+    for (const pending of open) {
+      if (pending >= n) break;
+      open.delete(pending);
     }
     advance(n);
   };
   const advance = (n: number) => {
     if (n > lastHandled) lastHandled = n;
+    // Both collections are in line order, so only their first entries can block an ack.
+    const message = open.values().next().value;
+    const request = requestLines.values().next().value;
     let through = lastHandled;
-    for (const pending of open) if (pending - 1 < through) through = pending - 1;
+    if (message !== undefined) through = Math.min(through, message - 1);
+    if (request !== undefined) through = Math.min(through, request - 1);
     if (through > handledThrough) handledThrough = through;
     if (timer === undefined && handledThrough > acked) {
       snapshot = handledThrough;
@@ -195,7 +198,7 @@ function makeLineCursor(threadId: string, start: number) {
     const n = requestLines.get(requestId);
     if (n === undefined) return;
     requestLines.delete(requestId);
-    markHandled(n, false);
+    advance(n);
   };
   // A line the SDK keeps to itself is done once written. Those before the first handled
   // message wait for it, so the first acknowledgement covers a message.
@@ -223,8 +226,11 @@ function makeLineCursor(threadId: string, start: number) {
           } else {
             const requestId = controlRequestId(line, "control_request");
             if (requestId !== undefined) {
-              requestLines.set(requestId, spawned.cursor);
-              open.add(spawned.cursor);
+              if (requestLines.has(requestId)) {
+                stopTracking("duplicate open control request");
+              } else {
+                requestLines.set(requestId, spawned.cursor);
+              }
             } else {
               settleRequest(controlRequestId(line, "control_cancel_request"));
               consumed(spawned.cursor);
@@ -276,7 +282,7 @@ function makeLineCursor(threadId: string, start: number) {
     },
     handled(message: object) {
       const n = lineOf.get(message);
-      if (n !== undefined) markHandled(n, true);
+      if (n !== undefined) markHandled(n);
     },
     trackPrompt(uuid: string) {
       unwrittenPrompts.add(uuid);
