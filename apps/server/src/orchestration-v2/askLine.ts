@@ -31,7 +31,10 @@ const fenceMarker = (line: string) => {
   if (char !== "`" && char !== "~") return null;
   const end = skipWhile(line, start, (next) => next === char);
   if (end - start < 3) return null;
-  return { char, length: end - start, tail: line.slice(end).trim() };
+  const tail = line.slice(end).trim();
+  // A backtick after the opening run makes the line inline code, not a fence.
+  if (char === "`" && tail.includes("`")) return null;
+  return { char, length: end - start, tail };
 };
 
 const isAskLine = (line: string) => {
