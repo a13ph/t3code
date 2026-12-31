@@ -136,7 +136,7 @@ const SavedState = Schema.Struct({
   cursors: Schema.Record(Schema.String, Schema.Int),
   ...SavedKnown,
   /** The texts here that differ from their base, so a later change made without this sync shows. */
-  edited: Schema.Record(Schema.String, Schema.String),
+  edited: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   released: Schema.Struct(SavedKnown),
 });
 const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(SavedState));
@@ -719,7 +719,7 @@ export function startThreadDraftSync<R, E>(
       for (const [key, base] of bases) {
         const local = readShared(key);
         const { text } = base.local ?? base;
-        if (local === null || local.text === state.value.edited[key]) continue;
+        if (local === null || local.text === state.value.edited?.[key]) continue;
         const isAddition = changedLetters(text, local.text) === local.text.length - text.length;
         if (isAddition) continue;
         // Emptied or replaced while a version of the app without this sync ran, or the saved

@@ -368,25 +368,33 @@ describe("thread draft sync", () => {
     expect(server.puts).toHaveLength(2);
   });
 
-  it("does not bring back a draft that was sent while this device was closed", async () => {
-    const server = new FakeServer();
-    const phone = startClient(server);
-    const desktop = startClient(server);
-    await settle();
-    phone.type("open on both");
-    await settle();
-    phone.close();
-    desktop.type("");
-    await settle();
+  it.each([false, true])(
+    "does not revive a draft sent elsewhere while closed (legacy state: %s)",
+    async (legacy) => {
+      const server = new FakeServer();
+      const phone = startClient(server);
+      const desktop = startClient(server);
+      await settle();
+      phone.type("open on both");
+      await settle();
+      phone.close();
+      desktop.type("");
+      await settle();
 
-    const reopened = startClient(server, {
-      draft: { text: "open on both", records: [] },
-      saved: phone.saved,
-    });
-    await settle();
-    expect(reopened.text).toBe("");
-    expect(desktop.text).toBe("");
-  });
+      const saved = legacy
+        ? JSON.stringify(JSON.parse(phone.saved!), (key, value) =>
+            key === "edited" ? undefined : value,
+          )
+        : phone.saved;
+      const reopened = startClient(server, {
+        draft: { text: "open on both", records: [] },
+        saved,
+      });
+      await settle();
+      expect(reopened.text).toBe("");
+      expect(desktop.text).toBe("");
+    },
+  );
 
   it("remembers a server that the app lists only some time after its start", async () => {
     const server = new FakeServer();
