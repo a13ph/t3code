@@ -58,6 +58,9 @@ export function selectTurnFoldReplies(
       showsUnlessRestated &&
       inView.some((later) => restates(later.text, step.text, retryIds?.has(later.id) ?? false));
     if (retryIds !== undefined && !restated) retainedIds.add(step.id);
+    if (step.sent && restated && inView.some((later) => later.text === step.text)) {
+      retainedIds.delete(step.id);
+    }
     if (foldsWhenRestated && restated && !retainedIds.has(step.id)) restatedIds.add(step.id);
     if (retainedIds.has(step.id) || step.id === terminalId || (showsUnlessRestated && !restated)) {
       inView.push(step);
