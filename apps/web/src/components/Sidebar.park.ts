@@ -14,6 +14,7 @@ export async function parkThenMoveOn<R extends { readonly _tag: string }>(input:
   readonly moveOn: ParkNavigation | null;
   readonly showsParked: () => boolean;
   readonly location: () => string;
+  readonly watchNavigation?: (onChange: () => void) => () => void;
   readonly returnToThread: () => void;
 }): Promise<R> {
   const moveOn = input.moveOn;
@@ -27,16 +28,30 @@ export async function parkThenMoveOn<R extends { readonly _tag: string }>(input:
     return result;
   }
   // Where the move landed, or null when it failed.
+  let left = false;
+  let finished = false;
+  let unsubscribe: (() => void) | undefined;
   const landed = go().then(
-    () => input.location(),
+    () => {
+      if (!finished)
+        unsubscribe = input.watchNavigation?.(() => {
+          left = true;
+        });
+      return input.location();
+    },
     () => null,
   );
-  const result = await parking;
-  if (result._tag !== "Success") {
-    const at = await landed;
-    if (at !== null && input.location() === at) input.returnToThread();
+  try {
+    const result = await parking;
+    if (result._tag !== "Success") {
+      const at = await landed;
+      if (!left && at !== null && input.location() === at) input.returnToThread();
+    }
+    return result;
+  } finally {
+    finished = true;
+    unsubscribe?.();
   }
-  return result;
 }
 
 /**
