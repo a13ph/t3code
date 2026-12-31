@@ -1,5 +1,11 @@
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  formatRoutedAnswers,
+  withAnswersNote,
+  withAnswersSent,
+  sentAnswerThreads,
+} from "@t3tools/client-runtime/answer-routing";
 import * as Effect from "effect/Effect";
 import * as Dialog from "../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
@@ -82,6 +88,7 @@ import {
 } from "./acknowledged-thread-messages";
 import { selectPendingAcknowledgedMessages } from "../features/threads/pending-thread-feed";
 import { threadAllowsProviderSwitch } from "./thread-provider-switching";
+import { answerRoutesAtom } from "./answer-routes";
 import { appAtomRegistry } from "./atom-registry";
 import type { SideChatMessage } from "../features/threads/useStartSideChat";
 import {
@@ -106,6 +113,7 @@ import {
   useComposerDraftSettings,
 } from "./use-composer-drafts";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
+import { withoutAnswerRouteChoices } from "@t3tools/shared/assistantCitations";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   compactionBlocksSteering,
@@ -139,6 +147,7 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
+import { alertAnswerNotSent, enqueueRoutedAnswer } from "./routed-answers";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
@@ -533,7 +542,7 @@ export function useThreadComposerState(input: {
       return;
     }
     const draft = getComposerDraftSnapshot(draftKey);
-    const text = trimMessageText(draft.text);
+    const text = trimMessageText(withoutAnswerRouteChoices(draft.text));
     const keptAttachments = keptQueuedEditAttachments(edit, draft.context);
     if (text.length === 0 && keptAttachments.length === 0 && draft.attachments.length === 0) {
       Dialog.alert(
@@ -672,6 +681,13 @@ export function useThreadComposerState(input: {
     if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) return null;
     const thread = selectedThreadShell;
     const text = trimMessageText(draft.text);
+    // Planned at the press: declining approvals below can outlive the thread's loaded replies.
+    const answerRoutes = appAtomRegistry.get(
+      answerRoutesAtom({
+        threadRef: { environmentId: thread.environmentId, threadId: thread.id },
+        prompt: draft.text,
+      }),
+    );
     const attachments = draft.attachments;
     if (
       composerAttachmentUploadBlockReason(
@@ -760,7 +776,7 @@ export function useThreadComposerState(input: {
             {
               ...serializeComposerMessageForServer(
                 restoreAttachmentOnlyBootstrapPrompt(
-                  sideChatCommand.prompt,
+                  withoutAnswerRouteChoices(sideChatCommand.prompt),
                   prepared.attachments.length > 0,
                 ),
                 uploadedComposerContext(draft.context, attachments, prepared.attachments),
@@ -873,15 +889,58 @@ export function useThreadComposerState(input: {
       return null;
     }
 
+    const answers = answerRoutes.flatMap((route) => {
+      if (!route.send) return [];
+      const metadata = makeQueuedMessageMetadata();
+      return [
+        {
+          environmentId: route.thread.ref.environmentId,
+          threadId: route.thread.ref.threadId,
+          threadTitle: route.thread.title,
+          messageId: MessageId.make(metadata.messageId),
+          commandId: CommandId.make(metadata.commandId),
+          createdAt: metadata.createdAt,
+          text: formatRoutedAnswers(route.answers, {
+            ref: { environmentId: thread.environmentId, threadId: thread.id },
+            title: thread.title,
+          }),
+        },
+      ];
+    });
+
     if (beforeDispatch !== undefined) {
       const response = await beforeDispatch(
-        text,
+        withAnswersNote(withoutAnswerRouteChoices(text), sentAnswerThreads(answerRoutes)),
         attachments.length > 0 || draft.context !== undefined,
       );
       if (!response) return null;
+      // The approval took the text as its feedback, so there is no message to carry the answers.
+      if (response === "responded") {
+        for (const answer of answers) {
+          enqueueRoutedAnswer(answer).catch((error: unknown) =>
+            alertAnswerNotSent(
+              answer.threadTitle,
+              answer.text,
+              errorDisplayMessage(error, resolve) ??
+                resolve(msg("Failed to save the queued message.")),
+              resolve,
+            ),
+          );
+        }
+      }
+      // For a draft kept below: its answers are out, so the next send must not repeat them.
+      const keepDraft = () => {
+        if (response !== "responded") return;
+        const kept = getComposerDraftSnapshot(threadKey).text;
+        const next = withAnswersSent(kept, answerRoutes);
+        if (next !== kept) setComposerDraftText(threadKey, next);
+      };
       // A context paste still landing, or any draft or settings change while approvals were
       // declined, means this snapshot is no longer what the user sent.
-      if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) return null;
+      if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) {
+        keepDraft();
+        return null;
+      }
       const current = getComposerDraftSnapshot(threadKey);
       if (
         current.text !== draft.text ||
@@ -891,8 +950,10 @@ export function useThreadComposerState(input: {
         current.interactionMode !== draft.interactionMode ||
         current.attachments.length !== attachments.length ||
         current.attachments.some((attachment, index) => attachment.id !== attachments[index]?.id)
-      )
+      ) {
+        keepDraft();
         return null;
+      }
       if (response === "responded") {
         clearComposerDraftContent(threadKey);
         return null;
@@ -948,6 +1009,7 @@ export function useThreadComposerState(input: {
           ? {}
           : { dispatchMode: followUpDispatchMode }),
       ...(freshContext ? { freshContext: true } : {}),
+      ...(answers.length > 0 ? { answers } : {}),
       createdAt: metadata.createdAt,
     });
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });

@@ -1,3 +1,4 @@
+import { restoreDraftAnswers, storeDraftAnswers } from "@t3tools/shared/assistantCitations";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
@@ -583,6 +584,7 @@ const PersistedComposerContextSchema = Schema.Struct({
 
 const ComposerDraftSchema = Schema.Struct({
   text: Schema.String,
+  answerLinks: Schema.optionalKey(Schema.Unknown),
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   importedShareIds: Schema.optional(Schema.Array(Schema.String)),
@@ -803,10 +805,14 @@ function newDraftId(): string {
 
 export function migrateLegacyNewTaskDraft(
   key: string,
-  draft: ComposerDraft,
+  persisted: ComposerDraft & { readonly answerLinks?: unknown },
   now: string,
 ): readonly [key: string, draft: ComposerDraft] {
-  const restored = restoreMissingComposerFileReferences(draft);
+  const { answerLinks, ...draft } = persisted;
+  const restored = restoreMissingComposerFileReferences({
+    ...draft,
+    text: restoreDraftAnswers(draft.text, answerLinks),
+  });
   const legacy = draft.project === undefined ? parseLegacyNewTaskDraftKey(key) : null;
   if (legacy === null) {
     return [key, restored];
@@ -911,6 +917,15 @@ async function loadPersistedComposerState(): Promise<
   }
 }
 
+function storeComposerDrafts(drafts: Record<string, ComposerDraft>) {
+  return Object.fromEntries(
+    Object.entries(drafts).map(([key, draft]) => [
+      key,
+      { ...draft, ...storeDraftAnswers(draft.text) },
+    ]),
+  );
+}
+
 async function writePersistedComposerState(
   drafts: Record<string, ComposerDraft>,
   stickyModelSelection: ModelSelection | null,
@@ -925,7 +940,7 @@ async function writePersistedComposerState(
     );
     const document = {
       schemaVersion: COMPOSER_DRAFTS_SCHEMA_VERSION,
-      drafts: nonEmptyDrafts,
+      drafts: storeComposerDrafts(nonEmptyDrafts),
       ...(stickyModelSelection ? { stickyModelSelection } : {}),
       ...(Object.keys(appAtomRegistry.get(modelOptionMemoryAtom)).length > 0
         ? { modelOptionMemory: appAtomRegistry.get(modelOptionMemoryAtom) }
@@ -937,7 +952,7 @@ async function writePersistedComposerState(
               Object.entries(cloudDrafts.signedOut).map(([id, saved]) => [
                 id,
                 {
-                  drafts: saved.drafts,
+                  drafts: storeComposerDrafts(saved.drafts),
                   queuedMessages: saved.queuedMessages.map(encodeQueuedThreadMessage),
                 },
               ]),

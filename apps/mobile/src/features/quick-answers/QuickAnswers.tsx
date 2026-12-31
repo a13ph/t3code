@@ -13,6 +13,7 @@ import {
   QUICK_ANSWERS,
   serializeAssistantCitation,
   withAssistantCitationComment,
+  withDraftAnswer,
   type CitedAssistantSpan,
   type QuickAnswer,
 } from "@t3tools/shared/assistantCitations";
@@ -95,10 +96,16 @@ export function QuickAnswerProvider(props: {
   const turnItems = useTimelineVisibleTurnItems(props.detailRef);
   // Strings, so typing and streamed output leave the replies below alone.
   const draft = draftCitationSources(useComposerDraft(draftKey).text);
-  const sent = turnItems
-    .flatMap(({ item }) => (item.type === "user_message" ? [draftCitationSources(item.text)] : []))
-    .filter((sources) => sources !== "")
-    .join(" ");
+  const sent = useMemo(
+    () =>
+      turnItems
+        .flatMap(({ item }) =>
+          item.type === "user_message" ? [draftCitationSources(item.text)] : [],
+        )
+        .filter((sources) => sources !== "")
+        .join(" "),
+    [turnItems],
+  );
   const spans = useMemo(() => collectCitedAssistantSpans([sent, draft]), [sent, draft]);
   const value = useMemo(() => ({ spans, draftKey, onCite }), [spans, draftKey, onCite]);
   return <QuickAnswerContext value={value}>{props.children}</QuickAnswerContext>;
@@ -182,7 +189,7 @@ export function QuickAnswerText(props: {
     if (edit) {
       insertComposerDraftText(draftKey, edit.text, { text, start: edit.start, end: edit.end });
     } else {
-      onCite?.({ ...citation, comment: ACTIONS[picked].comment }, { focus: false });
+      onCite?.(withDraftAnswer(citation, ACTIONS[picked].comment, ACTIONS), { focus: false });
     }
   };
 
@@ -211,8 +218,9 @@ export function QuickAnswerText(props: {
           />
         </OverlayPortal>
       ) : null}
-      {commenting && onCite && draftKey !== null ? (
+      {commenting && draftKey !== null ? (
         <QuickCommentSheet
+          key={draftKey}
           citation={commenting}
           draftKey={draftKey}
           onCite={onCite}
@@ -227,13 +235,15 @@ export function QuickAnswerText(props: {
 function QuickCommentSheet(props: {
   readonly citation: AssistantCitation;
   readonly draftKey: string;
-  readonly onCite: Cite;
+  readonly onCite: Cite | undefined;
   readonly onClose: () => void;
 }) {
   const { citation, draftKey, onCite, onClose } = props;
+  const [draftComment, setDraftComment] = useState("");
   const commentRef = useRef("");
   // The sheet can report one dismissal twice, from its button and from the native side.
   const closedRef = useRef(false);
+  if (!onCite) return null;
   const close = (cite: boolean) => {
     if (closedRef.current) return;
     closedRef.current = true;
@@ -246,6 +256,11 @@ function QuickCommentSheet(props: {
     <AssistantCitationSheet
       citation={citation}
       autoFocusComment
+      initialComment={draftComment}
+      onDraftChange={(comment) => {
+        setDraftComment(comment);
+        commentRef.current = comment;
+      }}
       canChangeComment={(comment) =>
         assistantCitationDraftWithinLimit(
           `${getComposerDraftSnapshot(draftKey).text} ${serializeAssistantCitation(withAssistantCitationComment(citation, comment))} `,

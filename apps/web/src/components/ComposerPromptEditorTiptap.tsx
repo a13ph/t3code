@@ -47,10 +47,7 @@ import {
   type ComposerContextClipboardFragment,
   type ServerProviderSkill,
 } from "@t3tools/contracts";
-import {
-  serializeAssistantCitation,
-  withAssistantCitationComment,
-} from "@t3tools/shared/assistantCitations";
+import { serializeAssistantCitation, withDraftAnswer } from "@t3tools/shared/assistantCitations";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,
@@ -76,7 +73,7 @@ import {
   expandCollapsedComposerCursor,
   pastedPathQueryLength,
 } from "~/composer-logic";
-import { useClientSettings } from "~/hooks/useSettings";
+import { draftAnswerActions, useClientSettings } from "~/hooks/useSettings";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import {
@@ -155,7 +152,10 @@ import { SavedSecretChip } from "./chat/SavedSecretChip";
 import { FileTagChipContent } from "./chat/FileTagChip";
 import { SkillChipPopover, skillPopoverDescription } from "./chat/SkillInlineText";
 import { AssistantCitationChip } from "./chat/AssistantCitationChip";
-import type { AssistantCitationSpeechTarget } from "./chat/AssistantCitationCommentEditor";
+import type {
+  AssistantCitationSpeechTarget,
+  CitationAnswerRoutes,
+} from "./chat/AssistantCitationCommentEditor";
 import { HiddenThreadContext } from "./chat/backgroundThread";
 import {
   restoreComposerDraftEditorState,
@@ -175,6 +175,7 @@ import {
   ComposerContextRecordsContext,
 } from "./composerContextPresentation";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+import { takesBackSelection } from "~/lib/keptSelection";
 import { ComposerCodeBlockNodeView } from "./chat/ComposerCodeBlockNodeView";
 import {
   findAssistantCitationOccurrence,
@@ -183,6 +184,7 @@ import {
   writeStoredAssistantCitationComment,
   type AssistantCitationOccurrence,
 } from "./chat/assistantCitationCommentDismissal";
+import type { VoiceTakePlace } from "../speech/pendingTakeStore";
 import { composerCodeBlockHighlight } from "./composerCodeBlockHighlight";
 import {
   importPastedComposerText,
@@ -262,6 +264,8 @@ export interface ComposerPromptEditorProps {
   onPageScrollKeyUp?: (key: string) => void;
   onPageScrollRelease?: () => void;
   onCitationSubmitAndSend?: () => boolean;
+  /** The answers that sending `prompt` takes to other threads. */
+  citationAnswerRoutes?: (prompt: string) => ReturnType<CitationAnswerRoutes>;
   /** Saves unsaved citation text into draftKey's replacedValue when a rewrite or draft switch replaces the document. */
   onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
   /** Stored draft accessors so citation-comment dictation survives switching threads. */
@@ -285,6 +289,7 @@ export type ComposerCitationCommentRequest = {
 type ComposerCitationVoiceDraft = {
   readonly ownerScope?: string | undefined;
   readonly label: string | null;
+  readonly place?: VoiceTakePlace | undefined;
   readonly readPrompt: () => string | null;
   readonly commitPrompt: (nextPrompt: string) => void;
   readonly open: () => void;
@@ -320,6 +325,7 @@ const ComposerCitationCommentContext = createContext<{
   ) => void;
   onDraftChange: (citeKey: string, comment: string) => void;
   onSubmitAndSend: () => boolean;
+  answerRoutes?: ((source: string, next: string) => ReturnType<CitationAnswerRoutes>) | undefined;
 }>({
   draftKey: "",
   openComment: null,
@@ -672,6 +678,10 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
               }
             },
             open: citationVoiceDraft.open,
+            place: citationVoiceDraft.place && {
+              ...citationVoiceDraft.place,
+              citation: voiceIdentity,
+            },
           },
         }
       : undefined;
@@ -688,7 +698,7 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
     const current = editor.state.doc.nodeAt(pos);
     if (!current || current.type.name !== "composer-citation") return false;
     const currentCitation = current.attrs.citation as AssistantCitation;
-    const next = withAssistantCitationComment(currentCitation, comment);
+    const next = withDraftAnswer(currentCitation, comment, draftAnswerActions());
     // An unchanged comment would still record an undo step that does nothing.
     if (next.comment === currentCitation.comment) return true;
     const tr = editor.state.tr.setNodeMarkup(pos, undefined, {
@@ -783,6 +793,15 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
           ...(removeOnCancel && citeOnSelection
             ? { onDiscard: () => onRemove({ focus: false }) }
             : {}),
+          answerRoutes:
+            commentContext.answerRoutes &&
+            ((comment) =>
+              commentContext.answerRoutes!(
+                serializeAssistantCitation(citation),
+                serializeAssistantCitation(
+                  withDraftAnswer(citation, comment, draftAnswerActions()),
+                ),
+              )),
           onSave: onSaveComment,
           onDraftChange: (comment) => commentContext.onDraftChange(citeKey, comment),
           onSaveAndSend: (comment) => {
@@ -1409,6 +1428,7 @@ function ComposerPromptEditorTiptapInner(
     onPageScrollKeyUp,
     onPageScrollRelease,
     onCitationSubmitAndSend,
+    citationAnswerRoutes,
     onCitationDraftSave,
     citationVoiceDraft,
     onPaste,
@@ -1498,6 +1518,9 @@ function ComposerPromptEditorTiptapInner(
       citationDraftRef.current = { key: nodeKey, comment };
     },
     onSubmitAndSend: onCitationSubmitAndSend ?? (() => false),
+    answerRoutes:
+      citationAnswerRoutes &&
+      ((source: string, next: string) => citationAnswerRoutes(value.replace(source, () => next))),
   };
 
   const handleEditorChange = (updated: TiptapEditor, transaction: Transaction) => {
@@ -1766,6 +1789,7 @@ function ComposerPromptEditorTiptapInner(
           // Composer commands keep precedence; otherwise true skips the editor's keymaps without
           // preventDefault, so a bound app command still runs.
           keydown: (view, event) => {
+            if (takesBackSelection(event, view.dom)) view.focus();
             lastKeydownRef.current = {
               code: event.code,
               shiftKey: event.key === "Enter" && event.shiftKey,
@@ -2111,7 +2135,7 @@ function ComposerPromptEditorTiptapInner(
           const captured = capturedPastes.current.get(event);
           capturedPastes.current.delete(event);
           const paste =
-            captured ?? readPastedComposerClipboard(clipboardData, literalText || isInCode(view));
+            captured ?? readPastedComposerClipboard(clipboardData, isInCode(view), literalText);
           if (!captured && clipboardData.files.length > 0 && !paste.context?.records.length)
             return false;
           if (!insertClipboardText(view, paste)) return false;
@@ -2139,7 +2163,11 @@ function ComposerPromptEditorTiptapInner(
               // Between list items a paragraph does not fit; ProseMirror's drop adds an item there.
               if (!$target.parent.canReplaceWith(index, index, paragraph)) return false;
               view.focus();
-              return insertClipboardText(view, readPastedComposerClipboard(data, literalText), pos);
+              return insertClipboardText(
+                view,
+                readPastedComposerClipboard(data, false, literalText),
+                pos,
+              );
             }
           }
           view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
@@ -2147,7 +2175,7 @@ function ComposerPromptEditorTiptapInner(
           view.focus();
           return insertClipboardText(
             view,
-            readPastedComposerClipboard(data, literalText || isInCode(view)),
+            readPastedComposerClipboard(data, isInCode(view), literalText),
           );
         },
       },
@@ -2177,7 +2205,8 @@ function ComposerPromptEditorTiptapInner(
     onPaste(event, (plainTextOnly) => {
       const paste = readPastedComposerClipboard(
         event.clipboardData,
-        plainTextOnly || literalText || (editor !== null && isInCode(editor.view)),
+        plainTextOnly || (editor !== null && isInCode(editor.view)),
+        literalText,
       );
       capturedPastes.current.set(event.nativeEvent, paste);
       return paste;
@@ -2277,7 +2306,7 @@ function ComposerPromptEditorTiptapInner(
         savedComment: citation.comment,
       });
       if (dismissal.kind !== "commit") return current.state;
-      const next = withAssistantCitationComment(citation, dismissal.comment);
+      const next = withDraftAnswer(citation, dismissal.comment, draftAnswerActions());
       const tr = current.state.tr
         .setNodeMarkup(pos, undefined, {
           ...node.attrs,

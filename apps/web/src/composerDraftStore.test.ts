@@ -660,6 +660,14 @@ describe("composerDraftStore context persistence", () => {
       const editorStore = await openStore();
       return { uploader, editor: editorStore.getState(), editorStore };
     };
+    it("leaves a readable quote for older tabs and recovers its choice on reload", async () => {
+      const prompt =
+        "[Assistant quote](t3-citation://v1/env/thread/reply?text=Build%3F&start=0&end=6&prefix=&suffix=&comment=defer&meaning=later)";
+      const { editor } = await openTabs((uploader) => uploader.setPrompt(threadRef, prompt));
+      expect(savedDraft().prompt).toBe(prompt.replace("&meaning=later", ""));
+      expect(editor.getComposerDraft(threadRef)?.prompt).toBe(prompt);
+    });
+
     const openEditorBeforeUpload = async (seed: (uploader: DraftActions) => void) => {
       const { uploader, editor } = await openTabs(seed);
       await saveFirstImage(uploader);

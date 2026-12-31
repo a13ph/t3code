@@ -140,7 +140,9 @@ export function parseIssueList(body: string): { rows: Row[]; more: boolean } | n
     return Html.first(content, "p.nodata") === undefined ? null : { rows: [], more: false };
   }
   const rows: Row[] = [];
-  for (const row of Html.all(table, "tr.issue")) {
+  for (const row of Html.all(table, "tr")) {
+    if (!Html.first(row, "td")) continue;
+    if (!Html.classes(row).includes("issue")) return null;
     const key = /^issue-(\d+)$/u.exec(Html.attr(row, "id") ?? "")?.[1];
     const title = Html.text(Html.first(Html.first(row, "td.subject"), "a"));
     const status = Html.text(Html.first(row, "td.status"));
@@ -158,6 +160,7 @@ export function parseIssueList(body: string): { rows: Row[]; more: boolean } | n
       updated,
     });
   }
+  if (rows.length === 0) return null;
   return { rows, more: Html.first(content, "li.next") !== undefined };
 }
 
@@ -244,7 +247,7 @@ export function parseHistory(body: string, base: string, issueUrl: string, offse
     const id = /^change-(\d+)$/u.exec(Html.attr(journal, "id") ?? "")?.[1];
     const header = Html.first(journal, "h4");
     const printed = journalTime(journal);
-    if (id === undefined || printed === null) continue;
+    if (id === undefined || printed === null) return null;
     const author = actor(Html.first(header, "a.user"));
     const createdAt = iso(printed, offset);
     const note = Html.markdown(Html.first(journal, "div.wiki"), base);
@@ -359,7 +362,9 @@ export const make = Effect.gen(function* () {
     if (issue === null) return yield* web.unreadable(operation);
     const offset = yield* offsetFor(operation, base, key, issue.created);
     const url = `${base}/issues/${key}`;
-    const { comments, events } = parseHistory(history, base, url, offset);
+    const parsed = parseHistory(history, base, url, offset);
+    if (parsed === null) return yield* web.unreadable(operation);
+    const { comments, events } = parsed;
     return { issue, comments, events, url, offset };
   });
 

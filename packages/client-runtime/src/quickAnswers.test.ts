@@ -35,9 +35,11 @@ const answered = (prompt: string, answer: "yes" | "no" | "explain" | "later") =>
 
 it("changes a quick answer, takes it back, and leaves written comments alone", () => {
   const other = cite("+", { ...item, text: "Red and green?" });
-  expect(answered(`${other} ${cite("+")} and more`, "no")).toBe(`${other} ${cite("-")} and more`);
+  expect(answered(`${other} ${cite("+")} and more`, "no")).toBe(
+    `${other} ${cite("-", { ...item, answerMeaning: "no" })} and more`,
+  );
   expect(answered(`before ${cite("later")} after`, "later")).toBe("before after");
-  expect(answered(cite(), "explain")).toBe(cite("explain"));
+  expect(answered(cite(), "explain")).toBe(cite("explain", { ...item, answerMeaning: "explain" }));
   expect(answered(`${cite("why this one?")} `, "yes")).toBeNull();
   expect(answered("no citation", "yes")).toBeNull();
   for (const written of ["+ but only on web", "- not yet", "? how"]) {
@@ -54,8 +56,8 @@ it("writes and recognises the words the settings give an answer", () => {
   const edit = (comment: string, answer: "yes" | "no") =>
     quickAnswerEdit(cite(comment), item, answer, actions)?.text;
 
-  expect(edit("-", "yes")).toBe(cite("sure"));
-  expect(edit("Fine", "no")).toBe(cite("-"));
+  expect(edit("-", "yes")).toBe(cite("sure", { ...item, answerMeaning: "yes" }));
+  expect(edit("Fine", "no")).toBe(cite("-", { ...item, answerMeaning: "no" }));
   expect(edit("fine", "yes")).toBe("");
   // No longer a word of any answer, so it is the user's own comment.
   expect(edit("ok", "no")).toBeUndefined();
@@ -67,6 +69,11 @@ it("finds the last citation of the same passage, whatever its comment", () => {
   const text = `${cite("+")} and ${cite("why?")} and ${cite("-", { ...item, start: 5 })}`;
   expect(findCitationOf(text, { ...item, comment: "other" })?.citation.comment).toBe("why?");
   expect(findCitationOf(text, { ...item, start: 9 })).toBeNull();
+  const chosen = { ...item, answerRoutes: { thread: false } };
+  expect(findCitationOf(cite("+", chosen), item)?.citation.comment).toBe("+");
+  expect(quickAnswerEdit(cite("+", chosen), item, "no")?.text).toBe(
+    cite("-", { ...chosen, answerMeaning: "no" }),
+  );
 });
 
 it("finds the number a section opens with", () => {

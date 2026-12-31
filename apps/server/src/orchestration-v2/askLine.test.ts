@@ -57,6 +57,11 @@ describe("hasAskLine", () => {
     expect(hasAskLine("```\ncode\n```\n❓ Q?")).toBe(true);
   });
 
+  it("reads a line that opens and closes its backticks as inline code", () => {
+    expect(hasAskLine("```cmd```\n❓ Q?")).toBe(true);
+    expect(hasAskLine("~~~a`b\n❓ Q?\n~~~")).toBe(false);
+  });
+
   it("returns at once on a long run of blanks", () => {
     // A regex of overlapping blank repeats takes seconds on these; the vitest timeout catches that.
     const blanks = " ".repeat(60_000);

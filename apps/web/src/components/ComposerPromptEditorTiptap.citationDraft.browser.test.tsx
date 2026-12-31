@@ -1,8 +1,5 @@
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
-import {
-  serializeAssistantCitation,
-  withAssistantCitationComment,
-} from "@t3tools/shared/assistantCitations";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { createRef, useState } from "react";
 import { expect, it } from "vite-plus/test";
 
@@ -158,7 +155,7 @@ it("keeps the following word whole when typing after a citation saved mid-text",
     .element(screen.getByRole("status"))
     .toHaveAttribute(
       "data-prompt",
-      `See ${serializeAssistantCitation(withAssistantCitationComment(citation, "note"))}x world`,
+      `See ${serializeAssistantCitation({ ...citation, comment: "note", answerMeaning: "plain" })}x world`,
     );
 });
 
@@ -234,7 +231,7 @@ it("keeps an existing citation when editing its comment is cancelled", async () 
     .element(screen.getByRole("status"))
     .toHaveAttribute(
       "data-prompt",
-      `See ${serializeAssistantCitation({ ...citation, comment: "+ but later" })} `,
+      `See ${serializeAssistantCitation({ ...citation, comment: "+ but later", answerMeaning: "plain" })} `,
     );
 });
 

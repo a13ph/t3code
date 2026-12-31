@@ -1,4 +1,5 @@
 import "../../composer-markdown-math";
+import { recalledAnswersText } from "@t3tools/client-runtime/answer-routing";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
   EnvironmentContextRecord,
@@ -187,7 +188,7 @@ export function recallComposerMessage(
   const prompt = restoreTrailingTokenSpace(
     replaceComposerContextReferences(
       recallableComposerPrompt(
-        message.text,
+        recalledAnswersText(message.text),
         new Set([
           ...[...threadRecords, ...environmentRecords].map((record) => record.contextId),
           ...attachmentChips.keys(),

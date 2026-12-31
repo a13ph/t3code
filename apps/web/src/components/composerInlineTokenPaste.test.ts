@@ -53,6 +53,16 @@ describe("importPastedComposerText", () => {
     expect(importPastedComposerText(withBrackets, importAll([]))).toBe(chip("Fix login"));
   });
 
+  it("leaves pasted answers off even for plain text and preserves literal form input", () => {
+    const quote =
+      "[Assistant quote](t3-citation://v1/env/thread/reply?text=Build+it%3F&start=0&end=9&prefix=&suffix=&comment=yes";
+    const data = { getData: (type: string) => (type === "text/plain" ? quote + ")" : "") };
+    const off = quote + "&routes=%7B%7D)";
+    expect(readPastedComposerClipboard(data).text).toBe(off);
+    expect(readPastedComposerClipboard(data, true).text).toBe(off);
+    expect(readPastedComposerClipboard(data, true, true).text).toBe(quote + ")");
+  });
+
   it("imports CRLF and CR clipboard text with LF line breaks", () => {
     expect(
       importPastedComposerText(clipboard({ "text/plain": "x\r\n\r\ny\rz" }), () => new Map()),

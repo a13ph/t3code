@@ -58,6 +58,9 @@ export function selectTurnFoldReplies(
       showsUnlessRestated &&
       inView.some((later) => restates(later.text, step.text, retryIds?.has(later.id) ?? false));
     if (retryIds !== undefined && !restated) retainedIds.add(step.id);
+    if (step.sent && restated && inView.some((later) => later.text === step.text)) {
+      retainedIds.delete(step.id);
+    }
     if (foldsWhenRestated && restated && !retainedIds.has(step.id)) restatedIds.add(step.id);
     if (retainedIds.has(step.id) || step.id === terminalId || (showsUnlessRestated && !restated)) {
       inView.push(step);
@@ -73,8 +76,10 @@ export interface RewrittenReplies {
   readonly restatedIds: Set<string>;
 }
 
-export function emptyRewrittenReplies(): RewrittenReplies {
-  return { replacedIds: new Set(), restatedIds: new Set() };
+export function emptyRewrittenReplies(
+  restatedFinals: ReadonlyMap<string, string>,
+): RewrittenReplies {
+  return { replacedIds: new Set(restatedFinals.keys()), restatedIds: new Set() };
 }
 
 /** Adds one turn's rewritten replies to `rewritten` and returns the ones that stay in view. */
@@ -87,7 +92,6 @@ export function collectTurnFoldReplies(
   const fold = selectTurnFoldReplies(replies, steps, restatedFinals);
   for (const id of fold.replacedIds) rewritten.replacedIds.add(id);
   for (const id of fold.restatedIds) rewritten.restatedIds.add(id);
-  for (const id of restatedFinals.keys()) rewritten.replacedIds.add(id);
   return fold.retainedIds;
 }
 

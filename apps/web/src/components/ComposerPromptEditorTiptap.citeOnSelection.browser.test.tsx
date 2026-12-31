@@ -1,12 +1,9 @@
 import { DEFAULT_CLIENT_SETTINGS, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
-import {
-  serializeAssistantCitation,
-  withAssistantCitationComment,
-} from "@t3tools/shared/assistantCitations";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { createRef, useState } from "react";
 import { expect, it } from "vite-plus/test";
 
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { findAssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
@@ -33,6 +30,7 @@ type EditorRef = React.RefObject<ComposerPromptEditorHandle | null>;
 
 function Composer({ editorRef }: { editorRef: EditorRef }) {
   const [prompt, setPrompt] = useState(promptWithCitation);
+  const [cursor, setCursor] = useState(promptWithCitation.length);
   return (
     <>
       <div data-assistant-citation-viewport="">
@@ -48,25 +46,40 @@ function Composer({ editorRef }: { editorRef: EditorRef }) {
       <ComposerPromptEditor
         editorRef={editorRef}
         value={prompt}
-        cursor={0}
+        cursor={cursor}
         contextRecords={new Map()}
         skills={[]}
         disabled={false}
         placeholder=""
-        onChange={setPrompt}
+        onChange={(nextPrompt, nextCursor) => {
+          setPrompt(nextPrompt);
+          setCursor(nextCursor);
+        }}
+        onCitationSubmitAndSend={() => {
+          setPrompt("");
+          setCursor(0);
+          return true;
+        }}
         onPaste={() => {}}
       />
     </>
   );
 }
 
-function citeOnSelectionSetting(citeOnSelection: boolean): Disposable {
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, citeOnSelection });
+function citeOnSelectionSetting(
+  citeOnSelection: boolean,
+  keepSelectionAfterCite = true,
+): Disposable {
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    citeOnSelection,
+    keepSelectionAfterCite,
+  });
   return { [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS) };
 }
 
 // Opens the comment of a citation just inserted after "See ", as a Cite does.
-async function renderFreshCitation() {
+async function renderFreshCitation(selected = false) {
   const editorRef = createRef<ComposerPromptEditorHandle>();
   const screen = await render(<Composer editorRef={editorRef} />);
   const sourceAnchor = findAssistantCitationSourceAnchor(document, citation);
@@ -76,7 +89,7 @@ async function renderFreshCitation() {
       previousValue: "See ",
       value: promptWithCitation,
       citationStart: "See ".length,
-      sourceAnchor,
+      sourceAnchor: { ...sourceAnchor, selected },
       insertedSpaces: { before: false, after: true },
     }),
   );
@@ -106,7 +119,11 @@ it("keeps a commented citation when a press on assistant text starts the next on
   await userEvent.keyboard("check this");
   await page.getByText("hello world").click();
 
-  const note = serializeAssistantCitation(withAssistantCitationComment(citation, "check this"));
+  const note = serializeAssistantCitation({
+    ...citation,
+    comment: "check this",
+    answerMeaning: "plain",
+  });
   await expect.poll(promptOf(screen)).toBe(`See ${note} `);
 });
 
@@ -118,4 +135,76 @@ it("keeps an uncommented citation on the same press while cite on selection is o
 
   await expect.element(page.getByLabelText("Comment on selected text")).not.toBeInTheDocument();
   expect(promptOf(screen)()).toBe(promptWithCitation);
+});
+
+const selectedText = () => getSelection()?.toString();
+
+it.each([
+  { close: "Save", comment: "check this" },
+  { close: "Cancel", comment: null },
+  { close: "Escape", comment: null },
+])("selects the cited text again after $close, until a key is typed", async (test) => {
+  using _settings = citeOnSelectionSetting(true);
+  await using screen = await renderFreshCitation(true);
+  if (test.comment) await userEvent.keyboard(test.comment);
+  if (test.close === "Escape") await userEvent.keyboard("{Escape}");
+  else await userEvent.click(page.getByRole("button", { name: test.close, exact: true }));
+  await expect.poll(selectedText).toBe("hello");
+
+  using listeners = new DisposableStack();
+  const copied: Array<string | undefined> = [];
+  const onCopy = () => copied.push(selectedText());
+  document.addEventListener("copy", onCopy);
+  listeners.defer(() => document.removeEventListener("copy", onCopy));
+  await userEvent.keyboard("{Control>}c{/Control}");
+  expect(copied).toEqual(["hello"]);
+  expect(selectedText()).toBe("hello");
+
+  await userEvent.keyboard("ok");
+  // Cancel and Escape take a fresh citation out again.
+  const note = test.comment
+    ? `${serializeAssistantCitation({ ...citation, comment: test.comment, answerMeaning: "plain" })} `
+    : "";
+  await expect.poll(promptOf(screen)).toBe(`See ${note}ok`);
+  expect(selectedText()).toBe("");
+});
+
+it("selects the cited text again after Save and send has emptied the composer", async () => {
+  using _settings = citeOnSelectionSetting(true);
+  await using screen = await renderFreshCitation(true);
+
+  await userEvent.keyboard("check this{Control>}{Enter}{/Control}");
+
+  await expect.poll(promptOf(screen)).toBe("");
+  await expect.poll(selectedText).toBe("hello");
+  await userEvent.keyboard("ok");
+  await expect.poll(promptOf(screen)).toBe("ok");
+});
+
+it("takes text that a system panel inserts while the cited text is selected", async () => {
+  using _settings = citeOnSelectionSetting(true);
+  await using screen = await renderFreshCitation(true);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(selectedText).toBe("hello");
+
+  // Windows opens its emoji panel so, and the panel inserts without a key press.
+  await userEvent.keyboard("{Meta>}.{/Meta}");
+  await act(() => cdp().send("Input.insertText", { text: "ok" }));
+
+  await expect.poll(promptOf(screen)).toBe("See ok");
+});
+
+it("leaves the selection to the composer while keeping it is off", async () => {
+  using _settings = citeOnSelectionSetting(true, false);
+  await using screen = await renderFreshCitation(true);
+
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .poll(() => document.activeElement?.closest("[contenteditable=true]") != null)
+    .toBe(true);
+  expect(selectedText()).toBe("");
+  await userEvent.keyboard("ok");
+
+  await expect.poll(promptOf(screen)).toBe("See ok");
+  expect(selectedText()).toBe("");
 });

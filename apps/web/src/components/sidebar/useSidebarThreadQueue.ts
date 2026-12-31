@@ -87,8 +87,7 @@ export function useSidebarThreadQueue(input: {
       queueThreadKeys,
       leavingThreadKey: routeRowThreadKey,
     }),
-    "thread.jumpFirstUnpinned":
-      unpinnedThreadKeys.find((threadKey) => threadKey !== routeRowThreadKey) ?? null,
+    "thread.jumpFirstUnpinned": unpinnedThreadKeys[0] ?? null,
   };
 
   const committedRef = useRef({ activeThreads, threadByKey, unpinnedThreadKeys });

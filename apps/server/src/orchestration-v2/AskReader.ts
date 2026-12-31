@@ -612,8 +612,8 @@ export const runAskReader = Effect.fn("AskReader.run")(function* (input: {
         if (entry === undefined) continue;
         const failures = Math.max(0, entry.failures - counted);
         threadBackoff.set(failedId, { ...entry, failures });
-        failedInARow.set(failedId, 0);
       }
+      failedInARow.clear();
       return;
     }
     pause = undefined;
@@ -809,6 +809,12 @@ export const unreadAskThreadIds = (
       AND coalesce(json_extract(newest.payload_json, '$.streaming'), 0) <> 1
       AND json_extract(newest.payload_json, '$.text') IS NOT NULL
       AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runtime_requests answered
+        WHERE answered.thread_id = t.thread_id
+          AND answered.kind = 'user_input' AND answered.status = 'resolved'
+          AND answered.resolved_at > newest.updated_at
+      )
+      AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages later
         WHERE later.thread_id = t.thread_id AND later.role = 'user'
           AND json_extract(later.payload_json, '$.createdBy') = 'user'
@@ -888,6 +894,10 @@ const make = Effect.gen(function* () {
           FROM orchestration_v2_projection_messages
           WHERE thread_id = ${threadId} AND role = 'assistant'
             AND created_at > coalesce(${since}, '')
+            AND updated_at >= coalesce((
+              SELECT max(resolved_at) FROM orchestration_v2_projection_runtime_requests
+              WHERE thread_id = ${threadId} AND kind = 'user_input' AND status = 'resolved'
+            ), '')
           ORDER BY created_at DESC, message_id DESC
           LIMIT ${MAX_READER_REPLIES}
         `;

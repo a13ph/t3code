@@ -8,7 +8,8 @@ import { VoiceInputPill } from "./VoiceInputPill";
 
 /** A kept recording being transcribed again. It needs no press; the X gives the take up. */
 export function VoiceInputRetryPill(props: {
-  reason: string;
+  /** Why the last attempt failed, once there was one. */
+  reason?: string;
   size?: "default" | "compact" | undefined;
   onDiscard(): void;
 }) {
@@ -41,7 +42,7 @@ export function VoiceInputRetryPill(props: {
         }
         label={
           <>
-            <div>{props.reason}</div>
+            {props.reason ? <div>{props.reason}</div> : null}
             <div>{gt`The recording is kept until its text arrives.`}</div>
           </>
         }

@@ -58,6 +58,7 @@ class Child {
     this.stderr = "";
     this.stderrDroppedBytes = 0;
     this.exitRaw = null;
+    this.closing = false;
     this.exit = null;
     this.stdoutEnded = false;
     this.conn = null;
@@ -134,10 +135,24 @@ class Conn {
     this.socket = socket;
     this.attached = null;
     this.chain = Promise.resolve();
+    this.flush = null;
+    socket.on("drain", () => {
+      this.flush?.();
+      if (!socket.writableNeedDrain) {
+        this.attached?.proc.stdout.resume();
+        this.attached?.proc.stderr.resume();
+        socket.resume();
+      }
+    });
   }
 
   send(obj) {
-    if (!this.socket.destroyed && this.socket.writable) this.socket.write(frame(obj));
+    if (this.socket.destroyed || !this.socket.writable) return;
+    if (!this.socket.write(frame(obj))) {
+      this.socket.pause();
+      this.attached?.proc.stdout.pause();
+      this.attached?.proc.stderr.pause();
+    }
   }
 }
 
@@ -155,7 +170,6 @@ export async function startKeeper(options = {}) {
   await prepareSocketPath(socketPath);
 
   function appendLine(rec, line) {
-    const seq = rec.nextSeq;
     rec.nextSeq += 1;
     rec.lines.push(line);
     rec.bytes += Buffer.byteLength(line) + 1;
@@ -165,7 +179,7 @@ export async function startKeeper(options = {}) {
       rec.lostLines += 1;
       rec.dropOldest();
     }
-    if (rec.conn) rec.conn.send({ ev: "out", handle: rec.handle, n: seq, line });
+    rec.conn?.flush?.();
     noteStdout(rec, line);
   }
 
@@ -286,13 +300,7 @@ export async function startKeeper(options = {}) {
       "info",
       `exit ${rec.handle} pid ${rec.pid} code ${rec.exit.code} signal ${rec.exit.signal} lines ${rec.nextSeq - 1}`,
     );
-    if (rec.conn)
-      rec.conn.send({
-        ev: "exit",
-        handle: rec.handle,
-        code: rec.exit.code,
-        signal: rec.exit.signal,
-      });
+    rec.conn?.flush?.();
     clearTimeout(rec.orphanTimer);
     for (const w of rec.exitWaiters.splice(0)) w(rec.exit);
     scheduleTtl(rec);
@@ -382,7 +390,16 @@ export async function startKeeper(options = {}) {
           }
         }
         if (rec.stdoutEnded) finalizeExit(rec);
-        else setTimeout(() => finalizeExit(rec), opts.stdoutDrainMs).unref();
+        else {
+          const finish = () => {
+            if (rec.stdoutEnded) return;
+            // An explicit close discards the backlog and must also finish for a stuck reader.
+            if (!rec.closing && rec.conn?.socket.writableNeedDrain) {
+              setTimeout(finish, opts.stdoutDrainMs).unref();
+            } else finalizeExit(rec);
+          };
+          setTimeout(finish, opts.stdoutDrainMs).unref();
+        }
       });
     });
   }
@@ -413,8 +430,11 @@ export async function startKeeper(options = {}) {
     const rec = conn.attached;
     if (!rec) return;
     conn.attached = null;
+    conn.flush = null;
     if (rec.conn === conn) {
       rec.conn = null;
+      rec.proc.stdout.resume();
+      rec.proc.stderr.resume();
       log(
         "info",
         `detach ${rec.handle} conn ${conn.id} (${reason}) alive ${rec.alive} last ${rec.nextSeq - 1}`,
@@ -433,8 +453,12 @@ export async function startKeeper(options = {}) {
     if (rec.conn && rec.conn !== conn) {
       const old = rec.conn;
       old.attached = null;
-      old.send({ ev: "detached", handle: rec.handle, reason: "replaced" });
-      old.socket.end();
+      old.flush = null;
+      if (old.socket.writableNeedDrain) old.socket.destroy();
+      else {
+        old.send({ ev: "detached", handle: rec.handle, reason: "replaced" });
+        old.socket.end();
+      }
       log("info", `attach ${rec.handle}: conn ${conn.id} replaces conn ${old.id}`);
     }
     rec.conn = conn;
@@ -455,14 +479,28 @@ export async function startKeeper(options = {}) {
   }
 
   function replay(conn, rec, after) {
-    if (after + 1 < rec.firstSeq) {
-      conn.send({ ev: "gap", handle: rec.handle, from: after + 1, to: rec.firstSeq - 1 });
+    // Keep a cursor into the bounded history, not another queue of serialized lines.
+    let next = after + 1;
+    conn.flush = () => {
+      if (conn.socket.destroyed || !conn.socket.writable || conn.socket.writableNeedDrain) return;
+      if (next < rec.firstSeq) {
+        conn.send({ ev: "gap", handle: rec.handle, from: next, to: rec.firstSeq - 1 });
+        next = rec.firstSeq;
+      }
+      while (next < rec.nextSeq && !conn.socket.writableNeedDrain) {
+        conn.send({ ev: "out", handle: rec.handle, n: next, line: rec.lineAt(next) });
+        next++;
+      }
+      if (rec.exit !== null && !conn.socket.writableNeedDrain) {
+        conn.flush = null;
+        conn.send({ ev: "exit", handle: rec.handle, code: rec.exit.code, signal: rec.exit.signal });
+      }
+    };
+    conn.flush();
+    if (!conn.socket.writableNeedDrain) {
+      rec.proc.stdout.resume();
+      rec.proc.stderr.resume();
     }
-    const from = Math.max(after + 1, rec.firstSeq);
-    for (let n = from; n < rec.nextSeq; n++)
-      conn.send({ ev: "out", handle: rec.handle, n, line: rec.lineAt(n) });
-    if (rec.exit !== null)
-      conn.send({ ev: "exit", handle: rec.handle, code: rec.exit.code, signal: rec.exit.signal });
   }
 
   function needAttached(conn) {
@@ -556,13 +594,19 @@ export async function startKeeper(options = {}) {
       }
       case "close": {
         const rec = msg.handle ? lookup(msg.handle) : needAttached(conn);
+        rec.closing = true;
         const exit = await closeChild(
           rec,
           msg.eofGraceMs ?? opts.eofGraceMs,
           msg.termGraceMs ?? opts.termGraceMs,
         );
         // the closer has the exit status: that acknowledges it
-        if (rec.conn) detachConn(rec.conn, "closed");
+        if (rec.conn) {
+          const reader = rec.conn;
+          detachConn(reader, "closed");
+          // A blocked replay never delivered its exit. Let the reader observe the disconnect.
+          if (reader !== conn && reader.socket.writableNeedDrain) reader.socket.destroy();
+        }
         children.delete(rec.handle);
         clearTimeout(rec.ttlTimer);
         return { exit };

@@ -150,6 +150,28 @@ describe("beginQueuedRunEdit", () => {
     expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]?.message).toBeUndefined();
   });
 
+  it("opens a message whose answer is out with that answer off, and says it was sent", () => {
+    const threadKey = "env-exit:thread-answered";
+    const runId = RunId.make("run-1");
+    const quote =
+      "[Assistant quote](t3-citation://v1/env/thread/reply?text=May+I%3F&start=0&end=6&prefix=&suffix=&comment=yes";
+    const to = "[Parser](t3-thread://v2/env/parser).";
+    beginQueuedRunEdit(
+      threadKey,
+      {
+        ...edit([]),
+        originalText: `${quote})\n\nT3 Code also sends this answer to ${to}`,
+      },
+      Atom.make<ReadonlyArray<{ readonly id: RunId; readonly status: string }> | null>([
+        { id: runId, status: "queued" },
+      ]),
+    );
+
+    expect(getComposerDraftSnapshot(queuedEditDraftKey(threadKey, runId)).text).toBe(
+      `${quote}&routes=%7B%7D)\n\nT3 Code sent this answer, as it was before an edit, to ${to}`,
+    );
+  });
+
   it("recovers changed text into an empty thread draft", async () => {
     await waitForComposerDraftsLoaded();
     const threadKey = "env-exit:thread-changed-recover";

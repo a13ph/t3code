@@ -24,6 +24,8 @@ import {
   openAssistantCitation,
   useSideChatParentId,
 } from "../../lib/assistantCitationNavigation";
+import { useClientSettings } from "../../hooks/useSettings";
+import { keepSelection } from "../../lib/keptSelection";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
@@ -32,6 +34,7 @@ import {
   AssistantCitationCommentEditor,
   type AssistantCitationCommentEditorHandle,
   type AssistantCitationSpeechTarget,
+  type CitationAnswerRoutes,
 } from "./AssistantCitationCommentEditor";
 import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCommentDismissal";
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
@@ -235,6 +238,7 @@ export function AssistantCitationChip({
     onDiscard?: () => void;
     onSave: (comment: string) => boolean;
     onSaveAndSend?: (comment: string) => boolean;
+    answerRoutes?: CitationAnswerRoutes | undefined;
     onDraftChange?: (comment: string) => void;
     onRestoreFocus?: () => void;
   };
@@ -256,6 +260,15 @@ export function AssistantCitationChip({
   useEffect(() => {
     if (!commentOpen) draftCommentRef.current = null;
   }, [commentOpen]);
+  const keepsSelection = useClientSettings((settings) => settings.keepSelectionAfterCite);
+  // Set by Save and Cancel. A press elsewhere closes the comment too, and makes its own selection.
+  const selectAgainRef = useRef(false);
+  const selectAgain = () => {
+    selectAgainRef.current = false;
+    if (!keepsSelection || !sourceAnchor?.selected) return;
+    // The composer takes focus, and the selection with it, in an animation frame of its own.
+    requestAnimationFrame(() => keepSelection(sourceAnchor, citation));
+  };
   const settleDraft = (reason: string, discardIfEmpty: boolean): DraftOutcome => {
     const dismissal = resolveAssistantCitationCommentDismissal({
       reason,
@@ -360,8 +373,12 @@ export function AssistantCitationChip({
                 eventDetails.reason === "outside-press" &&
                 isAssistantTextPress(eventDetails.event),
             );
-            if (outcome === "keep-open") eventDetails.cancel();
-            else closeWith(outcome);
+            if (outcome === "keep-open") {
+              eventDetails.cancel();
+              return;
+            }
+            selectAgainRef.current = eventDetails.reason === "escape-key";
+            closeWith(outcome);
           }}
         >
           <PopoverTrigger
@@ -419,6 +436,7 @@ export function AssistantCitationChip({
                             commentPopupRef.current?.contains(activeElement)))
                       ) {
                         commentEditor.onRestoreFocus?.();
+                        if (selectAgainRef.current) selectAgain();
                       }
                       return false;
                     }
@@ -445,6 +463,7 @@ export function AssistantCitationChip({
                 inputRef={commentInputRef}
                 editorRef={editorRef}
                 speechTarget={commentEditor.speechTarget}
+                answerRoutes={commentEditor.answerRoutes}
                 onVoiceSetupOpenChange={setVoiceSetupOpen}
                 onDraftChange={(comment) => {
                   draftCommentRef.current = comment;
@@ -452,6 +471,7 @@ export function AssistantCitationChip({
                 }}
                 onSubmit={(comment) => {
                   if (!commentEditor.onSave(comment)) return false;
+                  selectAgainRef.current = true;
                   commentEditor.onOpenChange(false);
                   return true;
                 }}
@@ -459,6 +479,7 @@ export function AssistantCitationChip({
                   ? {
                       onSubmitAndSend: (comment: string) => {
                         if (!commentEditor.onSaveAndSend?.(comment)) return false;
+                        selectAgainRef.current = true;
                         commentEditor.onOpenChange(false);
                         return true;
                       },
@@ -466,8 +487,11 @@ export function AssistantCitationChip({
                   : {})}
                 onCancel={() => {
                   if (commentEditor.onCancel) {
+                    // Takes the citation out, and this chip with it.
                     commentEditor.onCancel();
+                    selectAgain();
                   } else {
+                    selectAgainRef.current = true;
                     commentEditor.onOpenChange(false);
                   }
                 }}
@@ -487,7 +511,10 @@ type DraftOutcome = "close" | "keep-open" | "discard";
 function isAssistantTextPress(event: Event): boolean {
   return (
     isElementOfAnyWindow(event.target) &&
-    event.target.closest(ASSISTANT_CITATION_SOURCE_SELECTOR) !== null
+    event.target.closest(ASSISTANT_CITATION_SOURCE_SELECTOR) !== null &&
+    event.target.closest(
+      'a[href], button, input, textarea, select, [role="button"], [role="link"]',
+    ) === null
   );
 }
 

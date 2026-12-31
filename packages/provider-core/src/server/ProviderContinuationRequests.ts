@@ -29,6 +29,19 @@ export interface ProviderContinuationRequest {
   /** adapter_buffered (default) ingests existing CLI output; message_text delivers app-owned wake text. */
   readonly delivery?: "adapter_buffered" | "message_text";
   readonly messageId?: MessageId;
+  /**
+   * How many recorded refusals this message already met. A refused command is never planned again,
+   * so each attempt dispatches under a command id of its own.
+   */
+  readonly refusals?: number;
+  /** Dispatch committed or the request reached a terminal disposition (e.g. archived). */
+  readonly onProcessed?: () => Effect.Effect<void>;
+  /**
+   * A durable request can be offered again after an unsuccessful attempt. `refused` says that this
+   * attempt's command has a recorded refusal, so only one more `refusals` can get it through. A
+   * first failure is never reported so: its message may have been committed.
+   */
+  readonly onDispatchFailed?: (failure: { readonly refused: boolean }) => Effect.Effect<void>;
   readonly dispatchIfCurrent?: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<Option.Option<A>, E, R>;

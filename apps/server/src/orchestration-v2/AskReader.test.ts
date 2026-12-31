@@ -751,6 +751,27 @@ describe("runAskReader", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("counts a remaining thread's failures afresh after an outage", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<string>();
+      const byId: Record<string, StubThread> = { a: reply("a"), b: reply("b"), c: reply("c") };
+      const { source, stored } = stubThreads(byId, ["a", "b", "c"]);
+      yield* runAskReader({
+        threads: source,
+        backends: [failing(reads, () => ({}))],
+        turnEnds: Stream.never,
+      });
+      expect(yield* Queue.take(reads)).toBe("a");
+      expect(yield* Queue.take(reads)).toBe("b");
+      expect(yield* Queue.take(reads)).toBe("c");
+      yield* TestClock.adjust("9 minutes");
+      delete byId.a;
+      delete byId.b;
+      yield* TestClock.adjust("1 hour");
+      expect(stored).toMatchObject([{ messageId: "c", asks: true, reader: "none" }]);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("flags three replies that always fail once other reads succeed between", () =>
     Effect.gen(function* () {
       const reads = yield* Queue.unbounded<string>();

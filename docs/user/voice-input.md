@@ -42,8 +42,57 @@ The **Model** line downloads the selected model. To pick another, open **Advance
 - You can keep typing, paste text, or mention files in the chat composer while you dictate. Cancelling dictation keeps your edits.
 - Press the microphone button or `mod+shift+d` to start (`Esc` discards; max recording length: **5 minutes**). While you record, the microphone becomes **Stop**: press it or the shortcut again to put the transcript in your draft without sending.
 - Configure tap vs. hold behavior in **Settings → Voice → Advanced → Dictation shortcut** (**Auto**, **Hold**, or **Toggle**), or remap the chord in [Keybindings](./keybindings.md).
-- If transcription fails, the recording is kept and sent again by itself until its text arrives, for example while the connection is down or a model is still loading. The composer shows **Retrying…** meanwhile; **Discard recording** gives it up. A Send you pressed is held for the first few retries, then given back so you can edit the draft; the text still lands in it. A problem that waiting cannot fix, such as a missing API key, shows **Retry transcription** once you stop, and the recording waits for you. Until it is transcribed or discarded, the microphone in other drafts waits too. Closing the app or choosing another destination drops it.
+- If transcription fails, the recording is kept and sent again by itself until its text arrives, for example while the connection is down or a model is still loading. The composer shows **Retrying…** meanwhile; **Discard recording** gives it up. A Send you pressed is held for the first few retries, then given back so you can edit the draft; the text still lands in it. A problem that waiting cannot fix, such as a missing API key, shows **Retry transcription** once you stop, and the recording waits for you. Until it is transcribed or discarded, the microphone in other drafts waits too.
+- In a chat's composer, a stopped recording also survives closing, reloading or updating the app. It is stored on this device until its text is in the draft, and the next start sends it again. A **Send** you had pressed is not repeated: the text waits in the draft. If you chose another voice destination meanwhile, nothing goes there until you press **Retry transcription** (**Retry dictation** in the mobile app). In other editors, closing the app drops the recording.
 - Pressing **Send** (or Save/Comment/Submit) while recording finishes transcription and submits automatically.
+
+## Voice mode
+
+On web and desktop, choose **Start voice mode** beside the microphone
+or in the command palette. This arms only the open thread.
+Choose a transcription destination in Voice settings first.
+Use the regular microphone for **Raw audio**.
+
+Hold **Hold to speak** with the pointer, or focus it and hold Space.
+The dictation shortcut (`mod+shift+d`) also holds to speak while voice
+mode is on. Wait for **Release to send**, then speak. Releasing sends
+only the transcript. Your typed draft and its attachments stay in the
+composer. Pauses do nothing. Pressing during playback stops it, and so
+does dictating with the regular microphone.
+
+A spoken message is sent like a typed one: it uses an armed `/clear`,
+and a Claude thread that would be compacted first is compacted first.
+
+Voice mode reads only the final answer to a voice message from this
+window. It uses your Read Aloud settings, or the system voice when
+Read Aloud is off. An approval or a question stops the voice, and the
+answer is read once you have decided.
+The microphone stays closed until the next press.
+A dictation that failed and waits for **Retry transcription** holds the
+microphone: retry or discard it before you hold to speak.
+
+Once you let go, the words are sent when their transcript arrives, even
+if you switch windows or it takes a while. They wait for **Send** or
+**Discard** instead, and voice mode says why, when:
+
+- you switch windows while still holding
+- another turn starts, or an approval or a question arrives
+- you leave the thread or end voice mode
+- transcription takes five tries
+
+If the thread is not connected when the transcript arrives, the words
+go out by themselves once it is, unless one of these happens first.
+
+If the connection drops before a message is confirmed, voice mode says
+it may already have been sent. **Send** does not send it twice.
+
+**Discard** also gives up a recording that is still being transcribed.
+**End voice mode** or leaving the thread turns the mode off. A notice
+then names the thread your unsent words wait in, and **Open** takes you
+back to them. Reloading the tab keeps finished transcripts in session
+storage when available. Open the thread and choose **Send** to retry
+or **Discard** to clear the words. Closing the tab ends that storage.
+Reloading before transcription finishes loses the recording.
 
 ## Improve recognition and cleanup
 

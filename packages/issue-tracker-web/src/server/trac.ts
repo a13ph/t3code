@@ -90,10 +90,19 @@ export function parseQuery(body: string, base: string): TrackerIssueSummary[] | 
   const table = Html.first(content, "table.tickets");
   if (table === undefined) return null;
   const items: TrackerIssueSummary[] = [];
-  for (const row of Html.all(Html.first(table, "tbody"), "tr")) {
+  const rows = Html.all(Html.first(table, "tbody"), "tr");
+  for (const row of rows) {
     const cell = (name: string) => Html.first(row, `td.${name}`);
-    // The single cell of "No tickets found".
-    if (cell("summary") === undefined) continue;
+    if (cell("summary") === undefined) {
+      // The empty query has one cell spanning the result columns.
+      const cells = Html.all(row, "td");
+      return rows.length === 1 &&
+        cells.length === 1 &&
+        cell("id") === undefined &&
+        Html.attr(cells[0]!, "colspan") !== undefined
+        ? []
+        : null;
+    }
     const key = /(\d+)/u.exec(Html.text(cell("id")))?.[1];
     const title = Html.text(cell("summary"));
     const status = Html.text(cell("status"));
@@ -359,18 +368,14 @@ export const make = Effect.gen(function* () {
         if (number === undefined) params.append("summary", `~${literal(query)}`);
         else params.append("id", number);
       }
-      const answer = yield* get(operation, `/query?${params.toString()}`, saved).pipe(
-        Effect.map((result) => ({ base: result.base, body: result.body })),
-        // Trac answers a page past the last with an error.
-        Effect.catchIf(
-          (error) => page > 1 && error.reason === "failed",
-          () => Effect.succeed(null),
-        ),
-      );
-      if (answer === null) return { items: [], nextCursor: null };
+      const answer = yield* get(operation, `/query?${params.toString()}`, saved);
       const items = parseQuery(answer.body, answer.base);
       if (items === null) return yield* web.unreadable(operation);
-      return { items, nextCursor: items.length === input.limit ? String(page + 1) : null };
+      // Trac answers a page past the last with an error, so only its own link leads to another.
+      const more = Html.all(Html.parsePage(answer.body), "link").some(
+        (link) => Html.attr(link, "rel") === "next",
+      );
+      return { items, nextCursor: more ? String(page + 1) : null };
     }),
 
     getIssue: Effect.fn("TracIssueTracker.getIssue")(function* (input) {

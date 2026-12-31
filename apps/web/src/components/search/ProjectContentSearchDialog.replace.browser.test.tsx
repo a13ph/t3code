@@ -91,7 +91,7 @@ it("replaces every listed match after Mod+H and a confirmed Replace all", async 
 
   await page.getByRole("button", { name: "Replace all" }).click();
   expect(writes).toEqual([]);
-  const confirm = page.getByRole("button", { name: /Confirm: replace 2 in 2 files/ });
+  const confirm = page.getByRole("button", { name: /Confirm: replace 3 in 2 files/ });
   await confirm.click();
 
   await expect

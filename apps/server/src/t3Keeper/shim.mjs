@@ -32,6 +32,8 @@ export class KeeperProcess extends NodeEvents.EventEmitter {
     this._pending = new Map();
     this._finished = false;
     this._ackScheduled = false;
+    // the caller asked the child to end: from then on nobody has to read stdout
+    this._ending = false;
 
     // a child `spawnLocal` started because the keeper could not be reached
     this.local = false;
@@ -77,6 +79,7 @@ export class KeeperProcess extends NodeEvents.EventEmitter {
             return cb();
           }
           if (this.detached || this._finished) return cb();
+          this._readToExit();
           this._request({ op: "eof" }).then(
             () => cb(),
             () => cb(),
@@ -276,7 +279,11 @@ export class KeeperProcess extends NodeEvents.EventEmitter {
           return;
         }
         this.cursor = m.n;
-        this.stdout.write(m.line + "\n");
+        if (!this.stdout.write(m.line + "\n") && !this._ending && !this._sock.isPaused()) {
+          const socket = this._sock;
+          socket.pause();
+          this.stdout.once("drain", () => socket.resume());
+        }
         this.opts.onCursor?.(m.n);
         if (this.opts.autoAck) this._scheduleAck();
         break;
@@ -316,6 +323,13 @@ export class KeeperProcess extends NodeEvents.EventEmitter {
       default:
         break;
     }
+  }
+
+  // The exit comes on the same socket as the output. A paused socket would keep it from a caller
+  // that stopped reading stdout and waits for the exit.
+  _readToExit() {
+    this._ending = true;
+    this._sock.resume();
   }
 
   _fail(err) {
@@ -364,6 +378,7 @@ export class KeeperProcess extends NodeEvents.EventEmitter {
     }
     if (this.detached || this._finished || this._failed) return false;
     this.killed = true;
+    this._readToExit();
     this._request({ op: "signal", signal }).catch(() => {});
     return true;
   }

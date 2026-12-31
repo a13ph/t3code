@@ -13,7 +13,7 @@ import { msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 
 import {
-  updateClientSettings,
+  updateHighlighter,
   useClientSettings,
   useClientSettingsHydrated,
 } from "../../hooks/useSettings";
@@ -78,18 +78,27 @@ export function HighlighterSettingsPanel() {
   const hydrated = useClientSettingsHydrated();
   const highlighter = useClientSettings((settings) => settings.highlighter);
   const update = (patch: Partial<HighlighterSettings>) =>
-    void updateClientSettings({ highlighter: { ...highlighter, ...patch } });
+    void updateHighlighter((current) => ({ ...current, ...patch }));
+  const updateAction = (answer: QuickAnswer, patch: Partial<QuickAnswerAction>) =>
+    void updateHighlighter((current) => ({
+      ...current,
+      actions: { ...current.actions, [answer]: { ...current.actions[answer], ...patch } },
+    }));
   const [refused, setRefused] = useState<{
     readonly answer: QuickAnswer;
     readonly taken: QuickAnswerWordsEdit["taken"];
   } | null>(null);
-  const updateWords = (answer: QuickAnswer, { actions, taken }: QuickAnswerWordsEdit) => {
-    setRefused({ answer, taken });
-    update({ actions });
-  };
+  const updateWords = (
+    answer: QuickAnswer,
+    edit: (actions: HighlighterSettings["actions"]) => QuickAnswerWordsEdit,
+  ) =>
+    void updateHighlighter((current) => {
+      const { actions, taken } = edit(current.actions);
+      setRefused({ answer, taken });
+      return { ...current, actions };
+    });
 
   return (
-    // A change saves the whole highlighter, so one made on the defaults would replace the saved one.
     <div className="contents" inert={!hydrated}>
       <SettingsPageContainer>
         <SettingsSection
@@ -131,21 +140,16 @@ export function HighlighterSettingsPanel() {
                   Equal.equals(actions[answer], DEFAULTS.actions[answer]) ? null : (
                     <SettingResetButton
                       ariaLabel={gt`Reset ${{ place }} button to default`}
-                      onClick={() => updateWords(answer, withDefaultQuickAnswer(actions, answer))}
+                      onClick={() =>
+                        updateWords(answer, (latest) => withDefaultQuickAnswer(latest, answer))
+                      }
                     />
                   )
                 }
                 control={
                   <Switch
                     checked={actions[answer].shown}
-                    onCheckedChange={(checked) =>
-                      update({
-                        actions: {
-                          ...actions,
-                          [answer]: { ...actions[answer], shown: Boolean(checked) },
-                        },
-                      })
-                    }
+                    onCheckedChange={(checked) => updateAction(answer, { shown: Boolean(checked) })}
                     aria-label={gt`Show the ${{ place }} button`}
                   />
                 }
@@ -157,7 +161,7 @@ export function HighlighterSettingsPanel() {
                   taken={(refused?.answer === answer ? refused.taken : []).filter(
                     ({ word, owner }) => quickAnswerWordOwner(actions, answer, word) === owner,
                   )}
-                  onChange={(next) => update({ actions: next })}
+                  onChange={(patch) => updateAction(answer, patch)}
                   onWordsChange={(edit) => updateWords(answer, edit)}
                 />
               </SettingsRow>
@@ -238,16 +242,17 @@ function ActionFields(props: {
   readonly highlighter: HighlighterSettings;
   /** Words just refused, since another action still has them. */
   readonly taken: QuickAnswerWordsEdit["taken"];
-  readonly onChange: (actions: HighlighterSettings["actions"]) => void;
-  readonly onWordsChange: (edit: QuickAnswerWordsEdit) => void;
+  readonly onChange: (patch: Partial<QuickAnswerAction>) => void;
+  readonly onWordsChange: (
+    edit: (actions: HighlighterSettings["actions"]) => QuickAnswerWordsEdit,
+  ) => void;
 }) {
   const { answer, highlighter, onChange, onWordsChange, place, taken } = props;
   const gt = useGT();
   const m = useMessages();
   const { actions } = highlighter;
   const action = actions[answer];
-  const change = (patch: Partial<QuickAnswerAction>) =>
-    onChange({ ...actions, [answer]: { ...action, ...patch } });
+  const change = onChange;
   return (
     <div className="grid gap-2 py-2.5">
       <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-end gap-3 sm:grid-cols-[4rem_8rem_minmax(0,1fr)_2rem_5rem]">
@@ -268,7 +273,9 @@ function ActionFields(props: {
             maxLength={MAX_WORD_LENGTH}
             aria-label={gt`Comment the ${{ place }} button writes`}
             value={action.comment}
-            onCommit={(text) => onWordsChange(withQuickAnswerComment(actions, answer, text))}
+            onCommit={(text) =>
+              onWordsChange((latest) => withQuickAnswerComment(latest, answer, text))
+            }
           />
         </Field>
         <Field label={gt`Synonyms`} className="max-sm:col-span-2">
@@ -278,7 +285,9 @@ function ActionFields(props: {
             aria-label={gt`Synonyms of the ${{ place }} button, separated by commas`}
             placeholder={gt`Separate with commas`}
             value={action.synonyms.join(", ")}
-            onCommit={(list) => onWordsChange(withQuickAnswerSynonyms(actions, answer, list))}
+            onCommit={(list) =>
+              onWordsChange((latest) => withQuickAnswerSynonyms(latest, answer, list))
+            }
           />
         </Field>
         <Field label={gt`Color`}>

@@ -133,8 +133,7 @@ function findMatches(pattern: RegExp, line: string): RegExpExecArray[] {
 /**
  * Replaces the matches on the listed lines of one file, and nothing else.
  * Each line is checked against what the search listed before it changes, and only text the
- * search showed is replaced, except for a literal case-sensitive search, where the browser
- * and the server find the same text by construction.
+ * search showed is replaced.
  */
 export function applyContentReplace(
   contents: string,
@@ -144,7 +143,6 @@ export function applyContentReplace(
   const pattern = buildContentReplacePattern(options);
   if (!pattern) return null;
   const template = options.useRegex ? decodeRegexReplacement(options.replacement) : null;
-  const exactMatcher = !options.useRegex && options.caseSensitive && !options.wholeWord;
 
   const lines = contents.split("\n");
   const replacedLines: number[] = [];
@@ -169,13 +167,16 @@ export function applyContentReplace(
       index === 0 && line.startsWith("\uFEFF") && !target.lineContent.startsWith("\uFEFF");
     if (bom) line = line.slice(1);
 
-    if (!line.startsWith(target.lineContent)) {
+    // WorkspaceSearchIndex cuts at 512 UTF-16 units, backing up for a surrogate pair.
+    const shownLength = target.lineContent.length;
+    const mayBeCut =
+      shownLength === 512 || (shownLength === 511 && (line.codePointAt(shownLength) ?? 0) > 0xffff);
+    if (line !== target.lineContent && !(mayBeCut && line.startsWith(target.lineContent))) {
       skip("stale");
       continue;
     }
 
     const found = findMatches(pattern, line);
-    const shownLength = target.lineContent.length;
     const isShown = (match: RegExpExecArray) => match.index + match[0].length <= shownLength;
     const shown = found.filter(isShown).map((match) => ({
       start: match.index,
@@ -190,7 +191,7 @@ export function applyContentReplace(
       skip("pattern-mismatch");
       continue;
     }
-    const allowed = exactMatcher ? found : found.filter(isShown);
+    const allowed = found.filter(isShown);
     if (allowed.length < found.length) skip("past-shown-text");
     if (allowed.length === 0) continue;
 

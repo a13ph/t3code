@@ -18,6 +18,7 @@ import { resolveComposerChipRange } from "@t3tools/shared/composerInlineTokens";
 import {
   collectAssistantCitations,
   serializeAssistantCitation,
+  withAnswersOff,
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
 import { AssistantCitationSheet } from "./AssistantCitationSheet";
@@ -143,7 +144,7 @@ export function ComposerEditor({
       );
       if (signal.aborted) return false;
       if (!result) {
-        insertComposerDraftText(draftKey, clipboard.text, insertion);
+        insertComposerDraftText(draftKey, withAnswersOff(clipboard.text), insertion);
         return true;
       }
       const records = result.context.records.map((record) => {
@@ -153,7 +154,11 @@ export function ComposerEditor({
       if (
         !insertComposerDraftContext(
           draftKey,
-          { ...result, context: { ...result.context, records } },
+          {
+            ...result,
+            text: withAnswersOff(result.text),
+            context: { ...result.context, records },
+          },
           insertion,
         )
       ) {

@@ -24,6 +24,7 @@ import {
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { isEditableFocused } from "~/lib/editableFocus";
+import { isKeptSelection } from "~/lib/keptSelection";
 import {
   isSelectionRectVisible,
   observeSelectionActions,
@@ -150,6 +151,11 @@ export function AssistantSelectionToolbar({
     if (!viewport) return;
     const clear = () => setSelection(null);
     const update = (release: SelectionPoint | null, released: boolean) => {
+      // Its citation is made: selected again to be copied, it offers nothing by itself.
+      if (isKeptSelection(view.document)) {
+        clear();
+        return;
+      }
       const nativeSelection = view.getSelection();
       const captured = captureAssistantTextSelection(viewport, nativeSelection);
       const messageId = captured?.source.dataset.assistantCitationSource;
@@ -211,7 +217,12 @@ export function AssistantSelectionToolbar({
         clear();
         return;
       }
-      const sourceAnchor = { source: captured.source, range: captured.range, viewport };
+      const sourceAnchor = {
+        source: captured.source,
+        range: captured.range,
+        viewport,
+        selected: true,
+      };
       const citation: AssistantCitation = {
         version: 1,
         ...threadRef,
@@ -300,9 +311,16 @@ export function AssistantSelectionToolbar({
     <div
       ref={toolbarRef}
       role="toolbar"
+      data-assistant-selection-toolbar=""
       aria-label={gt`Selection actions`}
       className="fixed z-50 flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
-      onPointerDown={(event) => event.preventDefault()}
+      // The middle button starts a gesture on the selection, which the toolbar can cover.
+      onPointerDown={(event) => {
+        if (event.button !== 1) event.preventDefault();
+      }}
+      onMouseDown={(event) => {
+        if (event.button === 1) dismiss();
+      }}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {

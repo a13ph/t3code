@@ -90,6 +90,14 @@ describe("selectTurnFoldReplies", () => {
   it("folds a sent report that the turn's last reply repeats, not one it only starts like", () => {
     const sent: ReplyTimelineStep = { kind: "reply", id: "sent", text: report, sent: true };
     expect([...select(sent, other, reply("last", report)).restatedIds]).toEqual(["sent"]);
+    const answered = select(
+      sent,
+      { kind: "question-request", id: "question" },
+      other,
+      reply("last", report),
+    );
+    expect([...answered.retainedIds]).toEqual(["question"]);
+    expect([...answered.restatedIds]).toEqual(["sent"]);
     const start = "The parser broke on line four, so I moved on.";
     expect([...select(sent, other, reply("last", start)).restatedIds]).toEqual([]);
   });

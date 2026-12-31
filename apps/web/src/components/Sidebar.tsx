@@ -2040,6 +2040,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       park,
       moveOn: moveOn && { go: moveOn },
       location: () => router.state.location.href,
+      watchNavigation: (onChange) => router.history.subscribe(onChange),
       showsParked: () =>
         shouldNavigateAfterThreadPark({
           threadKey: scopedThreadKey(threadRef),

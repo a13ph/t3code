@@ -126,8 +126,17 @@ vi.mock("./git", async () => ({
     preparePullRequestThread: state.command(await import("effect/Effect"), state.checkout),
   },
 }));
-vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
+vi.mock("./orchestration", async () => {
+  const { Atom, AsyncResult } = await import("effect/reactivity");
+  return {
+    orchestrationEnvironment: {
+      // The server has none of the threads the outbox asks about.
+      threadLinkMetadata: () => Atom.make(() => AsyncResult.success({})),
+    },
+  };
+});
 vi.mock("../lib/modelOptions", () => ({ isModelSelectionUnavailable: state.modelUnavailable }));
+vi.mock("../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: vi.fn() }));
 vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid" }));
 vi.mock("../lib/attachmentUpload", () => ({ prepareTurnAttachments: state.prepare }));
 vi.mock("./composer-attachment-uploads", () => ({ uploadComposerAttachmentShared: vi.fn() }));
@@ -147,6 +156,7 @@ vi.mock("./thread-outbox", async () => {
     threadOutboxRevision: (id: MessageId) => state.manager.revisionOf(id),
     confirmThreadOutboxMessageQueued: (message: QueuedThreadMessage) =>
       state.manager.confirmQueued(message),
+    enqueueThreadOutboxMessage: (message: QueuedThreadMessage) => state.manager.enqueue(message),
     updateThreadOutboxMessage: (message: QueuedThreadMessage, revision?: number) =>
       state.manager.update(message, revision),
   };
@@ -176,7 +186,7 @@ vi.mock("./use-composer-drafts", async () => {
     setFreshSessionPending: vi.fn(),
     undoComposerDraftMerge: vi.fn(),
     updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
@@ -188,6 +198,11 @@ import { environmentSession } from "./session";
 import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./use-thread-outbox";
 
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
+import {
+  createAssistantTextSelector,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
+import * as Dialog from "../components/ui/Dialog";
 import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
 import { workspaceConnections } from "./workspace";
 
@@ -579,6 +594,98 @@ describe("compaction before a queued send", () => {
       expect.objectContaining({ commandId: "command", dispatchMode: "queue" }),
     ]);
     expect(remaining()).toEqual([]);
+  });
+});
+
+describe("answers for other threads", () => {
+  const answer = {
+    environmentId: EnvironmentId.make("secondary"),
+    threadId: ThreadId.make("asker"),
+    threadTitle: "Rename the parser",
+    messageId: MessageId.make("answer"),
+    commandId: CommandId.make("answer-command"),
+    text: "> May I?\n\nyes (+)",
+    createdAt: message().createdAt,
+  };
+  const refused = () => AsyncResult.failure(Cause.fail(new Error("The provider said no.")));
+  const sent = () => state.start.mock.calls.map(([call]) => call.input);
+
+  /** Delivers until the outbox is empty. */
+  async function deliverAll(): Promise<void> {
+    const emptied = Promise.withResolvers<void>();
+    const release = appAtomRegistry.subscribe(state.manager.queuedMessagesByThreadKeyAtom, () => {
+      if (remaining().length === 0) emptied.resolve();
+    });
+    startDelivery();
+    await emptied.promise.finally(release);
+  }
+
+  beforeEach(() => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, [state.thread, { ...state.thread, id: "asker" }]);
+    vi.mocked(Dialog.alert).mockReset();
+  });
+
+  it("go out as queued messages of their own once the server took the message", async () => {
+    await state.manager.enqueue(message({ answers: [answer] }));
+    await deliverAll();
+    expect(sent()).toEqual([
+      expect.objectContaining({
+        threadId: "thread",
+        message: expect.objectContaining({
+          text: "Keep this queued\n\nT3 Code also sends this answer to [Rename the parser](t3-thread://v2/secondary/asker).",
+        }),
+      }),
+      expect.objectContaining({
+        threadId: "asker",
+        commandId: "answer-command",
+        dispatchMode: "queue",
+        message: expect.objectContaining({ messageId: "answer", text: answer.text }),
+      }),
+    ]);
+    expect(Dialog.alert).not.toHaveBeenCalled();
+  });
+
+  it("stay home when the message is refused, and its switches return with its words", async () => {
+    const text = serializeAssistantCitation({
+      version: 1,
+      environmentId: EnvironmentId.make("secondary"),
+      threadId: ThreadId.make("thread"),
+      messageId: MessageId.make("reply"),
+      ...createAssistantTextSelector("May I?", 0, 6)!,
+      comment: "+",
+      answerRoutes: { "secondary/docs": false },
+    });
+    await state.manager.enqueue(message({ text, answers: [answer] }));
+    state.start.mockResolvedValueOnce(refused());
+    await deliverAll();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(sent()[0]?.message.text).not.toContain("routes=");
+    expect(state.draftText).toBe(`Keep this draft separate\n${text}`);
+  });
+
+  it("are shown to the user when the thread they were written in is gone", async () => {
+    appAtomRegistry.set(state.threadShells, [{ ...state.thread, id: "asker" }]);
+    await state.manager.enqueue(message({ answers: [answer] }));
+    await deliverAll();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(Dialog.alert).toHaveBeenCalledExactlyOnceWith(
+      "Answer not sent to Rename the parser",
+      expect.stringContaining(answer.text),
+      expect.anything(),
+    );
+  });
+
+  it("tell the user when the other thread refuses one, with its words", async () => {
+    await state.manager.enqueue(message({ answers: [answer] }));
+    state.start.mockResolvedValueOnce(AsyncResult.success({})).mockResolvedValueOnce(refused());
+    await deliverAll();
+    expect(state.draftText).toBe(`Keep this draft separate\n${answer.text}`);
+    expect(Dialog.alert).toHaveBeenCalledWith(
+      "Answer not sent to Rename the parser",
+      expect.stringContaining(answer.text),
+      expect.anything(),
+    );
   });
 });
 

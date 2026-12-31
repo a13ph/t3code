@@ -22,13 +22,21 @@ import {
 } from "../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import type { QueuedRunEdit } from "./queued-run-edit";
+import type { QueuedThreadMessage } from "./thread-outbox-model";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
 import { DateTime } from "effect";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+const { OVERVIEW_REPLY, OVERVIEW_ASK } = vi.hoisted(() => ({
+  OVERVIEW_REPLY: "[Rename the parser](t3-thread://v1/asker) asks: may I delete the old tests?",
+  OVERVIEW_ASK: "Rename the parser asks: may I delete the old tests?",
+}));
 const state = vi.hoisted(() => ({
+  sessionAtom: null as unknown,
+  syncDrafts: false,
+  transport: {},
   grantedEnvironments: new Set<string>(),
   connectionState: "connected",
   draft: {
@@ -41,7 +49,7 @@ const state = vi.hoisted(() => ({
   serverConfig: null as ServerConfig | null,
   projection: null as OrchestrationV2ThreadProjection | null,
   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
-  enqueue: vi.fn(async () => undefined),
+  enqueue: vi.fn<(message: QueuedThreadMessage) => Promise<void>>(async () => undefined),
   queuedEdit: null as QueuedRunEdit | null,
   editQueuedRun: vi.fn(),
   freshPending: false,
@@ -157,11 +165,28 @@ vi.mock("@effect/atom-react", async () => {
 });
 vi.mock("./entities", () => ({ useEnvironmentServerConfig: () => null }));
 vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
+vi.mock("./presentation", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentIdentitiesAtom: Atom.make([]),
+    environmentPresentations: { connectionPhaseAtom: () => Atom.make(state.connectionState) },
+  };
+});
 vi.mock("./query", () => ({ useEnvironmentQuery: () => ({ data: undefined }) }));
-vi.mock("./session", () => ({
-  readEnvironmentScope: (environmentId: string, scope: string) =>
-    scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
-}));
+vi.mock("./session", async () => {
+  const { Atom, AsyncResult } = await import("effect/reactivity");
+  const Option = await import("effect/Option");
+  return {
+    environmentSession: {
+      sessionStateAtom: () => state.sessionAtom,
+      initialConfigValueAtom: () => Atom.make({ threadDrafts: state.syncDrafts }),
+      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some(state.transport))),
+    },
+    sessionDeniesScope: () => false,
+    readEnvironmentScope: (environmentId: string, scope: string) =>
+      scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
+  };
+});
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
     selectedThread: state.thread,
@@ -189,6 +214,28 @@ vi.mock("./threads", async () => {
       checkpointSummariesAtom: () => Atom.make([]),
       sequenceAtom: () => Atom.make(0),
       pendingRequestsAtom: () => Atom.make(state.pendingRequests),
+      quietThreadAtom: () =>
+        Atom.make({
+          projection: {
+            visibleTurnItems: [
+              { item: { id: "item", type: "assistant_message", messageId: "reply" } },
+            ],
+          },
+        }),
+      assistantMessageTextAtom: () => Atom.make(OVERVIEW_REPLY),
+    },
+    environmentThreadShells: {
+      quietThreadShellAtom: (ref: { readonly threadId: string }) =>
+        Atom.make(
+          ref.threadId === "asker"
+            ? {
+                title: "Rename the parser",
+                archivedAt: null,
+                source: { pendingRuntimeRequest: null },
+              }
+            : null,
+        ),
+      threadRefsAtom: Atom.make([]),
     },
     threadEnvironment: {
       respondToApproval: state.approve,
@@ -254,10 +301,16 @@ vi.mock("../lib/commandMetadata", () => ({
 vi.mock("../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: vi.fn() }));
 vi.mock("./use-remote-environment-registry", () => ({ setPendingConnectionError: vi.fn() }));
 
+import {
+  createAssistantTextSelector,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
 import { Alert } from "react-native";
 import { useThreadComposerState } from "./use-thread-composer-state";
+import { mobilePreferencesAtom } from "./preferences";
 import { useSelectedThreadRequests } from "./use-selected-thread-requests";
 import { appAtomRegistry } from "./atom-registry";
+import { draftSessionAtom } from "@t3tools/client-runtime/state/thread-draft-sync";
 import { questionAttachmentDraftKey } from "./question-attachments";
 import { appendComposerDraftText, composerDraftsAtom } from "./use-composer-drafts";
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
@@ -265,6 +318,9 @@ import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/sta
 const NO_SIDE_CHATS = { startSideChat: async () => false };
 
 beforeEach(() => {
+  state.sessionAtom = mobilePreferencesAtom;
+  state.syncDrafts = false;
+  appAtomRegistry.set(draftSessionAtom(EnvironmentId.make("secondary")), null);
   state.queuedEdit = null;
   state.grantedEnvironments = new Set(["primary"]);
   state.connectionState = "connected";
@@ -325,6 +381,122 @@ describe("mobile task permissions", () => {
     });
     expect(state.enqueue).not.toHaveBeenCalled();
     expect(state.clearDraft).toHaveBeenCalledOnce();
+  });
+
+  describe("a comment on another thread's question", () => {
+    const comment = (
+      answerRoutes?: Record<string, boolean>,
+      word = "+",
+      meaning: "yes" | "later" | "plain" | null = "yes",
+    ) =>
+      serializeAssistantCitation({
+        version: 1,
+        environmentId: EnvironmentId.make("secondary"),
+        threadId: ThreadId.make("thread"),
+        messageId: MessageId.make("reply"),
+        ...createAssistantTextSelector(OVERVIEW_ASK, 0, OVERVIEW_ASK.length)!,
+        comment: word,
+        ...(meaning && { answerMeaning: meaning }),
+        ...(answerRoutes ? { answerRoutes } : {}),
+      });
+    const off = { "secondary/asker": false };
+    const text = `> ${OVERVIEW_ASK}\n\nyes (+)`;
+
+    it("holds a custom Later, an old draft, and an answer while offline", async () => {
+      state.grantedEnvironments.add("secondary");
+      for (const draft of [
+        comment(undefined, "defer", "later"),
+        comment(undefined, "defer", null),
+      ]) {
+        state.draft.text = draft;
+        state.enqueue.mockClear();
+        await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+        expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+          expect.not.objectContaining({ answers: expect.anything() }),
+        );
+      }
+      state.connectionState = "disconnected";
+      state.draft.text = comment(undefined, "postpone", "plain");
+      state.enqueue.mockClear();
+      await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+      expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+        expect.not.objectContaining({ answers: expect.anything() }),
+      );
+    });
+
+    it("waits for the reconnected session and its draft before forwarding", async () => {
+      state.grantedEnvironments.add("secondary");
+      state.syncDrafts = true;
+      const sync = draftSessionAtom(EnvironmentId.make("secondary"));
+      const send = async (session: object, behind: string[]) => {
+        appAtomRegistry.set(sync, { session: session as never, behind: new Set(behind) });
+        state.draft.text = comment(undefined, "proceed", "plain");
+        state.enqueue.mockClear();
+        await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+        expect(state.enqueue).toHaveBeenCalledTimes(1);
+        return state.enqueue.mock.calls[0]![0].answers;
+      };
+      expect(await send({}, [])).toBeUndefined();
+      expect(await send(state.transport, ["thread"])).toBeUndefined();
+      expect(await send(state.transport, [])).toHaveLength(1);
+    });
+
+    it("leaves with the message, unless its switch is off", async () => {
+      state.grantedEnvironments.add("secondary");
+      state.draft.text = comment();
+      await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+      expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          threadId: "thread",
+          text: state.draft.text,
+          answers: [
+            expect.objectContaining({
+              threadId: "asker",
+              threadTitle: "Rename the parser",
+              text: expect.stringContaining(text),
+            }),
+          ],
+        }),
+      );
+
+      state.draft.text = comment(off);
+      state.enqueue.mockClear();
+      await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+      expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+        expect.not.objectContaining({ answers: expect.anything() }),
+      );
+      // The queued message keeps the switch, so taking it back for an edit finds it off.
+      expect(state.enqueue).toHaveBeenCalledWith(expect.objectContaining({ text: comment(off) }));
+    });
+
+    it("is queued by itself when an approval takes the text as feedback", async () => {
+      state.grantedEnvironments.add("secondary");
+      state.draft.text = comment();
+      const feedback = vi.fn(async (_text: string) => "responded" as const);
+      await useThreadComposerState(NO_SIDE_CHATS).onSendMessage(undefined, feedback);
+      expect(feedback.mock.calls[0]?.[0]).toContain("T3 Code also sends this answer to");
+      expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          threadId: "asker",
+          answerTo: "Rename the parser",
+          dispatchMode: "queue",
+          text: expect.stringContaining(text),
+        }),
+      );
+    });
+
+    it("is not sent again by a draft that changed while the approval was answered", async () => {
+      state.grantedEnvironments.add("secondary");
+      state.draft.text = comment();
+      const feedback = vi.fn(async (_text: string) => {
+        state.draft = { ...state.draft, text: `${comment()} and more` };
+        return "responded" as const;
+      });
+      await useThreadComposerState(NO_SIDE_CHATS).onSendMessage(undefined, feedback);
+      expect(state.enqueue).toHaveBeenCalledOnce();
+      expect(state.clearDraft).not.toHaveBeenCalled();
+      expect(state.draft.text).toBe(`${comment(off)} and more`);
+    });
   });
 
   it("keeps a connected read-only task's draft instead of queueing it with another environment's grant", async () => {

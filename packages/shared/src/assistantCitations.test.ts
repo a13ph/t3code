@@ -16,6 +16,7 @@ import {
   parseAssistantCitationHref,
   serializeAssistantCitation,
   withAssistantCitationComment,
+  withoutAnswerRouteChoices,
 } from "./assistantCitations.ts";
 
 const citation: AssistantCitation = {
@@ -96,6 +97,19 @@ describe("assistant citation references", () => {
       expect(expandAssistantCitationsForProvider(prompt)).toBe(prompt);
     },
   );
+
+  it("keeps the answer switches in a draft and out of what is sent", () => {
+    const plain = serializeAssistantCitation({ ...citation, comment: "+" });
+    const chosen = { ...citation, comment: "+", answerRoutes: { "env/thread one": false } };
+    const draft = `See ${serializeAssistantCitation(chosen)} and ${plain}`;
+    expect(collectAssistantCitations(draft)[0]?.citation).toStrictEqual(chosen);
+    expect(withAssistantCitationComment(chosen, "-").answerRoutes).toEqual(chosen.answerRoutes);
+    expect(withoutAnswerRouteChoices(draft)).toBe(`See ${plain} and ${plain}`);
+    expect(expandAssistantCitationsForProvider(draft)).not.toContain("answerRoutes");
+    const href = formatAssistantCitationHref(chosen);
+    expect(parseAssistantCitationHref(href.replace(/routes=.*/, "routes=1"))).toBeNull();
+    expect(parseAssistantCitationHref(href.replace(/routes=.*/, "routes={"))).toBeNull();
+  });
 
   it("edits only the bound comment and trims only its outer whitespace", () => {
     const original = Object.freeze({ ...citation, comment: "Previous comment" });

@@ -59,7 +59,7 @@ function withPosition(
 ): RemoteFileLink | null {
   const decoded = decodePath(rawPath);
   if (decoded === null) return null;
-  const hash = LINE_HASH.exec(decoded)?.[0] ?? "";
+  const hash = LINE_HASH.exec(rawPath)?.[0] ?? "";
   const { path, line, column } = splitFilePathPosition(
     hash ? decoded.slice(0, -hash.length) : decoded,
     hash,

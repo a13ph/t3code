@@ -25,9 +25,16 @@ const skipSectionNumber = (line: string, from: number) => {
   return afterSpace === index ? from : afterSpace;
 };
 
-const isFence = (line: string) => {
+const fenceMarker = (line: string) => {
   const start = skipWhile(line, 0, (char) => BLANKS.has(char));
-  return line.startsWith("```", start) || line.startsWith("~~~", start);
+  const char = line.charAt(start);
+  if (char !== "`" && char !== "~") return null;
+  const end = skipWhile(line, start, (next) => next === char);
+  if (end - start < 3) return null;
+  const tail = line.slice(end).trim();
+  // A backtick after the opening run makes the line inline code, not a fence.
+  if (char === "`" && tail.includes("`")) return null;
+  return { char, length: end - start, tail };
 };
 
 const isAskLine = (line: string) => {
@@ -44,11 +51,15 @@ const isAskLine = (line: string) => {
  */
 export const hasAskLine = (text: string): boolean => {
   if (!text.includes(ASK_MARKER)) return false;
-  let inFence = false;
+  let fence: ReturnType<typeof fenceMarker> = null;
   for (const line of text.split("\n")) {
-    if (isFence(line)) {
-      inFence = !inFence;
-    } else if (!inFence && isAskLine(line)) {
+    const marker = fenceMarker(line);
+    if (fence) {
+      if (marker && marker.char === fence.char && marker.length >= fence.length && !marker.tail)
+        fence = null;
+    } else if (marker) {
+      fence = marker;
+    } else if (isAskLine(line)) {
       return true;
     }
   }

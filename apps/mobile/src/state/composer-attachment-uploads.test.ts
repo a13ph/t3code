@@ -94,6 +94,7 @@ vi.mock("expo-file-system", () => {
     UploadType: { BINARY_CONTENT: 0 },
   };
 });
+vi.mock("../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: vi.fn() }));
 vi.mock("../lib/uuid", () => ({
   uuidv4: () => `upload-${++native.nextUuid}`,
 }));

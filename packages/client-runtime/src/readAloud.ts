@@ -477,7 +477,10 @@ export function createReadAloudController(
   } | null = null;
   // Counts starts and user stops, so a start still waiting for its words knows it was superseded.
   let requests = 0;
-  const release = () => {
+  // The message whose reading ended by itself last; anything that stops or starts one clears it.
+  let readToEnd: string | null = null;
+  const release = (ended: string | null = null) => {
+    readToEnd = ended;
     reading = null;
     stopFollowing();
     active?.abort();
@@ -545,7 +548,10 @@ export function createReadAloudController(
       speech.text.slice(leadIn),
       settings.provider === "system" ? undefined : SPEECH_SYNTHESIS_MAX_TEXT,
     ).map((chunk) => ({ ...chunk, start: leadIn + chunk.start }));
-    if (!chunks.length) return;
+    if (!chunks.length) {
+      readToEnd = id;
+      return;
+    }
     paused = startPaused;
     const owner = new AbortController();
     active = owner;
@@ -599,7 +605,7 @@ export function createReadAloudController(
         dispose(next);
         playback = null;
       }
-      if (active === owner) release();
+      if (active === owner) release(id);
     } catch (error) {
       if (active !== owner) return;
       const message =
@@ -621,6 +627,8 @@ export function createReadAloudController(
         listeners.delete(listener);
       };
     },
+    /** Whether message `id` was the last one read, and nothing cut it short. */
+    wasReadToEnd: (id: string) => readToEnd === id,
     getHighlight: () => highlight,
     getReadingMarkdown: (id: string) => (reading?.id === id ? reading.markdown : undefined),
     subscribeHighlight: (listener: () => void) => {

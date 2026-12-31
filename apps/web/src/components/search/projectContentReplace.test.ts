@@ -100,14 +100,24 @@ describe("applyContentReplace", () => {
     expect(result?.contents).toBe("foo foo\n");
   });
 
-  it("replaces past the shown part of a long line only for a literal case-sensitive search", () => {
+  it("leaves a line alone when another match appeared after the search", () => {
+    const result = applyContentReplace("cat cat", [target(1, "cat", /cat/g)], {
+      ...literal("cat", "dog"),
+      caseSensitive: true,
+    });
+    expect(result?.contents).toBe("cat cat");
+    expect(result?.skipped).toEqual([{ lineNumber: 1, reason: "stale" }]);
+  });
+
+  it("leaves matches beyond a truncated preview alone even in exact searches", () => {
     const line = `${"x".repeat(600)} foo`;
     const cut = [{ lineNumber: 1, lineContent: line.slice(0, 512), matchRanges: [] }];
     const exact = applyContentReplace(`${line}\n`, cut, {
       ...literal("foo", "bar"),
       caseSensitive: true,
     });
-    expect(exact?.contents).toBe(`${"x".repeat(600)} bar\n`);
+    expect(exact?.contents).toBe(`${line}\n`);
+    expect(exact?.skipped).toEqual([{ lineNumber: 1, reason: "past-shown-text" }]);
 
     const folded = applyContentReplace(`${line}\n`, cut, literal("foo", "bar"));
     expect(folded?.contents).toBe(`${line}\n`);

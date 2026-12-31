@@ -20,9 +20,18 @@ export const ATTRIBUTION_TURN_ITEM_TYPES = [
 const slashed = (value: string) => value.replaceAll("\\", "/");
 const isPathLike = (value: string) => /[/\\.]/.test(value);
 
-// Shell words: whitespace, quotes and operators split them, `--out=dist` names `dist`.
+// A plain listing or read names inputs only. Keep redirections and compound commands.
 function commandWords(command: string): string[] {
-  return command.split(/[\s;|&<>()`"'=]+/).filter((word) => word !== "" && !word.startsWith("-"));
+  // A shell's quoted command is itself a command, not one filename.
+  const nested = /^\s*(?:\S*[/\\])?(?:ba|da|z|k)?sh\s+-[a-z]*c\s+(['"])([\s\S]*)\1\s*$/.exec(
+    command,
+  );
+  const source = nested?.[2] ?? command;
+  if (/^\s*(?:ls|cat)\s/.test(source) && !/[;|&<>\n`$()]/.test(source)) return [];
+  const words = source.match(/"[^"]*"|'[^']*'|[^\s;|&<>()`"'=]+/g) ?? [];
+  return words
+    .map((word) => (word.startsWith('"') || word.startsWith("'") ? word.slice(1, -1) : word))
+    .filter((word) => word !== "" && !word.startsWith("-"));
 }
 
 function stringLeaves(value: unknown, into: string[], depth = 0): void {

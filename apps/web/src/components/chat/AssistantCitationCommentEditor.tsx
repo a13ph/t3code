@@ -1,5 +1,9 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { AnswerRoute } from "@t3tools/client-runtime/answer-routing";
 import { ASSISTANT_CITATION_MAX_COMMENT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import type { Atom } from "effect/reactivity";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { ForwardIcon } from "lucide-react";
 import {
   use,
   useEffect,
@@ -19,6 +23,7 @@ import {
   TextFieldSpeechControls,
   useTextFieldSpeech,
 } from "~/speech/useTextFieldSpeech";
+import { NO_ANSWER_ROUTES_ATOM } from "~/state/answerRoutes";
 import { textDirection } from "~/textDirection";
 
 import { ComposerContextActionsContext } from "../composerContextActions";
@@ -26,6 +31,9 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { assistantCitationCommentChanged } from "./assistantCitationCommentDismissal";
 import { ComposerDictationLevel } from "./ComposerSpeechButton";
+
+/** The answers a send takes to other threads once the citation has this comment. */
+export type CitationAnswerRoutes = (comment: string) => Atom.Atom<ReadonlyArray<AnswerRoute>>;
 
 /** Lets the popover settle the editor's draft when the popover itself is dismissed. */
 export type AssistantCitationCommentEditorHandle = {
@@ -49,6 +57,7 @@ export function AssistantCitationCommentEditor({
   speechTarget,
   onSubmit,
   onSubmitAndSend,
+  answerRoutes,
   onCancel,
   onDraftChange,
   onVoiceSetupOpenChange,
@@ -59,12 +68,14 @@ export function AssistantCitationCommentEditor({
   speechTarget?: AssistantCitationSpeechTarget | undefined;
   onSubmit: (comment: string) => boolean;
   onSubmitAndSend?: (comment: string) => boolean;
+  answerRoutes?: CitationAnswerRoutes | undefined;
   onCancel: () => void;
   onDraftChange?: (comment: string) => void;
   onVoiceSetupOpenChange?: (open: boolean) => void;
   editorRef?: Ref<AssistantCitationCommentEditorHandle>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const locale = useFormattingLocale();
   const [comment, setComment] = useState(citation.comment ?? "");
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
@@ -143,6 +154,12 @@ export function AssistantCitationCommentEditor({
   const saveShortcut = "↵";
   const sendShortcut = isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵";
   const canSend = onSubmitAndSend !== undefined && !commentTooLong;
+  // The composer's rows only know the comment once it is saved, and Send does both at once.
+  // Dictation still running stands in for its words.
+  const upcoming = comment.trim() || (speech.blocksSubmission ? "\u2026" : "");
+  const routes = useAtomValue(
+    canSend && upcoming !== "" && answerRoutes ? answerRoutes(upcoming) : NO_ANSWER_ROUTES_ATOM,
+  ).filter(({ send }) => send);
   const submit = () => {
     speech.submitAfterDictation((text) => {
       if (mountedRef.current && text.length <= ASSISTANT_CITATION_MAX_COMMENT_LENGTH) {
@@ -220,6 +237,16 @@ export function AssistantCitationCommentEditor({
           </T>
         </p>
       ) : null}
+      {routes.map(({ key, thread }) => (
+        <p
+          key={key}
+          role="status"
+          className="flex min-w-0 items-center gap-1.5 px-1 pt-1 text-xs text-muted-foreground"
+        >
+          <ForwardIcon aria-hidden="true" className="size-3 shrink-0" />
+          <span className="truncate">{m(msg`Also goes to ${{ title: thread.title }}`)}</span>
+        </p>
+      ))}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
         {confirmingDiscard ? (
           <p role="status" className="me-auto text-xs text-muted-foreground">

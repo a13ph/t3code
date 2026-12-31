@@ -95,7 +95,7 @@ export function observeSelectionActions({
   immediateMultiClick?: boolean;
   /**
    * `release` is where a single-click mouse or pen drag let go; null for every other selection.
-   * `released` allows automatic actions on mouse or pen release unless Alt is held.
+   * `released` allows automatic actions on mouse or pen release unless Shift or Alt is held.
    */
   onSelection: (release: SelectionPoint | null, released: boolean) => void;
   onDismiss: (reason: "interaction" | "cancel") => void;
@@ -176,7 +176,7 @@ export function observeSelectionActions({
     pointerDown = false;
     if (!gestureActive) return;
     gestureActive = false;
-    const released = !touch && !event.altKey;
+    const released = !touch && !event.altKey && !event.shiftKey;
     if (event.detail >= 2) {
       schedule(immediateMultiClick ? 0 : SELECTION_MULTI_CLICK_INTERVAL_MS, null, released);
     } else {

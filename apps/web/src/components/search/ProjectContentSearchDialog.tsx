@@ -251,6 +251,7 @@ function OpenContentSearchDialog(props: {
     }
     if (replaceOpen && mod && event.key === "Enter") {
       event.preventDefault();
+      if (event.repeat) return true;
       if (event.altKey) replaceAll();
       else replaceSelected();
       return true;
@@ -378,7 +379,7 @@ function OpenContentSearchDialog(props: {
             onClick={replaceAll}
           >
             {replaceAllArmed
-              ? gt`Confirm: replace ${{ results: formatCount(matches.length) }} in ${{ files: formatCount(fileCount) }} ${plural({ fileCount }, { one: "file", other: "files" })}`
+              ? gt`Confirm: replace ${{ results: formatCount(matches.reduce((total, match) => total + match.matchRanges.length, 0)) }} in ${{ files: formatCount(fileCount) }} ${plural({ fileCount }, { one: "file", other: "files" })}`
               : search.truncated
                 ? gt`Replace all listed`
                 : gt`Replace all`}

@@ -9,6 +9,8 @@ import {
   quickAnswerFromComment,
   serializeAssistantCitation,
   withAssistantCitationComment,
+  withDraftAnswer,
+  withoutCitationAnswerRoutes,
   type QuickAnswer,
 } from "@t3tools/shared/assistantCitations";
 import { msg, type Msg } from "gt-i18n";
@@ -41,7 +43,9 @@ export function findSectionNumber(text: string): { start: number; end: number } 
 }
 
 function citationIdentity(citation: AssistantCitation): string {
-  return formatAssistantCitationHref(withAssistantCitationComment(citation, ""));
+  return formatAssistantCitationHref(
+    withoutCitationAnswerRoutes(withAssistantCitationComment(citation, "")),
+  );
 }
 
 /** The last citation of the same passage in `text`, whatever its comment. */
@@ -80,7 +84,7 @@ export function quickAnswerEdit(
     start: match.start,
     end: match.end,
     text: serializeAssistantCitation(
-      withAssistantCitationComment(match.citation, actions[answer].comment),
+      withDraftAnswer(match.citation, actions[answer].comment, actions),
     ),
   };
 }

@@ -14,6 +14,7 @@ export {
   type VoiceRecorder,
   type VoiceRecordingHandler,
   type VoiceRecorderStatus,
+  type VoiceTake,
 } from "./controller.ts";
 export {
   cancelEnvironmentSpeechModelDownload,
@@ -57,6 +58,7 @@ export {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
   type PreparedVoiceTranscription,
+  type VoicePreparationOptions,
   type VoiceStreamingSession,
   type VoiceTranscriber,
   type VoiceTranscriptionErrorCode,

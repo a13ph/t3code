@@ -25,6 +25,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { holdLaterDraftAnswers } from "~/composerDraftStore";
 import { ensureLocalApi } from "~/localApi";
 import { subscribeBrowserClientSettingsWrites } from "~/clientPersistenceStorage";
 import {
@@ -278,6 +279,10 @@ function splitPatch(patch: UnifiedSettingsPatch): {
 
 export function getClientSettings(): ClientSettings {
   return getClientSettingsSnapshot();
+}
+
+export function draftAnswerActions() {
+  return getClientSettingsHydratedSnapshot() ? getClientSettings().highlighter.actions : undefined;
 }
 
 export function isClientSettingsHydrated(): boolean {
@@ -675,6 +680,34 @@ export function useUpdateEnvironmentSettings(environmentId: EnvironmentId | null
 
 export function useUpdatePrimarySettings() {
   return useUpdateSettingsTarget(usePrimaryEnvironment()?.environmentId ?? null);
+}
+
+/** Read inside the lock, since a storage event from another tab may still be pending. */
+export function updateHighlighter(
+  edit: (current: ClientSettings["highlighter"]) => ClientSettings["highlighter"],
+): Promise<void> {
+  return enqueueClientSettingsPersistence(async () => {
+    const save = async () => {
+      const storage = ensureLocalApi().persistence;
+      const saved = (await storage.getClientSettings()) ?? getClientSettingsSnapshot();
+      const highlighter = edit(saved.highlighter);
+      await storage.setClientSettings({ ...saved, highlighter });
+      if (!Equal.equals(saved.highlighter.actions.later, highlighter.actions.later)) {
+        holdLaterDraftAnswers(highlighter.actions);
+      }
+      replaceClientSettingsSnapshot({ ...getClientSettingsSnapshot(), highlighter });
+    };
+    if (typeof navigator !== "undefined" && navigator.locks) {
+      await navigator.locks.request("t3code:highlighter", save);
+    } else {
+      await save();
+    }
+  }).catch((error) => {
+    console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} persist failed`, {
+      operation: "persist",
+      ...safeErrorLogAttributes(error),
+    });
+  });
 }
 
 export function updateClientSettings(patch: ClientSettingsPatch): Promise<void> {

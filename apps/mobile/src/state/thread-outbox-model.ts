@@ -27,6 +27,7 @@ import {
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
 import * as Schema from "effect/Schema";
+import { withoutAnswerRouteChoices } from "@t3tools/shared/assistantCitations";
 import { normalizeQueuedCodexEffort } from "@t3tools/shared/model";
 
 export {
@@ -44,6 +45,8 @@ import { scopedThreadKey } from "../lib/scopedEntities";
 
 // v4 file-backed writes require native baselines with embedded readers and storage guards.
 const THREAD_OUTBOX_SCHEMA_VERSION = 4;
+// Older readers leave unsupported files in place. Reading these as v4 would lose their recipients.
+const ANSWER_OUTBOX_SCHEMA_VERSION = 5;
 
 const QueuedThreadCreationSchema = Schema.Struct({
   projectId: ProjectId,
@@ -58,8 +61,24 @@ const QueuedThreadCreationSchema = Schema.Struct({
   startsFromRepositoryDefaults: Schema.optional(Schema.Boolean),
 });
 
+const RoutedAnswerMessageSchema = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  threadTitle: Schema.String,
+  messageId: MessageId,
+  commandId: CommandId,
+  text: Schema.String,
+  createdAt: IsoDateTime,
+});
+
 export const QueuedThreadMessageSchema = Schema.Struct({
-  schemaVersion: Schema.Literals([1, 2, 3, THREAD_OUTBOX_SCHEMA_VERSION]),
+  schemaVersion: Schema.Literals([
+    1,
+    2,
+    3,
+    THREAD_OUTBOX_SCHEMA_VERSION,
+    ANSWER_OUTBOX_SCHEMA_VERSION,
+  ]),
   environmentId: EnvironmentId,
   threadId: ThreadId,
   messageId: MessageId,
@@ -75,6 +94,8 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   creation: Schema.optional(QueuedThreadCreationSchema),
+  answers: Schema.optional(Schema.Array(RoutedAnswerMessageSchema)),
+  answerTo: Schema.optional(Schema.String),
   createdAt: IsoDateTime,
 });
 
@@ -96,6 +117,8 @@ export interface QueuedThreadCreation {
   readonly startsFromRepositoryDefaults?: boolean;
 }
 
+export type RoutedAnswerMessage = typeof RoutedAnswerMessageSchema.Type;
+
 export interface QueuedThreadMessage {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -115,6 +138,10 @@ export interface QueuedThreadMessage {
   /** Starts a new provider session (`/clear`). */
   readonly freshContext?: boolean;
   readonly creation?: QueuedThreadCreation;
+  /** Messages for the threads its comments answer, queued once the server took this one. */
+  readonly answers?: ReadonlyArray<RoutedAnswerMessage>;
+  /** Set on such an answer: the title of the thread it goes to. */
+  readonly answerTo?: string;
   readonly createdAt: string;
 }
 
@@ -172,8 +199,13 @@ export function modelSelectionsEqual(left: ModelSelectionType, right: ModelSelec
 
 export function encodeQueuedThreadMessage(message: QueuedThreadMessage): unknown {
   return encodeStoredQueuedThreadMessage({
-    schemaVersion: THREAD_OUTBOX_SCHEMA_VERSION,
     ...message,
+    schemaVersion:
+      message.answers?.length ||
+      message.answerTo !== undefined ||
+      withoutAnswerRouteChoices(message.text) !== message.text
+        ? ANSWER_OUTBOX_SCHEMA_VERSION
+        : THREAD_OUTBOX_SCHEMA_VERSION,
   });
 }
 

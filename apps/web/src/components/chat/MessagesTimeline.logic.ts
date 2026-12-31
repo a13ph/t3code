@@ -1386,7 +1386,7 @@ function deriveFoldRetainedAssistantEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
   restatedFinals: ReadonlyMap<string, string>,
   separateWakeRunIds?: ReadonlySet<RunId>,
-  rewrittenReplies: RewrittenReplies = emptyRewrittenReplies(),
+  rewrittenReplies: RewrittenReplies = emptyRewrittenReplies(restatedFinals),
 ): ReadonlySet<string> {
   // Cards and events that never fold are still work in the response they sit in.
   const { groupsByRunId } = groupTimelineEntriesByTurn(
@@ -2014,7 +2014,7 @@ function deriveTimelineTurnFolds(
     isWorking: input.isWorking,
   });
   const restatedFinals = restatedFinalReplies(input.timelineEntries);
-  const rewrittenReplies = emptyRewrittenReplies();
+  const rewrittenReplies = emptyRewrittenReplies(restatedFinals);
   return deriveTurnFolds({
     timelineEntries,
     terminalAssistantMessageIds: deriveTerminalAssistantMessageIds(timelineEntries),
@@ -2133,7 +2133,7 @@ export function deriveMessagesTimelineRows(
     input.toolCallVisibility === "zen"
       ? null
       : groupTimelineEntriesByTurn(timelineEntries, undefined, separateWakeRunIds);
-  const rewrittenReplies = emptyRewrittenReplies();
+  const rewrittenReplies = emptyRewrittenReplies(restatedFinals);
   const foldsByAnchorEntryId =
     turnGroups === null
       ? new Map<string, TurnFold>()

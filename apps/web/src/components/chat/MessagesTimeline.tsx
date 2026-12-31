@@ -54,6 +54,7 @@ const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import { highlighterStyle } from "../../lib/highlighterStyle";
 import { useStableCitedSpans } from "./citedSpanHighlights";
+import { MouseGestures } from "./MouseGestures";
 import { QuickAnswerMarks } from "./QuickAnswerMarks";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import {
@@ -727,11 +728,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     );
   };
   const activeFindEntryId = findActive ? activeFindMatch?.entryId : undefined;
-  const [openedFindEntryId, setOpenedFindEntryId] = useState<string | undefined>();
-  if (openedFindEntryId !== activeFindEntryId) {
-    setOpenedFindEntryId(activeFindEntryId);
-    if (activeFindEntryId) openReplacedReply(activeFindEntryId);
-  }
+  // Find reveals only its current match. These ids do not belong in saved disclosures.
+  const visibleWorkGroupIds = activeFindEntryId
+    ? new Set(paintedExpandedWorkGroupIds).add(`replaced-reply:${activeFindEntryId}`)
+    : paintedExpandedWorkGroupIds;
   // A cited response folded inside a turn opens its fold once per activation;
   // the user can fold it again. Only a citation that can still land opens one.
   // The marker stops the O(entries) fold lookup once the entry is found, since
@@ -818,7 +818,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     expandedRunIds: visibleExpandedRunIds,
     subagentRequests,
     expandedAttemptIds: visibleExpandedAttemptIds,
-    expandedWorkGroupIds: paintedExpandedWorkGroupIds,
+    expandedWorkGroupIds: visibleWorkGroupIds,
     isWorking,
     runlessWorkActive,
     activeTurnStartedAt,
@@ -1988,13 +1988,23 @@ const ConversationTimeline = memo(function ConversationTimeline({
               />
             ) : null}
             {onCiteAssistantText && onQuickAnswer && citationThreadRef ? (
-              <QuickAnswerMarks
-                viewport={timelineViewportElement}
-                insetEnd={contentInsetEndAdjustment}
-                threadRef={citationThreadRef}
-                onCite={onCiteAssistantText}
-                onAnswer={onQuickAnswer}
-              />
+              <>
+                <QuickAnswerMarks
+                  viewport={timelineViewportElement}
+                  insetEnd={contentInsetEndAdjustment}
+                  threadRef={citationThreadRef}
+                  onCite={onCiteAssistantText}
+                  onAnswer={onQuickAnswer}
+                />
+                <MouseGestures
+                  viewport={timelineViewportElement}
+                  threadRef={citationThreadRef}
+                  onCite={onCiteAssistantText}
+                  onAnswer={onQuickAnswer}
+                  onAskInSideChat={onAskAssistantTextInSideChat}
+                  readFromHere={readFromHere}
+                />
+              </>
             ) : null}
             <LegendList<MessagesTimelineRow>
               ref={setTimelineList}

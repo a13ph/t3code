@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { resolveRemoteFileServer, type RemoteFileLink } from "../../remoteFileLinks";
 import { useEnvironments } from "../../state/environments";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { MarkdownFileLink } from "./MarkdownFileLink";
+import { MarkdownChatFileLink } from "./MarkdownNoteFileLink";
 import { openThreadPanelFile } from "./openThreadPanelFile";
 
 /**
@@ -56,7 +56,9 @@ export function MarkdownRemoteFileLink(props: {
   const labelledWithFile =
     !props.label || isMarkdownFileLinkLabel(props.label, formatFilePathPosition(props.link));
   return (
-    <MarkdownFileLink
+    <MarkdownChatFileLink
+      notePath={props.link.path}
+      hasOwnLabel={Boolean(props.label)}
       environmentId={environmentId as EnvironmentId}
       href={targetPath}
       targetPath={targetPath}
@@ -78,6 +80,6 @@ export function MarkdownRemoteFileLink(props: {
       openInEditorMenuLabel=""
     >
       {labelledWithFile ? undefined : props.linkLabel}
-    </MarkdownFileLink>
+    </MarkdownChatFileLink>
   );
 }

@@ -8,6 +8,12 @@ import {
   type ThreadDraftPutResult,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  serializeAssistantCitation,
+  withoutAnswerRouteChoices,
+} from "@t3tools/shared/assistantCitations";
+import { MessageId } from "@t3tools/contracts";
+import { draftFromWire, draftToWire } from "./draftAnswers.ts";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -46,7 +52,10 @@ class FakeServer {
     const others = (current?.edits ?? []).filter(({ client }) => client !== edit.client);
     const edits = [...others, edit];
     const { startedAt } = this.starts.at(-1)!;
-    if (current?.text === input.text) {
+    if (
+      current?.text === input.text &&
+      JSON.stringify(current.context) === JSON.stringify(input.context)
+    ) {
       const draft = { ...current, edits };
       this.rows.set(input.threadId, draft);
       return { accepted: true, draft, startedAt };
@@ -239,6 +248,115 @@ describe("thread draft sync", () => {
     warn.mockRestore();
   });
 
+  it("shares the decision with a returning phone while old clients see ordinary quotes", async () => {
+    const server = new FakeServer();
+    const desktop = startClient(server);
+    const phone = startClient(server);
+    const cite = (comment: string, answerMeaning: "later" | "plain") =>
+      serializeAssistantCitation({
+        version: 1,
+        environmentId,
+        threadId,
+        messageId: MessageId.make("reply"),
+        text: "Build?",
+        start: 0,
+        end: 6,
+        prefix: "",
+        suffix: "",
+        comment,
+        answerMeaning,
+      });
+    await settle();
+    desktop.type(cite("wait", "plain"));
+    await settle();
+    expect(phone.text).toBe(desktop.text);
+    expect(server.rows.get(threadId)?.text).toBe(withoutAnswerRouteChoices(desktop.text));
+    phone.close();
+    desktop.type(cite("wait", "later"));
+    await settle();
+    expect(phone.text).toBe(cite("wait", "plain"));
+    const reopened = startClient(server, {
+      draft: { text: phone.text, records: [] },
+      saved: phone.saved,
+    });
+    await settle();
+    expect(reopened.text).toBe(cite("wait", "later"));
+    const old = server.rows.get(threadId)!;
+    server.put({
+      threadId,
+      text: old.text.replace("wait", "defer"),
+      baseRevision: old.revision,
+      edit: { client: "old", edit: 1 },
+    });
+    await settle();
+    expect(reopened.text).toBe(withoutAnswerRouteChoices(cite("defer", "later")));
+    expect(desktop.text).toBe(reopened.text);
+  });
+
+  it("saves its state as an older app compares it, and keeps what a comment means", async () => {
+    const server = new FakeServer();
+    const desktop = startClient(server);
+    const cite = (comment: string) =>
+      serializeAssistantCitation({
+        version: 1,
+        environmentId,
+        threadId,
+        messageId: MessageId.make("reply"),
+        text: "Build?",
+        start: 0,
+        end: 6,
+        prefix: "",
+        suffix: "",
+        comment,
+        answerMeaning: "later",
+      });
+    /** The state without the field that an older app does not know. */
+    const olderState = (saved: string | null) =>
+      JSON.parse(saved!, (key, value) => (key === "answerLinks" ? undefined : value));
+    await settle();
+    desktop.type(cite("wait"));
+    await settle();
+    expect(olderState(desktop.saved).bases[KEY].text).toBe(withoutAnswerRouteChoices(desktop.text));
+
+    server.setOnline(false);
+    desktop.type(cite("not yet"));
+    await settle();
+    desktop.close();
+    const older = olderState(desktop.saved);
+    expect(older.edited[KEY]).toBe(withoutAnswerRouteChoices(desktop.text));
+    expect(JSON.stringify(older)).not.toContain("meaning=");
+
+    const draft = { text: desktop.text, records: [] };
+    const reopened = startClient(server, { draft, saved: desktop.saved });
+    server.setOnline(true);
+    await settle();
+    expect(reopened.text).toBe(cite("not yet"));
+    const phone = startClient(server);
+    await settle();
+    expect(phone.text).toBe(cite("not yet"));
+    reopened.close();
+    phone.type("");
+    await settle();
+    const again = startClient(server, { draft, saved: reopened.saved });
+    await settle();
+    expect(again.text).toBe("");
+    expect(phone.text).toBe("");
+  });
+
+  it("does not apply saved switches to a changed quote or overflow a draft record", () => {
+    const text =
+      "[Assistant quote](t3-citation://v1/env/thread/reply?text=Build%3F&start=0&end=6&prefix=&suffix=&comment=yes&routes=%7B%22env%2Fthere%22%3Atrue%7D)";
+    const wire = draftToWire({ text, records: [] });
+    expect(wire.text).toBe(withoutAnswerRouteChoices(text));
+    expect(draftFromWire(wire)).toEqual({ text, records: [] });
+    const changed = wire.text.replace("yes", "defer");
+    expect(draftFromWire({ ...wire, text: changed })).toEqual({ text: changed, records: [] });
+    expect(draftToWire({ text: text.repeat(600), records: [] })).toEqual({
+      text: wire.text.repeat(600),
+      records: [],
+    });
+  });
+
   it("shows on one device what was typed on the other, and clears both on a send", async () => {
     const server = new FakeServer();
     const phone = startClient(server);
@@ -368,25 +486,33 @@ describe("thread draft sync", () => {
     expect(server.puts).toHaveLength(2);
   });
 
-  it("does not bring back a draft that was sent while this device was closed", async () => {
-    const server = new FakeServer();
-    const phone = startClient(server);
-    const desktop = startClient(server);
-    await settle();
-    phone.type("open on both");
-    await settle();
-    phone.close();
-    desktop.type("");
-    await settle();
+  it.each([false, true])(
+    "does not revive a draft sent elsewhere while closed (legacy state: %s)",
+    async (legacy) => {
+      const server = new FakeServer();
+      const phone = startClient(server);
+      const desktop = startClient(server);
+      await settle();
+      phone.type("open on both");
+      await settle();
+      phone.close();
+      desktop.type("");
+      await settle();
 
-    const reopened = startClient(server, {
-      draft: { text: "open on both", records: [] },
-      saved: phone.saved,
-    });
-    await settle();
-    expect(reopened.text).toBe("");
-    expect(desktop.text).toBe("");
-  });
+      const saved = legacy
+        ? JSON.stringify(JSON.parse(phone.saved!), (key, value) =>
+            key === "edited" ? undefined : value,
+          )
+        : phone.saved;
+      const reopened = startClient(server, {
+        draft: { text: "open on both", records: [] },
+        saved,
+      });
+      await settle();
+      expect(reopened.text).toBe("");
+      expect(desktop.text).toBe("");
+    },
+  );
 
   it("remembers a server that the app lists only some time after its start", async () => {
     const server = new FakeServer();

@@ -5,6 +5,8 @@ import {
 import { questionAnswerEntries, quoteQuestion } from "@t3tools/shared/questionAnswers";
 import { mSource, msg, type M } from "gt-i18n";
 
+import { escapeLoneListMarker } from "../userMessage.ts";
+
 export function userInputRequestQuestions(item: OrchestrationV2TurnItem | undefined) {
   return item?.type === "user_input_request" ? item.questions : undefined;
 }
@@ -52,7 +54,7 @@ export function questionAnswerMarkdown(
   item: Pick<QuestionAnswerItem, "question" | "text">,
 ): string {
   const quote = item.question?.trim() ? quoteQuestion(item.question) : "";
-  return [quote, item.text.trim()].filter(Boolean).join("\n\n");
+  return [quote, escapeLoneListMarker(item.text.trim())].filter(Boolean).join("\n\n");
 }
 
 export function getQuestionTextPreview(answer: UserInputAttachmentAnswerPayload): string {
