@@ -58,6 +58,7 @@ class Child {
     this.stderr = "";
     this.stderrDroppedBytes = 0;
     this.exitRaw = null;
+    this.closing = false;
     this.exit = null;
     this.stdoutEnded = false;
     this.conn = null;
@@ -392,7 +393,8 @@ export async function startKeeper(options = {}) {
         else {
           const finish = () => {
             if (rec.stdoutEnded) return;
-            if (rec.conn?.socket.writableNeedDrain) {
+            // An explicit close discards the backlog and must also finish for a stuck reader.
+            if (!rec.closing && rec.conn?.socket.writableNeedDrain) {
               setTimeout(finish, opts.stdoutDrainMs).unref();
             } else finalizeExit(rec);
           };
@@ -452,8 +454,11 @@ export async function startKeeper(options = {}) {
       const old = rec.conn;
       old.attached = null;
       old.flush = null;
-      old.send({ ev: "detached", handle: rec.handle, reason: "replaced" });
-      old.socket.end();
+      if (old.socket.writableNeedDrain) old.socket.destroy();
+      else {
+        old.send({ ev: "detached", handle: rec.handle, reason: "replaced" });
+        old.socket.end();
+      }
       log("info", `attach ${rec.handle}: conn ${conn.id} replaces conn ${old.id}`);
     }
     rec.conn = conn;
@@ -589,13 +594,19 @@ export async function startKeeper(options = {}) {
       }
       case "close": {
         const rec = msg.handle ? lookup(msg.handle) : needAttached(conn);
+        rec.closing = true;
         const exit = await closeChild(
           rec,
           msg.eofGraceMs ?? opts.eofGraceMs,
           msg.termGraceMs ?? opts.termGraceMs,
         );
         // the closer has the exit status: that acknowledges it
-        if (rec.conn) detachConn(rec.conn, "closed");
+        if (rec.conn) {
+          const reader = rec.conn;
+          detachConn(reader, "closed");
+          // A blocked replay never delivered its exit. Let the reader observe the disconnect.
+          if (reader !== conn && reader.socket.writableNeedDrain) reader.socket.destroy();
+        }
         children.delete(rec.handle);
         clearTimeout(rec.ttlTimer);
         return { exit };
