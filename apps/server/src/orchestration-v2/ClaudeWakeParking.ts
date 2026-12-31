@@ -170,9 +170,7 @@ function parseCron(expression: string): CronSpec | null {
 function cronDayMatches(spec: CronSpec, date: Date): boolean {
   const dayOfMonth = spec.daysOfMonth.has(date.getDate());
   const dayOfWeek = spec.daysOfWeek.has(date.getDay());
-  if (spec.dayOfMonthAny && spec.dayOfWeekAny) return true;
-  if (spec.dayOfMonthAny) return dayOfWeek;
-  if (spec.dayOfWeekAny) return dayOfMonth;
+  if (spec.dayOfMonthAny || spec.dayOfWeekAny) return dayOfMonth && dayOfWeek;
   // Both restricted: standard cron fires when either matches.
   return dayOfMonth || dayOfWeek;
 }

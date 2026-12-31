@@ -396,6 +396,11 @@ describe("wake tracker", () => {
 });
 
 describe("cron matching", () => {
+  it("applies a step even when both day fields start with a wildcard", () => {
+    const after = local(2027, 1, 1, 10, 0);
+    expect(nextCronMatch("0 9 */2 * *", after)).toBe(local(2027, 1, 3, 9, 0));
+    expect(nextCronMatch("0 9 * * */2", after)).toBe(local(2027, 1, 2, 9, 0));
+  });
   it("finds the next local minute matching each field", () => {
     expect(nextCronMatch("59 23 31 12 *", local(2026, 6, 15, 10, 7))).toBe(
       local(2026, 12, 31, 23, 59),
