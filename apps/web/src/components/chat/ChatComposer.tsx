@@ -4680,12 +4680,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           clipboardData,
           bypassAutoAttachment,
           (plainTextOnly) =>
-            readPastedComposerClipboard(clipboardData, plainTextOnly || isLiteralPendingAnswer),
+            readPastedComposerClipboard(clipboardData, plainTextOnly, isLiteralPendingAnswer),
           { appendAtEnd: true, trusted: options.trusted },
         );
         if (routed.handled) return true;
         const paste = routed.paste;
-        if (composerEditorRef.current?.pasteAtCodeBlockEnd(readPastedPlainText(clipboardData)))
+        if (
+          composerEditorRef.current?.pasteAtCodeBlockEnd(
+            readPastedComposerClipboard(clipboardData, true, isLiteralPendingAnswer).text,
+          )
+        )
           return true;
         if (paste.context?.records.length) {
           return insertComposerTextAtEndStable(paste.text, { clipboardPaste: paste });
