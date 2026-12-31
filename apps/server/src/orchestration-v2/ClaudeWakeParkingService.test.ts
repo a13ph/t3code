@@ -575,3 +575,69 @@ it.effect("adopts only the started session's jobs, and sends what its resume ski
     );
   }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("sends a recurring job and two one-offs due in the same minute, each once", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    yield* withService(({ service, offers }) =>
+      Effect.gen(function* () {
+        yield* service.parkBeforeRelease([
+          thread([
+            cronJob("0a1b2c3d", "*/15 * * * *", true, null),
+            cronJob("4e5f6a7b", "15 10 * * *", false, NOW + 15 * MINUTE),
+            loopWakeup(NOW + 15 * MINUTE),
+          ]),
+        ]);
+        assert.equal(yield* parkedRowCount, 3);
+        yield* advance(15 * MINUTE);
+        const sent = yield* Ref.get(offers);
+        assert.deepEqual(sent.map((offer) => offer.detail).sort(), [
+          "/loop",
+          "job 0a1b2c3d",
+          "job 4e5f6a7b",
+        ]);
+        assert.equal(new Set(sent.map((offer) => offer.messageId)).size, 3);
+        assert.equal(yield* parkedRowCount, 1);
+        yield* advance(15 * MINUTE);
+        assert.deepEqual(
+          (yield* Ref.get(offers)).slice(3).map((offer) => offer.detail),
+          ["job 0a1b2c3d"],
+        );
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("sends no overlapping wake twice when the first one's turn resumes the session", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    yield* withService(
+      ({ service, offers }) =>
+        Effect.gen(function* () {
+          yield* service.parkBeforeRelease([
+            thread([
+              cronJob("0a1b2c3d", "*/15 * * * *", true, null),
+              loopWakeup(NOW + 15 * MINUTE),
+            ]),
+          ]);
+          yield* advance(15 * MINUTE);
+          const sent = yield* Ref.get(offers);
+          assert.lengthOf(sent, 2);
+          // The first wake's turn starts a process, which takes the recurring job's next match.
+          const adopted = yield* service.processStarted(route("session-a"));
+          assert.deepEqual(
+            adopted.map((row) => [row.jobId, row.dueAtMs]),
+            [["0a1b2c3d", NOW + 30 * MINUTE]],
+          );
+          yield* sent[0]!.onProcessed?.() ?? Effect.void;
+          yield* advance(5 * MINUTE);
+          assert.lengthOf(yield* Ref.get(offers), 2);
+          yield* sent[1]!.onProcessed?.() ?? Effect.void;
+          yield* advance(30 * MINUTE);
+          assert.lengthOf(yield* Ref.get(offers), 2);
+          assert.equal(yield* parkedRowCount, 0);
+        }),
+      false,
+    );
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
