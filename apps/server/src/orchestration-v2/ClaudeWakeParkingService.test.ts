@@ -101,7 +101,7 @@ it.effect("reoffers a wake lost with the queue until its dispatch is acknowledge
           const attempt = sent[0]!;
           yield* advance(MINUTE);
           assert.lengthOf(yield* Ref.get(offers), 1);
-          if (attempt.onDispatchFailed) yield* attempt.onDispatchFailed();
+          if (attempt.onDispatchFailed) yield* attempt.onDispatchFailed({ refused: false });
           yield* advance(MINUTE);
           const retry = yield* Ref.get(offers);
           assert.lengthOf(retry, 2);
@@ -122,6 +122,64 @@ it.effect("reoffers a wake lost with the queue until its dispatch is acknowledge
     yield* withService(({ offers }) =>
       Effect.gen(function* () {
         assert.deepEqual(yield* Ref.get(offers), []);
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("offers a refused wake as a new attempt, and gives it up after three", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    yield* withService(
+      ({ service, offers }) =>
+        Effect.gen(function* () {
+          const last = Ref.get(offers).pipe(Effect.map((seen) => seen[seen.length - 1]!));
+          const fail = (refused: boolean) =>
+            Effect.gen(function* () {
+              yield* (yield* last).onDispatchFailed?.({ refused }) ?? Effect.void;
+              yield* advance(MINUTE);
+            });
+          yield* service.parkOrphaned(thread([loopWakeup(NOW)]));
+          yield* settle;
+          const seen = [(yield* last).refusals];
+          // The first failure may follow a commit: the same command is tried again.
+          for (const refused of [false, true, false, true]) {
+            yield* fail(refused);
+            seen.push((yield* last).refusals);
+          }
+          assert.deepEqual(seen, [0, 0, 1, 1, 2]);
+          assert.lengthOf(new Set((yield* Ref.get(offers)).map((offer) => offer.messageId)), 1);
+          yield* fail(true);
+          yield* advance(60 * MINUTE);
+          assert.lengthOf(yield* Ref.get(offers), 5);
+        }),
+      false,
+    );
+    yield* withService(({ offers }) =>
+      Effect.gen(function* () {
+        assert.deepEqual(yield* Ref.get(offers), []);
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("hands a resumed session its jobs even when pending wakeups cannot be read", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    yield* withService(({ service }) =>
+      Effect.gen(function* () {
+        yield* service.parkBeforeRelease([
+          thread([cronJob("later", "30 10 15 6 *", false, NOW + 30 * MINUTE)]),
+        ]);
+        yield* settle;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DROP TABLE claude_wake_deliveries`.pipe(Effect.orDie);
+        const adopted = yield* service.processStarted(route("session-a"));
+        assert.equal(yield* parkedRowCount, 0);
+        assert.deepEqual(
+          adopted.map((row) => row.jobId),
+          ["later"],
+        );
       }),
     );
   }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),

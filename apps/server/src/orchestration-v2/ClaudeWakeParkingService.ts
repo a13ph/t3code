@@ -25,6 +25,8 @@ const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const DELIVERY_RETRY_MS = 60_000;
 /** The delivery loop wakes at least this often, so a clock jump cannot strand a row. */
 const DELIVERY_MAX_SLEEP_MS = 60 * 60_000;
+/** A wakeup refused this often, each time under a new command, is given up. */
+const MAX_REFUSALS = 3;
 
 class ClaudeWakeParkingError extends Schema.TaggedError<ClaudeWakeParkingError>()(
   "ClaudeWakeParkingError",
@@ -231,6 +233,24 @@ export const layer = Layer.effect(
     };
 
     const inFlight = new Set<string>();
+    // Kept in memory only: after a restart the recorded refusals count up again.
+    const refusals = new Map<string, number>();
+    const deleteDelivery = (messageId: string) =>
+      sql`DELETE FROM claude_wake_deliveries WHERE message_id = ${messageId}`.pipe(
+        Effect.mapError(sqlError("acknowledge wakeup")),
+        Effect.andThen(Effect.sync(() => void refusals.delete(messageId))),
+        Effect.catch(logFailure("acknowledge")),
+      );
+    const countRefusal = Effect.fn("ClaudeWakeParking.countRefusal")(function* (
+      messageId: string,
+      threadId: string,
+    ) {
+      const count = (refusals.get(messageId) ?? 0) + 1;
+      refusals.set(messageId, count);
+      if (count < MAX_REFUSALS) return;
+      yield* Effect.logError("orchestration-v2.claude-wake.refused", { threadId, messageId });
+      yield* deleteDelivery(messageId);
+    });
     const offerPending = Effect.gen(function* () {
       const pending = yield* sql<{
         message_id: string;
@@ -250,6 +270,7 @@ export const layer = Layer.effect(
             threadId: ThreadId.make(row.thread_id),
             providerThreadId: ProviderThreadId.make(row.provider_thread_id),
             messageId: MessageId.make(id),
+            refusals: refusals.get(id) ?? 0,
             driver: CLAUDE_DRIVER,
             detail: Parking.deliveryText(row.prompt),
             delivery: "message_text",
@@ -258,15 +279,13 @@ export const layer = Layer.effect(
               outcome: "updated",
               summary: "Scheduled wakeup",
             },
-            onDispatchFailed: release,
-            onProcessed: () =>
-              sql`DELETE FROM claude_wake_deliveries WHERE message_id = ${id}`.pipe(
-                Effect.mapError(sqlError("acknowledge wakeup")),
-                Effect.catch(logFailure("acknowledge")),
+            onDispatchFailed: ({ refused }) =>
+              (refused ? countRefusal(id, row.thread_id) : Effect.void).pipe(
                 Effect.andThen(release()),
               ),
+            onProcessed: () => deleteDelivery(id).pipe(Effect.andThen(release())),
           })
-          .pipe(Effect.onExit((exit) => (exit._tag === "Failure" ? release() : Effect.void)));
+          .pipe(Effect.onError(release));
       }
       return pending.length > 0;
     });
@@ -433,7 +452,11 @@ export const layer = Layer.effect(
               }),
             )
             .pipe(Effect.mapError(sqlError("transfer resumed jobs")));
-          if (yield* Ref.get(delivering)) yield* offerPending;
+          // The jobs have left the table: a failure here must not hide them from the caller.
+          // The delivery loop offers again what is still staged.
+          if (yield* Ref.get(delivering)) {
+            yield* offerPending.pipe(Effect.catch(logFailure("offer")));
+          }
           yield* Effect.logInfo("orchestration-v2.claude-wake.adopted", {
             threadId: String(route.threadId),
             count: jobs.length,

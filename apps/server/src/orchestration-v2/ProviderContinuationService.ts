@@ -4,6 +4,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -239,7 +240,11 @@ export const layer = Layer.effectDiscard(
             threadId: request.threadId,
             ordinal: projection.messages.length + 1,
           }));
-        const commandId = CommandId.make(`provider-continuation:${messageId}`);
+        const commandId = CommandId.make(
+          request.refusals
+            ? `provider-continuation:${messageId}:${request.refusals}`
+            : `provider-continuation:${messageId}`,
+        );
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
@@ -285,7 +290,14 @@ export const layer = Layer.effectDiscard(
                 providerThreadId: request.providerThreadId,
                 cause,
               });
-              if (request.onDispatchFailed) yield* request.onDispatchFailed();
+              if (request.onDispatchFailed) {
+                const error = Cause.findErrorOption(cause);
+                yield* request.onDispatchFailed({
+                  refused:
+                    Option.isSome(error) &&
+                    error.value._tag === "OrchestratorCommandPreviouslyRejectedError",
+                });
+              }
               if (request.delegatedCompletion !== undefined) {
                 const completion = request.delegatedCompletion;
                 const retryKey = delegatedCompletionRetryKey(request, completion);
