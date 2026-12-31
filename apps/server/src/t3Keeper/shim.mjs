@@ -276,7 +276,11 @@ export class KeeperProcess extends NodeEvents.EventEmitter {
           return;
         }
         this.cursor = m.n;
-        this.stdout.write(m.line + "\n");
+        if (!this.stdout.write(m.line + "\n") && !this._sock.isPaused()) {
+          const socket = this._sock;
+          socket.pause();
+          this.stdout.once("drain", () => socket.resume());
+        }
         this.opts.onCursor?.(m.n);
         if (this.opts.autoAck) this._scheduleAck();
         break;
