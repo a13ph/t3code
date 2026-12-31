@@ -419,9 +419,19 @@ export interface SharedPlan {
   readonly incomplete: boolean;
 }
 
+function costsByDay(buckets: readonly UsageBucket[]) {
+  const costs = new Map<string, Pick<UsageBucket, "provider" | "day" | "costUsd">>();
+  for (const { provider, day, costUsd } of buckets) {
+    const key = `${provider} ${day}`;
+    costs.set(key, { provider, day, costUsd: (costs.get(key)?.costUsd ?? 0) + costUsd });
+  }
+  return costs;
+}
+
 /** The plan's rate per day, over the usage of every environment that shares the plan. */
 function planRates(
   { environments, incomplete }: SharedPlan,
+  shown: readonly UsageBucket[],
   expectedContractVersion: number,
 ): ReturnType<typeof subscriptionRates> {
   const current = environments.filter((environment) =>
@@ -442,18 +452,24 @@ function planRates(
     current.some((environment) =>
       environment.summary.sources.some((source) => source.refreshing === true),
     );
+  const kept = current.flatMap(
+    (environment) =>
+      ownedContribution(
+        environment,
+        claimed.ownerScanByFingerprint,
+        claimed.supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
+        claimed.sessionsByFingerprint,
+        sourceKey,
+      ).buckets,
+  );
+  // An environment can be newer in what is shown, or have no answer with all its usage yet.
+  const costs = costsByDay(shown);
+  for (const [key, cost] of costsByDay(kept)) {
+    if (cost.costUsd >= (costs.get(key)?.costUsd ?? 0)) costs.set(key, cost);
+  }
   return subscriptionRates({
     weeks,
-    costs: current.flatMap(
-      (environment) =>
-        ownedContribution(
-          environment,
-          claimed.ownerScanByFingerprint,
-          claimed.supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
-          claimed.sessionsByFingerprint,
-          sourceKey,
-        ).buckets,
-    ),
+    costs: [...costs.values()],
     readAtMs: Math.max(...readAtMs),
     completeUntilMs: missing ? Number.NEGATIVE_INFINITY : Math.min(...readAtMs),
   });
@@ -551,16 +567,23 @@ export function mergeUsage(
   let unconvertedUsd = 0;
   let converted = false;
 
-  const rateFor = planRates(plan, expectedContractVersion);
-
-  for (const environment of current) {
-    const { buckets, sessionsByProvider } = ownedContribution(
+  const contributions = current.map((environment) => ({
+    environment,
+    ...ownedContribution(
       environment,
       ownerScanByFingerprint,
       supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
       sessionsByFingerprint,
       sourceKey,
-    );
+    ),
+  }));
+  const rateFor = planRates(
+    plan,
+    contributions.flatMap(({ buckets }) => buckets),
+    expectedContractVersion,
+  );
+
+  for (const { environment, buckets, sessionsByProvider } of contributions) {
     if (buckets.length > 0) contributingEnvironments.push(environment.environmentId);
 
     for (const [providerKind, providerSessions] of sessionsByProvider) {
