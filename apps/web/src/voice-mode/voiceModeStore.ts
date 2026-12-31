@@ -3,6 +3,7 @@ import {
   voiceInputHoldsMicrophone,
   voiceRetryReleasesSend,
 } from "@t3tools/client-runtime/voice-input";
+import { threadRunStatusIsActive, threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { VoiceDraft } from "@t3tools/client-runtime/voice-mode";
 import type { MessageId, ReadAloudSettings, ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -70,13 +71,25 @@ function readShell(ref: ScopedThreadRef) {
   return appAtomRegistry.get(environmentThreadShells.quietThreadShellAtom(ref));
 }
 
+function detailBusy(ref: ScopedThreadRef) {
+  const thread = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection;
+  return (
+    thread?.runs.some((run) => threadRunStatusIsActive(run.status)) ||
+    thread?.runtimeRequests?.some((request) => request.status === "pending") ||
+    false
+  );
+}
+
 function blocked(ref: ScopedThreadRef, completedRunId?: string) {
   const shell = readShell(ref);
-  if (!shell || shell.hasPendingApprovals || shell.hasPendingUserInput) return true;
+  if (!shell || shell.hasPendingApprovals || shell.hasPendingUserInput || detailBusy(ref))
+    return true;
   // Detail can finish this exact run before its shell catches up.
-  if (completedRunId && shell.latestRun?.runId === completedRunId) return false;
-  return ["preparing", "queued", "starting", "running", "waiting"].includes(
-    shell.latestRun?.status ?? "",
+  return (
+    (threadRuntimeIsActive(shell.runtime) && shell.runtime?.activeRunId !== completedRunId) ||
+    (shell.latestRun != null &&
+      threadRunStatusIsActive(shell.latestRun.status) &&
+      shell.latestRun.runId !== completedRunId)
   );
 }
 
@@ -190,7 +203,7 @@ function watchReply(live: Active, id: MessageId) {
     const run = thread?.runs.find((candidate) => candidate.userMessageId === id);
     if (!run || signal.aborted) return;
     clearTimeout(timer);
-    if (["preparing", "queued", "starting", "running", "waiting"].includes(run.status)) return;
+    if (threadRunStatusIsActive(run.status)) return;
     unsubscribe();
     if (run.status !== "completed") {
       stopReply(live);
@@ -442,11 +455,17 @@ export function enableVoiceMode(ref: ScopedThreadRef) {
   disableVoiceMode();
   const win = host.view;
   const shell = environmentThreadShells.quietThreadShellAtom(ref);
-  let latest = readShell(ref)?.latestRun?.runId;
+  let previous = readShell(ref);
   const changed = () => {
     const now = readShell(ref);
-    if (blocked(ref) || now?.latestRun?.runId !== latest) interrupt(live);
-    latest = now?.latestRun?.runId;
+    if (
+      blocked(ref) ||
+      now?.latestRun?.runId !== previous?.latestRun?.runId ||
+      now?.settledOverride !== previous?.settledOverride ||
+      now?.settledAt !== previous?.settledAt
+    )
+      interrupt(live);
+    previous = now;
     if (!now || now.hasPendingApprovals || now.hasPendingUserInput) stopReply(live);
     publish();
   };
@@ -462,6 +481,7 @@ export function enableVoiceMode(ref: ScopedThreadRef) {
     reading: null,
     close() {
       offShell();
+      offDetail();
       offReading();
       win.removeEventListener("blur", blur);
       win.removeEventListener("pagehide", hide);
@@ -470,6 +490,14 @@ export function enableVoiceMode(ref: ScopedThreadRef) {
   };
   active = live;
   const offShell = appAtomRegistry.subscribe(shell, changed);
+  let busy = detailBusy(ref);
+  const offDetail = appAtomRegistry.subscribe(environmentThreadDetails.quietThreadAtom(ref), () => {
+    const next = detailBusy(ref);
+    if (next === busy) return;
+    busy = next;
+    if (busy) interrupt(live);
+    publish();
+  });
   const offReading = readAloudController.subscribe(() => syncReading(live));
   win.addEventListener("blur", blur);
   win.addEventListener("pagehide", hide);

@@ -23,6 +23,7 @@ vi.mock("../state/threads", () => ({
   environmentThreadShells: { quietThreadShellAtom: () => "shell" },
   environmentThreadDetails: {
     stateAtom: () => "detail",
+    quietThreadAtom: () => "quiet",
     timelineVisibleTurnItemsAtom: () => "rows",
   },
 }));
@@ -73,6 +74,10 @@ vi.mock("../speech/browserVoiceInput", () => ({
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: fixture.notices } }));
 
 function emit(key: string, value: unknown) {
+  if (key === "detail") {
+    const data = Option.getOrNull((value as { data: Option.Option<unknown> }).data);
+    emit("quiet", data ? { projection: data } : null);
+  }
   fixture.values.set(key, value);
   for (const listener of [...(fixture.listeners.get(key) ?? [])]) listener();
 }
@@ -421,3 +426,28 @@ it("reads the matching completed run even if the shell still says it is running"
   );
   expect(fixture.record).toHaveBeenCalledOnce();
 });
+
+it.each(["settle", "runtime", "queue", "compact"])(
+  "withdraws the release when the thread changes during capture (%s)",
+  async (event) => {
+    const press = mode.pressVoiceMode(ref)!;
+    await flush();
+    expect(session.state.phase).toBe("recording");
+    if (event === "settle") emit("shell", { ...shell(), settledOverride: "settled" });
+    if (event === "runtime")
+      emit("shell", { ...shell(), runtime: { activeRunId: "other", status: "running" } });
+    if (event === "queue" || event === "compact")
+      emit("detail", {
+        data: Option.some({
+          runs: [{ id: event, status: event === "queue" ? "queued" : "running" }],
+        }),
+      });
+    emit("shell", shell());
+    emit("detail", { data: Option.some({ runs: [] }) });
+    mode.releaseVoiceMode(ref, press);
+    await flush();
+    expect(send).not.toHaveBeenCalled();
+    expect(mode.getVoiceModeView()).toMatchObject({ phase: "draft", text: "yes" });
+    mode.discardVoiceDraft(ref);
+  },
+);
