@@ -36,6 +36,8 @@ export function AssistantCitationSheet(props: {
   readonly onClose: () => void;
   readonly onRemove?: () => void;
   readonly onCommentChange?: (comment: string) => void;
+  readonly initialComment?: string;
+  readonly onDraftChange?: (comment: string) => void;
   readonly canChangeComment?: (comment: string) => boolean;
   /** Opens ready to type the comment. */
   readonly autoFocusComment?: boolean;
@@ -44,7 +46,7 @@ export function AssistantCitationSheet(props: {
   const openLinkedThread = useOpenLinkedThread();
   const insets = useSafeAreaInsets();
   const citation = props.citation;
-  const [comment, setComment] = useState(citation.comment ?? "");
+  const [comment, setComment] = useState(props.initialComment ?? citation.comment ?? "");
   const commentChanged = comment.trim() !== (citation.comment ?? "");
   const commentTooLong = commentChanged && props.canChangeComment?.(comment) === false;
   const close = () => {
@@ -89,7 +91,10 @@ export function AssistantCitationSheet(props: {
               autoFocus={props.autoFocusComment ?? false}
               maxLength={ASSISTANT_CITATION_MAX_COMMENT_LENGTH}
               value={comment}
-              onChangeText={setComment}
+              onChangeText={(text) => {
+                setComment(text);
+                props.onDraftChange?.(text);
+              }}
               className="min-h-24 px-4 py-3 text-base text-foreground"
               style={{ textAlignVertical: "top" }}
             />

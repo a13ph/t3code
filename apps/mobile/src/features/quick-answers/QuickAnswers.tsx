@@ -211,8 +211,9 @@ export function QuickAnswerText(props: {
           />
         </OverlayPortal>
       ) : null}
-      {commenting && onCite && draftKey !== null ? (
+      {commenting && draftKey !== null ? (
         <QuickCommentSheet
+          key={draftKey}
           citation={commenting}
           draftKey={draftKey}
           onCite={onCite}
@@ -227,13 +228,15 @@ export function QuickAnswerText(props: {
 function QuickCommentSheet(props: {
   readonly citation: AssistantCitation;
   readonly draftKey: string;
-  readonly onCite: Cite;
+  readonly onCite: Cite | undefined;
   readonly onClose: () => void;
 }) {
   const { citation, draftKey, onCite, onClose } = props;
+  const [draftComment, setDraftComment] = useState("");
   const commentRef = useRef("");
   // The sheet can report one dismissal twice, from its button and from the native side.
   const closedRef = useRef(false);
+  if (!onCite) return null;
   const close = (cite: boolean) => {
     if (closedRef.current) return;
     closedRef.current = true;
@@ -246,6 +249,11 @@ function QuickCommentSheet(props: {
     <AssistantCitationSheet
       citation={citation}
       autoFocusComment
+      initialComment={draftComment}
+      onDraftChange={(comment) => {
+        setDraftComment(comment);
+        commentRef.current = comment;
+      }}
       canChangeComment={(comment) =>
         assistantCitationDraftWithinLimit(
           `${getComposerDraftSnapshot(draftKey).text} ${serializeAssistantCitation(withAssistantCitationComment(citation, comment))} `,
