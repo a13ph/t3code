@@ -14,6 +14,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { findQuickAnswerItem } from "../../lib/quickAnswerItems";
 import { render } from "../../../test/render";
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import { QuickAnswerMarks } from "./QuickAnswerMarks";
@@ -226,6 +227,18 @@ it("shows the marks the settings ask for", async () => {
     larger(1),
     larger(3),
   ]);
+});
+
+it("finds no item to answer in a message from another agent", async () => {
+  await using _screen = await render(<Timeline onCite={() => true} onAnswer={() => true} />);
+  const heading = document.querySelector("h1")!;
+  const { top } = heading.getBoundingClientRect();
+  expect(findQuickAnswerItem(heading, top + 10)).toBe(heading);
+
+  heading
+    .closest("[data-assistant-citation-source]")!
+    .parentElement!.setAttribute("data-user-message-attribution", "agent");
+  expect(findQuickAnswerItem(heading, top + 10)).toBeNull();
 });
 
 it("keeps the marks in the scroller and drops them as it scrolls", async () => {
