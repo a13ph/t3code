@@ -99,7 +99,7 @@ export function parseQuery(body: string, base: string): TrackerIssueSummary[] | 
       return rows.length === 1 &&
         cells.length === 1 &&
         cell("id") === undefined &&
-        Html.attr(cells[0], "colspan") !== undefined
+        Html.attr(cells[0]!, "colspan") !== undefined
         ? []
         : null;
     }
