@@ -45,6 +45,17 @@ The **Model** line downloads the selected model. To pick another, open **Advance
 - If transcription fails, the recording is kept and sent again by itself until its text arrives, for example while the connection is down or a model is still loading. The composer shows **Retrying…** meanwhile; **Discard recording** gives it up. A Send you pressed is held for the first few retries, then given back so you can edit the draft; the text still lands in it. A problem that waiting cannot fix, such as a missing API key, shows **Retry transcription** once you stop, and the recording waits for you. Until it is transcribed or discarded, the microphone in other drafts waits too. Closing the app or choosing another destination drops it.
 - Pressing **Send** (or Save/Comment/Submit) while recording finishes transcription and submits automatically.
 
+## Voice mode
+
+Voice mode lets you talk with a thread's agent hands-free on web and desktop. Press the voice mode button beside the microphone, or choose **Start voice mode** in the command palette. You can bind a shortcut to it in [Keybindings](./keybindings.md).
+
+- **Listening**: Speak as you would when dictating. When you stop talking for about a second, your message is sent. Your transcription settings, dictionary, cleanup, and **Raw audio** apply as usual.
+- **Working**: The agent works on your message. The microphone is off.
+- **Reading the reply**: When the agent finishes, its reply is read aloud with your [read aloud](./composer.md#read-replies-aloud) voice. If read aloud is off, voice mode uses your system voice. Stop the reading with the reading bar, the voice mode button, or `Esc` to talk again.
+- **Paused**: Voice mode waits while the agent needs an approval or an answer, and continues once you give it. If a turn fails or is stopped, press **Resume** to talk again.
+
+Voice mode turns off when you open another thread, close the tab, press `Esc` while it's listening, or stay quiet for 2 minutes. You can still type and press **Send** yourself at any time. The microphone stays closed while a reply is read, so speaking over it doesn't interrupt it.
+
 ## Improve recognition and cleanup
 
 - **Language & translation**: Pick a language or **Auto** (plus **Translate to English** where supported).

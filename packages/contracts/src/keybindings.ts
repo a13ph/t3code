@@ -120,6 +120,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "composer.sendAndNewThread",
   "composer.sendAndNextThread",
   "composer.dictation",
+  "composer.voiceMode",
   "composer.sendAndJumpLast",
   "composer.host",
   "composer.cycleHost",

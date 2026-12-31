@@ -220,7 +220,13 @@ export function useDictationShortcut(input: ShortcutInput) {
             ? speech
             : backgroundVoiceInput();
         // A retrying take can run for minutes, so only its own button gives it up.
-        if (!recording || recording.state.retrying) return;
+        if (!recording) {
+          if (!current.current.escape?.()) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        if (recording.state.retrying) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         recording.cancel();

@@ -13,8 +13,7 @@ import {
   type VoiceModeView,
 } from "@t3tools/client-runtime/voice-mode";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
+import type { ReadAloudSettings, ScopedThreadRef } from "@t3tools/contracts";
 import { getMessages, msg } from "gt-react";
 
 import { getClientSettings } from "../hooks/useSettings";
