@@ -2,6 +2,7 @@ import {
   isRetryableTranscriptionError,
   VoiceTranscriptionError,
   type PreparedVoiceTranscription,
+  type VoicePreparationOptions,
   type VoiceRecorder,
   type VoiceStreamingSession,
   type VoiceInputFailure,
@@ -230,15 +231,16 @@ export function createBrowserPcmCapture(
       if (recordingUri === uri) recordingUri = null;
     },
     transcriber: {
-      prepare: async (options: VoiceTranscriptionOptions): Promise<PreparedVoiceTranscription> => {
+      prepare: async (options: VoicePreparationOptions): Promise<PreparedVoiceTranscription> => {
         signal = options.signal;
-        let acceptingAudio = true;
+        let acceptingAudio = options.recorded !== true;
         stopAcceptingAudio = () => {
           acceptingAudio = false;
         };
         const canStream = () => acceptingAudio && !options.signal.aborted;
         const recording = Promise.withResolvers<void>();
         recordingStarted = recording.resolve;
+        if (!acceptingAudio) recording.resolve();
         options.signal.addEventListener("abort", () => recording.resolve(), { once: true });
         let streaming: VoiceStreamingSession | undefined;
         let destination: PreparedBrowserTranscription | undefined;

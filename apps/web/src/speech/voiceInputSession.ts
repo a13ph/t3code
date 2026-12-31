@@ -18,6 +18,7 @@ import type {
   ClientSettings,
   EnvironmentId,
   EnvironmentSpeechStatus,
+  ProjectId,
   SpeechCustomWords,
   SpeechPostProcessingOptions,
   SpeechStreamText,
@@ -29,11 +30,18 @@ import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
+import { flushComposerDraftStorage } from "../composerDraftStore";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import {
   createAppleSpeechVoiceInputPlatform,
   createBrowserVoiceInputPlatform,
 } from "./browserVoiceInput";
+import {
+  keepVoiceTake,
+  type HeldVoiceTake,
+  type PendingVoiceTake,
+  type VoiceTakePlace,
+} from "./pendingTakeStore";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import {
   bindAudioGrant,
@@ -56,6 +64,7 @@ type DraftInput = {
 /** What a recording needs from its editor, read once when it starts. */
 export type VoiceRecordingContext = {
   readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId | null;
   readonly projectName: string | null;
   readonly projectWords: SpeechCustomWords;
   readonly clientSettings: ClientSettings;
@@ -75,6 +84,13 @@ export type VoiceInputTarget = {
   readonly label: string | null;
   /** A target that can outlive its editor (a thread draft) keeps recording when the owner changes. */
   readonly persistent: boolean;
+  /** Where a take goes after a restart. Without it, the take is not stored. */
+  readonly place?: VoiceTakePlace | undefined;
+  /**
+   * The environment of a draft whose take an earlier run of the app left behind. Set until
+   * an editor for that draft takes the take over.
+   */
+  readonly restored?: EnvironmentId;
   readonly open: (() => void) | null;
   readonly waitForDraft?: VoiceInputControllerDependencies["waitForDraft"];
   readonly waitForSubmission?: VoiceInputControllerDependencies["waitForDraft"];
@@ -136,6 +152,9 @@ export class VoiceInputSession {
   readonly key: SessionKey;
   private readonly controller: VoiceInputController;
   private target: VoiceInputTarget | null = null;
+  /** By recording, since one can still be cleaned up after the next has started. */
+  private readonly storedTakes = new Map<string, HeldVoiceTake>();
+  private takeUri: string | null = null;
   private pendingSubmission: {
     readonly ownerKey: string;
     readonly submit: (text: string) => void;
@@ -282,7 +301,31 @@ export class VoiceInputSession {
       requestPermission: async () => ({ granted: true, canAskAgain: true }),
       configureRecording: async () => undefined,
       releaseRecording: async () => platform.cancelRecording(),
-      deleteRecording: platform.deleteRecording,
+      deleteRecording: (uri) => {
+        platform.deleteRecording(uri);
+        // A session that ends leaves its take to the next one.
+        if (!this.disposed) this.takeStoredTake(uri)?.forget();
+      },
+      onTakeCaptured: ({ uri, draft: { text, selection } }) => {
+        const target = this.target;
+        if (!target?.persistent || !target.place) return;
+        const { environmentId, projectId, projectName } = target.readContext();
+        const held = keepVoiceTake(
+          {
+            ownerKey: target.ownerKey,
+            label: target.label,
+            place: target.place,
+            draft: { text, selection },
+            environmentId,
+            projectId,
+            projectName,
+            grantId: key.grantId,
+          },
+          fetch(uri).then((response) => response.blob()),
+        );
+        this.storedTakes.set(uri, held);
+        this.takeUri = uri;
+      },
       postProcess,
       onPostProcessingError: async (error) => {
         const m = await getMessages();
@@ -309,7 +352,12 @@ export class VoiceInputSession {
       },
       commitDraft: (text, selection) => {
         const ownerKey = this.target?.ownerKey ?? null;
+        const place = this.target?.place;
         this.target?.commitDraft(text, selection);
+        const held = this.takeStoredTake(this.takeUri);
+        if (place?.question) held?.answered(place, flushComposerDraftStorage);
+        // In the same step as the draft, so a crash finds both or neither.
+        else held?.delivered(flushComposerDraftStorage);
         if (ownerKey !== null && this.pendingSubmission?.ownerKey === ownerKey) {
           this.pendingSubmission.text = text;
         }
@@ -399,6 +447,26 @@ export class VoiceInputSession {
     return this.controller.start();
   }
 
+  /** Goes on with a take that an earlier run of the app left behind. */
+  resume(target: VoiceInputTarget, take: PendingVoiceTake, held: HeldVoiceTake): Promise<void> {
+    if (this.disposed || this.controller.currentState.phase !== "idle") {
+      held.release();
+      return Promise.resolve();
+    }
+    const uri = URL.createObjectURL(take.audio);
+    this.storedTakes.set(uri, held);
+    this.takeUri = uri;
+    this.pendingSubmission = null;
+    this.target = target;
+    this.onSpeechStatus = undefined;
+    this.publish({ ...this.snapshot, target, draftHadText: take.draft.text.trim().length > 0 });
+    return this.controller.resume(
+      { uri, draft: { ownerKey: target.ownerKey, ...take.draft } },
+      // The person chose another destination since, which has to be a choice for this take too.
+      { confirm: take.grantId !== this.key.grantId },
+    );
+  }
+
   /** A newly mounted editor for the recording's draft replaces the target that started it. */
   adopt(target: VoiceInputTarget): void {
     if (this.disposed || this.target?.ownerKey !== target.ownerKey) return;
@@ -448,8 +516,17 @@ export class VoiceInputSession {
     this.disposed = true;
     this.pendingSubmission = null;
     this.controller.dispose();
+    for (const held of this.storedTakes.values()) held.release();
+    this.storedTakes.clear();
     this.listeners.clear();
     this.activityListeners.clear();
+  }
+
+  private takeStoredTake(uri: string | null): HeldVoiceTake | undefined {
+    if (uri === null) return undefined;
+    const held = this.storedTakes.get(uri);
+    this.storedTakes.delete(uri);
+    return held;
   }
 
   private publish(snapshot: VoiceInputSessionSnapshot): void {

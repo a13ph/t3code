@@ -115,6 +115,9 @@ export type VoiceDraftSnapshot = {
   readonly selection: { readonly start: number; readonly end: number };
 };
 
+/** A finished recording and the draft it belongs to, as they were when it was stopped. */
+export type VoiceTake = { readonly uri: string; readonly draft: VoiceDraftSnapshot };
+
 export type VoiceRecorderStatus = {
   readonly isFinished: boolean;
   readonly hasError: boolean;
@@ -148,6 +151,8 @@ export type VoiceInputControllerDependencies = {
   readonly configureRecording: () => Promise<void>;
   readonly releaseRecording: () => Promise<void>;
   readonly deleteRecording: (uri: string) => void;
+  /** Fires once per recording to transcribe, before it is first sent, so it can be stored. */
+  readonly onTakeCaptured?: (take: VoiceTake) => void;
   /**
    * Optional cleanup of the transcript before insertion. Returning null skips it for this
    * recording; a failure falls back to the raw transcript.
@@ -433,6 +438,8 @@ export class VoiceInputController {
   private retryRecording: {
     uri: string;
     ownerKey: string;
+    /** The draft a restored take was spoken into; its caret is not in the draft any more. */
+    draft?: VoiceDraftSnapshot;
     transcription: PreparedVoiceTranscription;
   } | null = null;
 
@@ -486,7 +493,7 @@ export class VoiceInputController {
         // A kept take is transcribed, whatever a new recording would be used for.
         this.recordingHandler = null;
         this.recordingUri = this.retryRecording.uri;
-        this.capturedDraft = initiatingDraft;
+        this.capturedDraft = this.retryRecording.draft ?? initiatingDraft;
         this.transcription = this.retryRecording.transcription;
         this.retryRecording = null;
         await this.finishRecording(true, this.recordingUri);
@@ -573,6 +580,24 @@ export class VoiceInputController {
         }
       }
     }
+  }
+
+  /**
+   * Takes up a recording an earlier run of the app stored. With `confirm` it is only shown as
+   * kept, and the next start sends it.
+   */
+  async resume(take: VoiceTake, options: { readonly confirm?: boolean } = {}): Promise<void> {
+    if (this.state.phase !== "idle") return;
+    this.rememberRecordingUri(take.uri);
+    this.retryRecording = {
+      uri: take.uri,
+      ownerKey: take.draft.ownerKey,
+      draft: take.draft,
+      transcription: this.prepareWhenSent(),
+    };
+    if (options.confirm)
+      this.setError(msg("Could not transcribe this recording."), "retry", "transcription-failed");
+    else await this.start();
   }
 
   stop(): Promise<void> {
@@ -693,6 +718,7 @@ export class VoiceInputController {
     if (this.finishing || (this.state.phase !== "recording" && this.state.phase !== "preparing"))
       return;
     this.finishing = true;
+    const recorded = this.state.phase === "recording";
     const operationToken = this.operationToken;
     const settle = () => {
       if (interruption) this.setFailure(interruption, "retry");
@@ -754,6 +780,8 @@ export class VoiceInputController {
 
       const signal = this.transcriptionAbortController.signal;
       const capturedDraft = this.capturedDraft;
+      if (recorded && recordingUri)
+        this.dependencies.onTakeCaptured?.({ uri: recordingUri, draft: capturedDraft });
       let transcript: string;
       try {
         transcript = await this.transcribeTake(transcription, recordingUri, operationToken, signal);
@@ -866,14 +894,29 @@ export class VoiceInputController {
     signal: AbortSignal,
   ): Promise<string> {
     const { streaming } = transcription;
+    const stream = new AbortController();
+    const endStream = () => stream.abort();
     try {
       const live = await this.liveTranscription;
       if (live && "error" in live) throw live.error;
       if (live && live.text !== null) return live.text;
-      if (streaming) return await runTranscriptionOperation(() => streaming.finish({ signal }));
+      if (streaming) {
+        signal.addEventListener("abort", endStream);
+        if (signal.aborted) endStream();
+        // A stream ends with its connection, but the socket can take minutes to notice.
+        if (recordingUri) this.onConnectionChanged = endStream;
+        return await runTranscriptionOperation(() => streaming.finish({ signal: stream.signal }));
+      }
     } catch (error) {
-      if (!recordingUri || !isRetryableTranscriptionError(error) || !this.isCurrent(operationToken))
+      if (
+        !recordingUri ||
+        !this.isCurrent(operationToken) ||
+        (!stream.signal.aborted && !isRetryableTranscriptionError(error))
+      )
         throw error;
+    } finally {
+      signal.removeEventListener("abort", endStream);
+      this.onConnectionChanged = null;
     }
     if (!recordingUri) throw new Error("voice-recording-missing");
     let waits = 0;
@@ -938,6 +981,29 @@ export class VoiceInputController {
     });
   }
 
+  /** Prepares with the first attempt that can, since a restored take may be early for it. */
+  private prepareWhenSent(): PreparedVoiceTranscription {
+    let prepared: PreparedVoiceTranscription | undefined;
+    return {
+      get locale() {
+        return prepared?.locale ?? "auto";
+      },
+      transcribe: async (uri, options) => {
+        if (!prepared) {
+          const transcriber = this.dependencies.getTranscriber();
+          if (!transcriber)
+            throw new VoiceTranscriptionError({
+              code: "unavailable",
+              ...translatableMessage(msg("Voice transcription is not available.")),
+              retryable: true,
+            });
+          prepared = await transcriber.prepare({ ...options, recorded: true });
+        }
+        return prepared.transcribe(uri, options);
+      },
+    };
+  }
+
   /** Keeps the audio past this operation, so the next start transcribes it again. */
   private keepForRetry(): boolean {
     const { recordingUri: uri, transcription, capturedDraft } = this;
@@ -947,7 +1013,9 @@ export class VoiceInputController {
       ownerKey: capturedDraft.ownerKey,
       // A finished stream cannot be used twice.
       transcription: {
-        locale: transcription.locale,
+        get locale() {
+          return transcription.locale;
+        },
         transcribe: (recording, options) => transcription.transcribe(recording, options),
       },
     };

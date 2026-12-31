@@ -3,6 +3,7 @@ import {
   VoiceTranscriptionError,
   type PreparedVoiceTranscription,
 } from "@t3tools/client-runtime/voice-input";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-runtime/src/voice-input/controller";
 import {
   acquireAudioSession,
@@ -21,6 +22,7 @@ vi.mock("expo-audio", () => ({
   setIsAudioActiveAsync: audio.setActive,
 }));
 
+import type { PendingVoiceTake } from "./pendingTakeStorage";
 import {
   createVoiceInputTarget,
   VoiceInputSession,
@@ -35,7 +37,13 @@ function createSession(
   overrides?: Partial<
     Pick<
       VoiceInputSessionDependencies,
-      "canStart" | "configureRecording" | "releaseRecording" | "sampleRecording"
+      | "canStart"
+      | "configureRecording"
+      | "deleteRecording"
+      | "keepTake"
+      | "readGrantId"
+      | "releaseRecording"
+      | "sampleRecording"
     >
   >,
 ) {
@@ -622,5 +630,198 @@ describe("global voice input", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  const thread = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+
+  function keptTakes(grantId: string | null = "grant-1") {
+    const kept: Array<{
+      forget: ReturnType<typeof vi.fn>;
+      delivered: ReturnType<typeof vi.fn>;
+      uri: string;
+      take: { grantId: string | null; draft: PendingVoiceTake["draft"] };
+    }> = [];
+    const keepTake = vi.fn(({ draft }: { draft: PendingVoiceTake["draft"] }) => {
+      const take = {
+        uri: `file:///kept-${kept.length}.m4a`,
+        take: { grantId, draft },
+        forget: vi.fn(),
+        delivered: vi.fn(),
+      };
+      kept.push(take);
+      return take;
+    });
+    return { kept, keepTake };
+  }
+
+  /** A draft with its caret after "Hello". */
+  function helloDraft(place: VoiceInputTarget["place"] | null = { thread }) {
+    const draft = { text: "Hello world" };
+    const target: VoiceInputTarget = {
+      ...createVoiceInputTarget(
+        "thread-a",
+        () => draft.text,
+        (text) => void (draft.text = text),
+        { start: 5, end: 5 },
+      ),
+      readResetGeneration: () => 0,
+      label: "Thread A",
+      place: place ?? undefined,
+    };
+    return { draft, target };
+  }
+
+  const refusal = new VoiceTranscriptionError({
+    code: "transcription-failed",
+    message: "No model",
+    retryable: false,
+  });
+
+  it("keeps a take before it is sent, until its text is in the draft", async () => {
+    const { kept, keepTake } = keptTakes();
+    const deleteRecording = vi.fn();
+    const { session, prepare } = createSession({ keepTake, deleteRecording });
+    const transcript = Promise.withResolvers<string>();
+    prepare.mockResolvedValue({ locale: "en-US", transcribe: () => transcript.promise });
+    const { draft, target } = helloDraft();
+    await session.start(target);
+    const stopped = session.controller.stop();
+    await vi.waitFor(() => expect(keepTake).toHaveBeenCalledOnce());
+    expect(keepTake).toHaveBeenCalledWith({
+      uri: "file:///voice.m4a",
+      draftKey: "thread-a",
+      label: "Thread A",
+      thread,
+      draft: { text: "Hello world", selection: { start: 5, end: 5 } },
+    });
+    expect(kept[0]!.delivered).not.toHaveBeenCalled();
+    transcript.resolve("spoken");
+    await stopped;
+    expect(draft.text).toBe("Hello spoken world");
+    expect(kept[0]!.delivered).toHaveBeenCalledOnce();
+    expect(kept[0]!.forget).not.toHaveBeenCalled();
+    expect(deleteRecording).toHaveBeenCalledWith("file:///voice.m4a");
+  });
+
+  it.each(["discard", "end of the app", "no stored draft"])(
+    "after %s, treats the kept take accordingly",
+    async (how) => {
+      const { kept, keepTake } = keptTakes();
+      const { session, prepare } = createSession({ keepTake });
+      prepare.mockResolvedValue({ locale: "en-US", transcribe: () => Promise.reject(refusal) });
+      const { target } = helloDraft(how === "no stored draft" ? null : { thread });
+      await session.start(target);
+      await session.controller.stop();
+      expect(session.controller.currentState.recordingKept).toBe(true);
+      if (how === "no stored draft") return expect(kept).toEqual([]);
+      if (how === "discard") session.cancel("thread-a");
+      else session.dispose();
+      expect(kept[0]!.forget).toHaveBeenCalledTimes(how === "discard" ? 1 : 0);
+    },
+  );
+
+  it("sends takes of an earlier run one after another, once voice input is available", async () => {
+    let available = false;
+    const deleteRecording = vi.fn();
+    const { session, prepare, recorder } = createSession({
+      canStart: () => available,
+      readGrantId: () => "grant-1",
+      deleteRecording,
+    });
+    const spoken: string[] = [];
+    prepare.mockResolvedValue({
+      locale: "en-US",
+      transcribe: async (uri) => {
+        spoken.push(uri);
+        return `spoken${spoken.length}`;
+      },
+    });
+    const { kept, keepTake } = keptTakes();
+    const { draft, target } = helloDraft();
+    const waiting = [1, 2].map(() => {
+      const take = keepTake({ draft: target.readDraft()! });
+      return { kept: take, restore: () => ({ target, draft: target.readDraft()! }) };
+    });
+    session.resumeTakes(waiting);
+    expect(prepare).not.toHaveBeenCalled();
+    // Meanwhile the first one is in sight, where it can be given up.
+    expect(session.getSnapshot()).toMatchObject({
+      ownerKey: "thread-a",
+      state: { recordingKept: true },
+    });
+    available = true;
+    session.resumeTakes();
+    await vi.waitFor(() => expect(kept[1]!.delivered).toHaveBeenCalledOnce());
+    expect(spoken).toEqual(["file:///kept-0.m4a", "file:///kept-1.m4a"]);
+    expect(draft.text).toBe("Hello spoken2 spoken1 world");
+    expect(recorder.record).not.toHaveBeenCalled();
+    // The copy goes with its record, after the draft is saved.
+    expect(deleteRecording).not.toHaveBeenCalledWith(expect.stringContaining("kept-"));
+  });
+
+  it("waits for a press when a take of an earlier run had another destination", async () => {
+    let available = false;
+    const { session, prepare } = createSession({
+      canStart: () => available,
+      readGrantId: () => "grant-2",
+    });
+    const { kept, keepTake } = keptTakes("grant-1");
+    const { target } = helloDraft();
+    const take = keepTake({ draft: target.readDraft()! });
+    session.resumeTakes([{ kept: take, restore: () => ({ target, draft: target.readDraft()! }) }]);
+    available = true;
+    session.resumeTakes();
+    expect(prepare).not.toHaveBeenCalled();
+    await session.retry();
+    expect(kept[0]!.delivered).toHaveBeenCalledOnce();
+  });
+
+  it("gives up only the discarded take when another one waits behind it", async () => {
+    const { session, prepare } = createSession({ readGrantId: () => "grant-1" });
+    prepare.mockResolvedValue({
+      locale: "en-US",
+      transcribe: (uri, options) =>
+        uri.includes("kept-0")
+          ? new Promise((_, reject) =>
+              options?.signal?.addEventListener("abort", () => reject(refusal)),
+            )
+          : Promise.resolve("spoken"),
+    });
+    const { kept, keepTake } = keptTakes();
+    const { draft, target } = helloDraft();
+    session.resumeTakes(
+      [1, 2].map(() => ({
+        kept: keepTake({ draft: target.readDraft()! }),
+        restore: () => ({ target, draft: target.readDraft()! }),
+      })),
+    );
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    session.cancel("thread-a");
+    await vi.waitFor(() => expect(kept[1]!.delivered).toHaveBeenCalledOnce());
+    expect(draft.text).toBe("Hello spoken world");
+    expect(kept[0]!.forget).toHaveBeenCalledOnce();
+    expect(kept[0]!.delivered).not.toHaveBeenCalled();
+    expect(kept[1]!.forget).not.toHaveBeenCalled();
+  });
+
+  it("holds a take back for a press when the voice destination changes", async () => {
+    let grantId = "grant-1";
+    const { kept, keepTake } = keptTakes();
+    const { session, prepare } = createSession({ keepTake, readGrantId: () => grantId });
+    prepare.mockResolvedValue({ locale: "en-US", transcribe: () => Promise.reject(refusal) });
+    const { draft, target } = helloDraft();
+    await session.start(target);
+    await session.controller.stop();
+    prepare.mockClear();
+    prepare.mockResolvedValue({ locale: "en-US", transcribe: async (uri) => uri });
+    grantId = "grant-2";
+    session.destinationChanged();
+    await vi.waitFor(() => expect(session.controller.currentState.recordingKept).toBe(true));
+    expect(session.getSnapshot().ownerKey).toBe("thread-a");
+    expect(prepare).not.toHaveBeenCalled();
+    expect(kept[0]!.forget).not.toHaveBeenCalled();
+    await session.retry();
+    expect(draft.text).toBe("Hello file:///kept-0.m4a world");
+    expect(kept[0]!.delivered).toHaveBeenCalledOnce();
   });
 });

@@ -36,8 +36,13 @@ export type PreparedVoiceTranscription = {
   readonly streaming?: VoiceStreamingSession | undefined;
 };
 
+export type VoicePreparationOptions = VoiceTranscriptionOptions & {
+  /** The recording exists already, so no audio will flow and only `transcribe` is used. */
+  readonly recorded?: true;
+};
+
 export type VoiceTranscriber = {
-  readonly prepare: (options: VoiceTranscriptionOptions) => Promise<PreparedVoiceTranscription>;
+  readonly prepare: (options: VoicePreparationOptions) => Promise<PreparedVoiceTranscription>;
 };
 
 const VoiceTranscriptionErrorCode = Schema.Literals([

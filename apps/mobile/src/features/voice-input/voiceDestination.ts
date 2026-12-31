@@ -47,6 +47,10 @@ export const voiceGrantAtom = Atom.make((get) => {
   return AsyncResult.getOrElse(get(storedGrant), () => null);
 });
 
+/** Until this settles, `voiceGrantAtom` reads as if this device were chosen. */
+export const voiceGrantLoaded = (registry: AtomRegistry.AtomRegistry) =>
+  Effect.runPromise(AtomRegistry.getResult(registry, storedGrant));
+
 let choiceRevision = 0;
 
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;

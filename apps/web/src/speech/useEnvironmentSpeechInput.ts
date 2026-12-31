@@ -49,7 +49,9 @@ import { voiceModeBlock } from "../voice-mode/voiceModeBlock";
 import type { VoiceModeSource } from "../voice-mode/voiceModeStore";
 import { useAppleSpeechLocales } from "./appleSpeech";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
+import { usePendingVoiceTakes, type VoiceTakePlace } from "./pendingTakeStore";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
+import { restoreVoiceTake, useCleanupConnection } from "./useRestoredVoiceTakes";
 import {
   bindAudioGrant,
   chooseAudioDestination,
@@ -108,6 +110,8 @@ export type VoiceInputPersistentDraft = {
   readonly readStoredText: () => string | null;
   readonly commitStoredText: (text: string) => void;
   readonly open: () => void;
+  /** Lets a take spoken into this draft outlast a restart of the app. */
+  readonly place?: VoiceTakePlace | undefined;
 };
 
 type HookInput = {
@@ -235,16 +239,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const grantId = destination.grantId;
   const cloudProvider = destination.cloudProvider;
   const cloudModel = destination.cloudModel;
-  const draftSupportsCleanup = useAtomValue(
-    environmentPresentations.presentationAtom(input.environmentId),
-    (presentation) => {
-      const capabilities = presentation?.serverConfig?.environment.capabilities;
-      return Boolean(capabilities?.voiceTranscription || capabilities?.cloudVoiceTranscription);
-    },
-  );
-  const originatingConnection = Option.getOrNull(usePreparedConnection(input.environmentId));
-  const canCleanUp = useEnvironmentScope(input.environmentId, AuthOrchestrationOperateScope);
-  const cleanupPrepared = canCleanUp && draftSupportsCleanup ? originatingConnection : null;
+  const cleanupPrepared = useCleanupConnection(input.environmentId);
   const [status, setStatus] = useState<{
     readonly prepared: PreparedConnection;
     readonly value: EnvironmentSpeechStatus | null;
@@ -414,6 +409,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       const current = latestRef.current;
       return {
         environmentId: current.input.environmentId,
+        projectId: current.input.projectId ?? null,
         projectName: current.input.projectName ?? null,
         projectWords: resolveProjectSettings(
           readEnvironmentSettings(current.input.environmentId),
@@ -453,6 +449,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       label: latestRef.current.input.label ?? null,
       persistent: persistent !== null,
       open: persistent?.open ?? null,
+      place: persistent?.place,
       waitForSubmission: latestRef.current.input.waitForSubmission,
       waitForDraft: (signal) =>
         editable() ? latestRef.current.input.waitForDraft?.(signal) : undefined,
@@ -478,6 +475,30 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     if (session?.ownerKey === input.ownerKey && voiceInputBlocksSubmission(session.state))
       session.adopt(createTarget());
   }, [session, input.ownerKey, createTarget]);
+  const restoredHere = owns && snapshot.target?.restored !== undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an editor already on screen takes over the restored take of its draft
+  useEffect(() => {
+    if (restoredHere) session?.adopt(createTarget());
+  }, [restoredHere, session, createTarget]);
+  // An open question is not a stored draft, so only its own editor can take its answer back.
+  const waitingAnswer = usePendingVoiceTakes().find(
+    ({ place }) => place.question?.ownerKey === input.ownerKey,
+  );
+  const answerSession =
+    input.persistentDraft &&
+    !input.disabled &&
+    session === destinationSession &&
+    destinationSession?.key.grantId != null &&
+    snapshot.state.phase === "idle"
+      ? destinationSession
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands a stored answer to the shared recording session once both exist
+  useEffect(() => {
+    if (!waitingAnswer || !answerSession) return;
+    // The citation a comment was spoken into went with the unsent answer around it.
+    const moved = waitingAnswer.ownerKey !== input.ownerKey;
+    void restoreVoiceTake(answerSession, waitingAnswer, createTarget(), moved);
+  }, [waitingAnswer, answerSession, input.ownerKey, createTarget]);
   // `modelId` is passed when setup has only just chosen the model and state has not caught up.
   const downloadSetupModel = useStableCallback(async (chosenModelId?: string) => {
     const modelId = chosenModelId ?? setupModelId;
