@@ -188,8 +188,16 @@ export function openSpeechStream(input: {
         fail(translatableError(msg("Could not send microphone audio.")));
       }
     },
-    finish: () => {
+    /** Aborting `signal` gives the final text up and closes the connection. */
+    finish: (options?: { readonly signal?: AbortSignal }) => {
       finishing = true;
+      const signal = options?.signal;
+      if (signal?.aborted) abort();
+      else if (signal) {
+        signal.addEventListener("abort", abort, { once: true });
+        const forget = () => signal.removeEventListener("abort", abort);
+        void final.then(forget, forget);
+      }
       try {
         pump();
       } catch {

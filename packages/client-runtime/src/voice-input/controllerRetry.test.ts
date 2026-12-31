@@ -282,6 +282,153 @@ describe("a take whose transcription fails", () => {
     expect(take.text()).toBe("every word");
   });
 
+  it("leaves a live stream behind on a reconnect and sends the whole take", async () => {
+    const take = setup({
+      streaming: {
+        finish: ({ signal }) =>
+          new Promise((_resolve, reject) =>
+            signal.addEventListener("abort", () => reject(new Error("aborted"))),
+          ),
+      },
+      transcribe: async () => "every word",
+    });
+    await take.controller.start();
+    const stopped = take.controller.stop();
+    await settle();
+    take.controller.connectionChanged();
+    await settle();
+    expect(take.text()).toBe("every word");
+    await stopped;
+    expect(take.deleted).toEqual([TAKE]);
+  });
+
+  it("reports a take once, before it is first sent", async () => {
+    const events: unknown[] = [];
+    const take = setup(
+      {
+        transcribe: vi
+          .fn<PreparedVoiceTranscription["transcribe"]>()
+          .mockImplementationOnce(async () => {
+            events.push("sent");
+            throw failed("No model.", false);
+          })
+          .mockResolvedValueOnce("every word"),
+      },
+      { onTakeCaptured: (captured) => events.push(captured) },
+    );
+    take.setDraft({ text: "Hello world", selection: { start: 5, end: 5 } });
+    await take.controller.start();
+    expect(events).toEqual([]);
+    await take.controller.stop();
+    await take.controller.start();
+    expect(events).toEqual([
+      {
+        uri: TAKE,
+        draft: {
+          ownerKey: "environment:thread",
+          text: "Hello world",
+          selection: { start: 5, end: 5 },
+        },
+      },
+      "sent",
+    ]);
+  });
+
+  it("does not report a recording that is attached or discarded", async () => {
+    const onTakeCaptured = vi.fn();
+    const attached = setup(
+      {},
+      { onTakeCaptured, getRecordingHandler: () => async () => undefined },
+    );
+    await attached.controller.start();
+    await attached.controller.stop();
+    const discarded = setup({}, { onTakeCaptured });
+    await discarded.controller.start();
+    discarded.controller.cancel();
+    await settle();
+    expect(onTakeCaptured).not.toHaveBeenCalled();
+  });
+
+  describe("after a restart", () => {
+    const stored = {
+      uri: "file:///stored.wav",
+      draft: {
+        ownerKey: "environment:thread",
+        text: "Hello world",
+        selection: { start: 5, end: 5 },
+      },
+    };
+
+    it("puts the text where the caret was, without a microphone", async () => {
+      const transcribe = vi.fn(async () => "every word");
+      const take = setup({ transcribe });
+      take.recorder.uri = null;
+      // The restored draft has its caret at the end.
+      take.setDraft({ text: "Hello world", selection: { start: 11, end: 11 } });
+      await take.controller.resume(stored);
+      expect(transcribe).toHaveBeenCalledWith(stored.uri, { signal: expect.any(AbortSignal) });
+      expect(take.text()).toBe("Hello every word world");
+      expect(take.recorder.prepareToRecordAsync).not.toHaveBeenCalled();
+      expect(take.controller.currentState.phase).toBe("idle");
+      expect(take.deleted).toEqual([stored.uri]);
+    });
+
+    it("tells the transcriber that nothing will be recorded", async () => {
+      const prepare = vi.fn(async () => ({ locale: "en-US", transcribe: async () => "text" }));
+      const take = setup({}, { getTranscriber: () => ({ prepare }) });
+      await take.controller.resume(stored);
+      expect(prepare).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), recorded: true });
+    });
+
+    it("keeps trying until the destination can be prepared", async () => {
+      let transcriber: ReturnType<VoiceInputControllerDependencies["getTranscriber"]> = null;
+      const take = setup({}, { getTranscriber: () => transcriber });
+      const resumed = take.controller.resume(stored);
+      await settle();
+      expect(take.controller.currentState).toMatchObject({
+        phase: "transcribing",
+        retrying: { message: "Voice transcription is not available.", failures: 1 },
+      });
+      const prepare = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValue({ locale: "en-US", transcribe: async () => "every word" });
+      transcriber = { prepare };
+      await vi.advanceTimersByTimeAsync(10_000);
+      await resumed;
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(take.text()).toBe("every word");
+    });
+
+    it("sends nothing before a press when it has to be confirmed", async () => {
+      const transcribe = vi.fn(async () => "every word");
+      const take = setup({ transcribe });
+      take.recorder.uri = null;
+      take.setDraft({ text: "Hello world", selection: { start: 11, end: 11 } });
+      await take.controller.resume(stored, { confirm: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(take.controller.currentState).toMatchObject({
+        phase: "error",
+        errorAction: "retry",
+        recordingKept: true,
+      });
+      expect(take.deleted).toEqual([]);
+      await take.controller.start();
+      expect(take.text()).toBe("Hello every word world");
+      expect(take.deleted).toEqual([stored.uri]);
+    });
+
+    it("leaves a recording that already runs alone", async () => {
+      const take = setup({});
+      await take.controller.start();
+      await take.controller.resume(stored);
+      expect(take.controller.currentState.phase).toBe("recording");
+      await take.controller.stop();
+      expect(take.deleted).toEqual([TAKE]);
+    });
+  });
+
   it("transcribes a kept take when raw audio was switched on since", async () => {
     let attach: ReturnType<NonNullable<VoiceInputControllerDependencies["getRecordingHandler"]>> =
       null;

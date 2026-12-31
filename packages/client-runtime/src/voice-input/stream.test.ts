@@ -145,3 +145,18 @@ it("sends negotiated PCM16 in merged frames and accepts acknowledgements without
   await expect(final).resolves.toBe("hello");
   expect(onText).not.toHaveBeenCalled();
 });
+
+it.each(["while waiting", "before finishing"])(
+  "gives up a finish aborted %s and closes the connection",
+  async (when) => {
+    const { socket, stream, onError } = connect(new Float32Array([0.1]));
+    const finish = new AbortController();
+    if (when === "before finishing") finish.abort();
+    const final = stream.finish({ signal: finish.signal });
+    finish.abort();
+    await expect(final).rejects.toThrow("cancelled");
+    expect(socket.closed).toBe(true);
+    // The caller asked for it, so it is no connection failure to report.
+    expect(onError).not.toHaveBeenCalled();
+  },
+);
