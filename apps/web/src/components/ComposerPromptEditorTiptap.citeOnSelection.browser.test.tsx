@@ -1,8 +1,5 @@
 import { DEFAULT_CLIENT_SETTINGS, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
-import {
-  serializeAssistantCitation,
-  withAssistantCitationComment,
-} from "@t3tools/shared/assistantCitations";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { createRef, useState } from "react";
 import { expect, it } from "vite-plus/test";
 
@@ -122,7 +119,11 @@ it("keeps a commented citation when a press on assistant text starts the next on
   await userEvent.keyboard("check this");
   await page.getByText("hello world").click();
 
-  const note = serializeAssistantCitation(withAssistantCitationComment(citation, "check this"));
+  const note = serializeAssistantCitation({
+    ...citation,
+    comment: "check this",
+    answerMeaning: "plain",
+  });
   await expect.poll(promptOf(screen)).toBe(`See ${note} `);
 });
 
@@ -162,7 +163,7 @@ it.each([
   await userEvent.keyboard("ok");
   // Cancel and Escape take a fresh citation out again.
   const note = test.comment
-    ? `${serializeAssistantCitation(withAssistantCitationComment(citation, test.comment))} `
+    ? `${serializeAssistantCitation({ ...citation, comment: test.comment, answerMeaning: "plain" })} `
     : "";
   await expect.poll(promptOf(screen)).toBe(`See ${note}ok`);
   expect(selectedText()).toBe("");
