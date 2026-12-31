@@ -45,3 +45,23 @@ it("keeps the microphone closed for a request without a latest run", () => {
   const step = loop({ runId: null, status: null, request: "input" });
   expect(step({ type: "tick", at: 1 }).state.phase).toBe("paused");
 });
+
+it("waits for an existing reading before opening the microphone", () => {
+  const effects = transitionVoiceMode(VOICE_MODE_OFF, {
+    type: "enable",
+    at: 0,
+    threadKey: "thread",
+    turn: complete,
+  }).effects;
+  expect(effects).toEqual([{ type: "start-listening", attempt: 1 }]);
+  const step = loop(complete);
+  const reading = step({
+    type: "reading",
+    at: 1,
+    reading: { id: "manual", status: "playing" },
+  });
+  expect(reading.state.phase).toBe("speaking");
+  expect(step({ type: "reading", at: 2, reading: { id: null, status: "idle" } }).effects).toEqual([
+    { type: "start-listening", attempt: 2 },
+  ]);
+});

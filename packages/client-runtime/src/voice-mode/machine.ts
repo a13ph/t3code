@@ -381,13 +381,13 @@ export function transitionVoiceMode(
     if (event.turn.request && event.turn.runId === null) {
       return stay({ ...context, phase: "paused", reason: event.turn.request, runId: null });
     }
-    // A reading or a recording begun by hand would otherwise run into the loop's own.
+    // The host checks for an existing reading before starting dictation.
     return event.turn.runId !== null && (isActive(event.turn) || event.turn.request !== null)
       ? withEffectsFirst(
           [{ type: "cancel-listening" }],
           followRun(context, event.turn.runId, event.at),
         )
-      : listen(context, event.at, [{ type: "stop-speaking" }]);
+      : listen(context, event.at);
   }
   switch (event.type) {
     case "enable":
