@@ -9,13 +9,20 @@ import {
   type ThreadDraftHistory,
   WS_METHODS,
 } from "@t3tools/contracts";
+import { withoutAnswerRouteChoices } from "@t3tools/shared/assistantCitations";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
-import { draftFromWire, draftToWire } from "./draftAnswers.ts";
+import {
+  draftFromSaved,
+  draftFromWire,
+  draftToSaved,
+  draftToWire,
+  type SavedDraft,
+} from "./draftAnswers.ts";
 import { subscribeDynamicWithSession, type EnvironmentRpcInput } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -135,7 +142,11 @@ function changedLetters(left: string, right: string): number {
   return Math.max(left.length, right.length) - start - end;
 }
 
-const Content = { text: Schema.String, records: Schema.Array(ComposerContextRecord) };
+const Content = {
+  text: Schema.String,
+  records: Schema.Array(ComposerContextRecord),
+  answerLinks: Schema.optionalKey(Schema.Array(Schema.String)),
+};
 const SavedContent = { ...Content, local: Schema.optionalKey(Schema.Struct(Content)) };
 const SavedKnown = {
   bases: Schema.Record(Schema.String, Schema.Struct({ ...SavedContent, revision: Schema.Int })),
@@ -154,6 +165,21 @@ const SavedState = Schema.Struct({
 });
 const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(SavedState));
 const encodeState = Schema.encodeUnknownSync(Schema.fromJsonString(SavedState));
+
+const toSaved = <A extends Omit<Base, "revision">>(entry: A) => ({
+  ...entry,
+  ...draftToSaved(entry),
+  ...(entry.local === undefined ? {} : { local: draftToSaved(entry.local) }),
+});
+const fromSaved = <A extends SavedDraft & { readonly local?: SavedDraft }>({
+  answerLinks,
+  local,
+  ...entry
+}: A) => ({
+  ...entry,
+  ...draftFromSaved({ ...entry, ...(answerLinks === undefined ? {} : { answerLinks }) }),
+  ...(local === undefined ? {} : { local: draftFromSaved(local) }),
+});
 
 /** An app's own composer drafts, keyed by scoped thread key. */
 export interface ThreadDraftStore {
@@ -283,13 +309,21 @@ export function startThreadDraftSync<R, E>(
       cursors.set(environmentId, cursor);
     }
     const savedKnown = (part: Known) => ({
-      bases: Object.fromEntries([...part.bases].filter(([, base]) => !isEmptyDraftContent(base))),
-      unanswered: Object.fromEntries(part.unanswered),
+      bases: Object.fromEntries(
+        [...part.bases].flatMap(([key, base]) =>
+          isEmptyDraftContent(base) ? [] : [[key, toSaved(base)]],
+        ),
+      ),
+      unanswered: Object.fromEntries(
+        [...part.unanswered].map(([key, edits]) => [key, edits.map(toSaved)]),
+      ),
     });
     const edited: Record<string, string> = {};
     for (const [key, base] of bases) {
       const local = isEmptyDraftContent(base) ? null : readShared(key);
-      if (local !== null && !sameDraftContent(local, base.local ?? base)) edited[key] = local.text;
+      if (local !== null && !sameDraftContent(local, base.local ?? base)) {
+        edited[key] = withoutAnswerRouteChoices(local.text);
+      }
     }
     const state = encodeState({
       version: 1,
@@ -746,16 +780,22 @@ export function startThreadDraftSync<R, E>(
         [known, state.value],
         [releasedKnown, state.value.released],
       ] as const) {
-        for (const [key, base] of Object.entries(saved.bases)) part.bases.set(key, base);
+        for (const [key, base] of Object.entries(saved.bases)) {
+          part.bases.set(key, fromSaved(base));
+        }
         for (const [key, edits] of Object.entries(saved.unanswered)) {
-          part.unanswered.set(key, edits);
+          part.unanswered.set(key, edits.map(fromSaved));
         }
       }
       for (const [key, base] of bases) {
-        const local = readShared(key);
-        const { text } = base.local ?? base;
-        if (local === null || local.text === state.value.edited?.[key]) continue;
-        const isAddition = changedLetters(text, local.text) === local.text.length - text.length;
+        const shared = readShared(key);
+        if (shared === null) continue;
+        // An app that does not know the answer choices keeps the draft without them.
+        const local = withoutAnswerRouteChoices(shared.text);
+        const text = withoutAnswerRouteChoices((base.local ?? base).text);
+        const edited = state.value.edited?.[key];
+        if (edited !== undefined && local === withoutAnswerRouteChoices(edited)) continue;
+        const isAddition = changedLetters(text, local) === local.length - text.length;
         if (isAddition) continue;
         // Emptied or replaced while a version of the app without this sync ran, or the saved
         // draft is gone: this says nothing about the draft the other devices still show.

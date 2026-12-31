@@ -293,6 +293,56 @@ describe("thread draft sync", () => {
     expect(desktop.text).toBe(reopened.text);
   });
 
+  it("saves its state as an older app compares it, and keeps what a comment means", async () => {
+    const server = new FakeServer();
+    const desktop = startClient(server);
+    const cite = (comment: string) =>
+      serializeAssistantCitation({
+        version: 1,
+        environmentId,
+        threadId,
+        messageId: MessageId.make("reply"),
+        text: "Build?",
+        start: 0,
+        end: 6,
+        prefix: "",
+        suffix: "",
+        comment,
+        answerMeaning: "later",
+      });
+    /** The state without the field that an older app does not know. */
+    const olderState = (saved: string | null) =>
+      JSON.parse(saved!, (key, value) => (key === "answerLinks" ? undefined : value));
+    await settle();
+    desktop.type(cite("wait"));
+    await settle();
+    expect(olderState(desktop.saved).bases[KEY].text).toBe(withoutAnswerRouteChoices(desktop.text));
+
+    server.setOnline(false);
+    desktop.type(cite("not yet"));
+    await settle();
+    desktop.close();
+    const older = olderState(desktop.saved);
+    expect(older.edited[KEY]).toBe(withoutAnswerRouteChoices(desktop.text));
+    expect(JSON.stringify(older)).not.toContain("meaning=");
+
+    const draft = { text: desktop.text, records: [] };
+    const reopened = startClient(server, { draft, saved: desktop.saved });
+    server.setOnline(true);
+    await settle();
+    expect(reopened.text).toBe(cite("not yet"));
+    const phone = startClient(server);
+    await settle();
+    expect(phone.text).toBe(cite("not yet"));
+    reopened.close();
+    phone.type("");
+    await settle();
+    const again = startClient(server, { draft, saved: reopened.saved });
+    await settle();
+    expect(again.text).toBe("");
+    expect(phone.text).toBe("");
+  });
+
   it("does not apply saved switches to a changed quote or overflow a draft record", () => {
     const text =
       "[Assistant quote](t3-citation://v1/env/thread/reply?text=Build%3F&start=0&end=6&prefix=&suffix=&comment=yes&routes=%7B%22env%2Fthere%22%3Atrue%7D)";

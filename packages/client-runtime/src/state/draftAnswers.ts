@@ -32,6 +32,25 @@ export function draftToWire(draft: DraftContent): DraftContent {
   return { text, records: fits({ version: 1, records: next }) ? next : records };
 }
 
+/** A draft as this device's sync state saves it, with the links that older apps cannot read. */
+export interface SavedDraft extends DraftContent {
+  readonly answerLinks?: ReadonlyArray<string>;
+}
+
+/**
+ * The app's own draft is saved with ordinary quotes. An older app compares it with this state,
+ * and would take a draft whose links differ for one replaced behind its back.
+ */
+export const draftToSaved = ({ text, records }: DraftContent): SavedDraft => ({
+  ...storeDraftAnswers(text),
+  records,
+});
+
+export const draftFromSaved = ({ text, records, answerLinks }: SavedDraft): DraftContent => ({
+  text: restoreDraftAnswers(text, answerLinks),
+  records,
+});
+
 export function draftFromWire(draft: DraftContent): DraftContent {
   const choices = draft.records.find((r) => r.kind === kind && r.contextId === contextId);
   if (!choices || !("payload" in choices)) return draft;
