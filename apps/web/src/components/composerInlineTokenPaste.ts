@@ -4,6 +4,7 @@ import type {
   ComposerContextRecord,
   ScopedThreadRef,
 } from "@t3tools/contracts";
+import { withAnswersOff } from "@t3tools/shared/assistantCitations";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
@@ -37,7 +38,7 @@ export function readPastedComposerClipboard(
   const plain = readPastedPlainText(clipboardData);
   if (plainTextOnly || !plain) return { text: plain, context: null };
   const html = clipboardData.getData("text/html");
-  const text = restorePastedMarkdownLinks(plain, html);
+  const text = withAnswersOff(restorePastedMarkdownLinks(plain, html));
   const copied =
     decodeComposerContextFragment(clipboardData.getData(COMPOSER_CONTEXT_CLIPBOARD_MIME)) ??
     decodeComposerContextClipboardHtml(html);

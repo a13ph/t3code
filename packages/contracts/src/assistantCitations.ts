@@ -20,6 +20,11 @@ export const AssistantCitation = Schema.Struct({
   comment: Schema.optional(
     Schema.String.check(Schema.isMaxLength(ASSISTANT_CITATION_MAX_COMMENT_LENGTH)),
   ),
+  /**
+   * Which other threads the user switched this comment on or off for, by thread. Once it is
+   * there, a thread it does not name is off. Only drafts hold it; a message is sent without it.
+   */
+  answerRoutes: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
   start: NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER)),
   end: NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER)),
   prefix: Schema.String.check(Schema.isMaxLength(ASSISTANT_CITATION_CONTEXT_LENGTH)),

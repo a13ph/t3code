@@ -27,6 +27,7 @@ const CITATION_LINK = new RegExp(
   "g",
 );
 const decodeCitation = Schema.decodeUnknownOption(AssistantCitation);
+const ANSWER_ROUTES_PARAM = "routes";
 
 function encodePathPart(value: string): string {
   return encodeURIComponent(value).replace(
@@ -56,6 +57,9 @@ export function formatAssistantCitationHref(citation: AssistantCitation): string
     suffix: citation.suffix,
   });
   if (citation.comment !== undefined) query.set("comment", citation.comment);
+  if (citation.answerRoutes !== undefined) {
+    query.set(ANSWER_ROUTES_PARAM, JSON.stringify(citation.answerRoutes));
+  }
   return `${CITATION_HREF_PREFIX}${path}?${query}`;
 }
 
@@ -80,8 +84,10 @@ export function parseAssistantCitationHref(href: string): AssistantCitation | nu
     }
     const requiredKeys = ["text", "start", "end", "prefix", "suffix"];
     const comment = url.searchParams.get("comment");
+    const answerRoutes = url.searchParams.get(ANSWER_ROUTES_PARAM);
     if (
-      url.searchParams.size !== requiredKeys.length + (comment === null ? 0 : 1) ||
+      url.searchParams.size !==
+        requiredKeys.length + (comment === null ? 0 : 1) + (answerRoutes === null ? 0 : 1) ||
       requiredKeys.some((key) => url.searchParams.getAll(key).length !== 1)
     ) {
       return null;
@@ -101,6 +107,7 @@ export function parseAssistantCitationHref(href: string): AssistantCitation | nu
         prefix: url.searchParams.get("prefix"),
         suffix: url.searchParams.get("suffix"),
         ...(comment === null ? {} : { comment }),
+        ...(answerRoutes === null ? {} : { answerRoutes: JSON.parse(answerRoutes) }),
       }),
     );
   } catch {
@@ -132,6 +139,35 @@ export function collectAssistantCitations(text: string) {
     });
   }
   return citations;
+}
+
+export function withoutCitationAnswerRoutes(citation: AssistantCitation): AssistantCitation {
+  const { answerRoutes: _answerRoutes, ...rest } = citation;
+  return rest;
+}
+
+/** The text to send: older clients and servers do not read a link that holds the switches. */
+export function withoutAnswerRouteChoices(text: string): string {
+  return text.replace(CITATION_LINK, (source: string, href: string) => {
+    const citation = parseAssistantCitationHref(href);
+    return citation?.answerRoutes === undefined
+      ? source
+      : serializeAssistantCitation(withoutCitationAnswerRoutes(citation));
+  });
+}
+
+/**
+ * For text that comes back into a draft or enters it from outside: sent before, pasted, from a
+ * link. Its comments go to no other thread until the user switches them on in this draft.
+ */
+export function withAnswersOff(text: string): string {
+  return text.replace(CITATION_LINK, (source: string, href: string) => {
+    const citation = parseAssistantCitationHref(href);
+    return citation === null ||
+      (citation.comment === undefined && citation.answerRoutes === undefined)
+      ? source
+      : serializeAssistantCitation({ ...citation, answerRoutes: {} });
+  });
 }
 
 export { QUICK_ANSWERS, type QuickAnswer };
@@ -241,7 +277,8 @@ export function assistantCitationsToPlainText(prompt: string): string {
   });
 }
 
-export function expandAssistantCitationsForProvider(prompt: string): string {
+export function expandAssistantCitationsForProvider(draft: string): string {
+  const prompt = withoutAnswerRouteChoices(draft);
   const matches = collectAssistantCitations(prompt);
   if (matches.length === 0) return prompt;
   const citations: { id: string; citation: AssistantCitation }[] = [];

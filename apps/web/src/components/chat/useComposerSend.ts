@@ -1,5 +1,11 @@
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
+import {
+  sentAnswerThreads,
+  withAnswersNote,
+  withAnswersSent,
+} from "@t3tools/client-runtime/answer-routing";
+import { draftCitationSources } from "@t3tools/client-runtime/quick-answers";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
@@ -25,6 +31,7 @@ import {
   makeThreadErrorSetter,
 } from "../ChatView.logic";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
+import { withoutAnswerRouteChoices } from "@t3tools/shared/assistantCitations";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
@@ -116,7 +123,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { startComposerTurn, threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
-import { useClientSettingsHydrated } from "../../hooks/useSettings";
+import { getClientSettings, useClientSettingsHydrated } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { environmentPresentations } from "../../state/presentation";
 import {
@@ -141,7 +148,16 @@ import {
   retryAttachmentUpload,
   startAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
+import {
+  deliverAnswer,
+  discardAnswers,
+  isDispatchRefusal,
+  makeAnswers,
+  saveAnswers,
+  showUnconfirmedAnswer,
+} from "../../lib/answerOutbox";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { answerRoutesAtom, NO_ANSWER_ROUTES_ATOM } from "../../state/answerRoutes";
 import {
   countPreparingComposerImages,
   holdComposerSend,
@@ -497,6 +513,20 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
+    const answerActions = getClientSettings().highlighter.actions;
+    const planAnswers = (prompt: string) =>
+      appAtomRegistry.get(
+        isServerThread && activeThread
+          ? answerRoutesAtom({
+              threadRef: scopeThreadRef(environmentId, activeThread.id),
+              prompt,
+              actions: answerActions,
+            })
+          : NO_ANSWER_ROUTES_ATOM,
+      );
+    // Planned at the press: a wait below can outlive the thread's loaded replies.
+    const promptAtPress = promptAtSend;
+    const answerRoutesAtPress = planAnswers(promptAtPress);
     const fork =
       !queuedRunEdit.isEditing &&
       !activePendingUserInput &&
@@ -931,7 +961,7 @@ export function useComposerSend(input: ComposerSendInput) {
       await queuedRunEdit.saveEdit(
         {
           modelSelection: ctxSelectedModelSelection,
-          prompt: promptForSend,
+          prompt: withoutAnswerRouteChoices(promptForSend),
           images: composerImages,
           files: composerFiles,
           terminalContexts: composerTerminalContexts,
@@ -1223,6 +1253,27 @@ export function useComposerSend(input: ComposerSendInput) {
     const outgoingMessageContext = buildOutgoingMessageContext(
       composerAttachmentsSnapshot.map((attachment) => attachment.id),
     );
+    const answerRoutes =
+      draftCitationSources(promptAtSend) === draftCitationSources(promptAtPress)
+        ? answerRoutesAtPress
+        : planAnswers(promptAtSend);
+    const openAnswerThread = (ref: ScopedThreadRef) =>
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(ref),
+      });
+    const routedAnswers = makeAnswers(
+      answerRoutes,
+      { ref: scopeThreadRef(environmentId, threadIdForSend), title: activeThread.title },
+      answerActions,
+    );
+    const deliverRoutedAnswers = () => {
+      for (const answer of routedAnswers) void deliverAnswer(answer, m, openAnswerThread);
+    };
+    const messageTextWithRoutes = withAnswersNote(
+      messageTextForSend,
+      sentAnswerThreads(answerRoutes),
+    );
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = formatOutgoingPrompt({
@@ -1230,7 +1281,7 @@ export function useComposerSend(input: ComposerSendInput) {
       model: ctxSelectedModel,
       models: ctxSelectedProviderModels,
       effort: ctxSelectedPromptEffort,
-      text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+      text: messageTextWithRoutes || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
     });
     if (
       isCurrentRouteThread() &&
@@ -1443,10 +1494,11 @@ export function useComposerSend(input: ComposerSendInput) {
         }
         const sent = await sendApprovalFeedback(
           approvalFeedbackTarget,
-          messageTextForSend,
+          messageTextWithRoutes,
           onRespondToApprovalStable,
         ).catch(() => false);
         sendInFlightRef.current = false;
+        if (sent) deliverRoutedAnswers();
         if (
           sent &&
           !draftChangedSinceSend() &&
@@ -1457,6 +1509,20 @@ export function useComposerSend(input: ComposerSendInput) {
           promptRef.current = "";
           clearComposerDraftContent(composerDraftTarget);
           composerRef.current?.resetCursorState();
+        } else if (sent) {
+          const composer = composerRef.current;
+          const onScreen =
+            composer?.getAttachmentTargetKey() === composerTargetKey(composerDraftTarget);
+          const keptPrompt = onScreen
+            ? promptRef.current
+            : (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ??
+              "");
+          const prompt = withAnswersSent(keptPrompt, answerRoutes);
+          if (prompt !== keptPrompt) {
+            const cursor = composer?.readSnapshot().cursor ?? 0;
+            setComposerDraftPrompt(composerDraftTarget, prompt);
+            writeToEditor(prompt, { cursor, detectTrigger: false });
+          }
         }
         return;
       }
@@ -1599,6 +1665,7 @@ export function useComposerSend(input: ComposerSendInput) {
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
     const messageSent = Promise.withResolvers<void>();
+    let messageLeft = false;
     clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: messageSent.promise });
     writeToEditor("");
 
@@ -1749,7 +1816,11 @@ export function useComposerSend(input: ComposerSendInput) {
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
           waitForSession: true,
-          onSent: messageSent.resolve,
+          onSent: () => {
+            messageLeft = true;
+            saveAnswers(routedAnswers);
+            messageSent.resolve();
+          },
         },
       });
       const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
@@ -1781,6 +1852,7 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        deliverRoutedAnswers();
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,
@@ -1844,6 +1916,28 @@ export function useComposerSend(input: ComposerSendInput) {
 
     // A message can wait while its server is removed, which cleared the drafts of its threads.
     const serverRemoved = readEnvironmentPresentation(environmentId) === undefined;
+    let failedDraftText = sendSnapshot.draftText;
+    if (failure !== null) {
+      const error = squashAtomCommandFailure(failure);
+      if (serverRemoved || (messageLeft && !isDispatchRefusal(error))) {
+        // The message may have arrived, and its note says the answers go out. Each waits for the
+        // user in a notice of its own, so the draft must not send it a second time.
+        failedDraftText = withAnswersSent(failedDraftText, answerRoutes);
+        saveAnswers(routedAnswers);
+        for (const answer of routedAnswers) {
+          showUnconfirmedAnswer(
+            answer,
+            isAtomCommandInterrupted(failure)
+              ? undefined
+              : (thrownErrorMessage(error, m) ?? undefined),
+            m,
+            openAnswerThread,
+          );
+        }
+      } else {
+        discardAnswers(routedAnswers);
+      }
+    }
     if (failure !== null && !serverRemoved) {
       if (isLocalDraftThread && draftId && draftThread) {
         const failureError = squashAtomCommandFailure(failure);
@@ -1869,9 +1963,9 @@ export function useComposerSend(input: ComposerSendInput) {
         )
       ) {
         // A draft typed meanwhile keeps the composer, so the failed text stays reachable here.
-        const hasText = sendSnapshot.draftText.trim().length > 0;
+        const hasText = failedDraftText.trim().length > 0;
         // Its attachments copy as context records, so pasting the message brings them back.
-        const inlineContextIds = new Set(collectInlineContextIds(sendSnapshot.draftText));
+        const inlineContextIds = new Set(collectInlineContextIds(failedDraftText));
         const failedRecords: ComposerContextRecord[] = [];
         const screenshotContextIds = new Set<string>();
         for (const candidate of outgoingMessageContext?.records ?? []) {
@@ -1909,8 +2003,8 @@ export function useComposerSend(input: ComposerSendInput) {
         // Attachments sent beside the text get a chip, so the copy carries every one of them.
         const failedText =
           standaloneReferences.length === 0
-            ? sendSnapshot.draftText
-            : `${sendSnapshot.draftText}\n${standaloneReferences.join(" ")}`;
+            ? failedDraftText
+            : `${failedDraftText}\n${standaloneReferences.join(" ")}`;
         const failedFragment =
           failedRecords.length === 0
             ? null
@@ -1972,12 +2066,12 @@ export function useComposerSend(input: ComposerSendInput) {
           }),
         );
       } else {
-        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
-        const cursor = collapseExpandedComposerCursor(
-          sendSnapshot.draftText,
-          sendSnapshot.draftText.length,
-        );
-        if (writeToEditor(sendSnapshot.draftText, { cursor, detectTrigger: true })) {
+        const retryComposerImages = restoreComposerDraft(composerDraftTarget, {
+          ...sendSnapshot,
+          draftText: failedDraftText,
+        });
+        const cursor = collapseExpandedComposerCursor(failedDraftText, failedDraftText.length);
+        if (writeToEditor(failedDraftText, { cursor, detectTrigger: true })) {
           composerImagesRef.current = retryComposerImages;
           composerFilesRef.current = composerFilesSnapshot;
           composerTerminalContextsRef.current = composerTerminalContextsSnapshot;

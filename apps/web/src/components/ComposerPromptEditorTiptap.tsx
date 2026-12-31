@@ -155,7 +155,10 @@ import { SavedSecretChip } from "./chat/SavedSecretChip";
 import { FileTagChipContent } from "./chat/FileTagChip";
 import { SkillChipPopover, skillPopoverDescription } from "./chat/SkillInlineText";
 import { AssistantCitationChip } from "./chat/AssistantCitationChip";
-import type { AssistantCitationSpeechTarget } from "./chat/AssistantCitationCommentEditor";
+import type {
+  AssistantCitationSpeechTarget,
+  CitationAnswerRoutes,
+} from "./chat/AssistantCitationCommentEditor";
 import { HiddenThreadContext } from "./chat/backgroundThread";
 import {
   restoreComposerDraftEditorState,
@@ -262,6 +265,8 @@ export interface ComposerPromptEditorProps {
   onPageScrollKeyUp?: (key: string) => void;
   onPageScrollRelease?: () => void;
   onCitationSubmitAndSend?: () => boolean;
+  /** The answers that sending `prompt` takes to other threads. */
+  citationAnswerRoutes?: (prompt: string) => ReturnType<CitationAnswerRoutes>;
   /** Saves unsaved citation text into draftKey's replacedValue when a rewrite or draft switch replaces the document. */
   onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
   /** Stored draft accessors so citation-comment dictation survives switching threads. */
@@ -319,6 +324,7 @@ const ComposerCitationCommentContext = createContext<{
   ) => void;
   onDraftChange: (citeKey: string, comment: string) => void;
   onSubmitAndSend: () => boolean;
+  answerRoutes?: ((source: string, next: string) => ReturnType<CitationAnswerRoutes>) | undefined;
 }>({
   draftKey: "",
   openComment: null,
@@ -781,6 +787,13 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
           ...(removeOnCancel && citeOnSelection
             ? { onDiscard: () => onRemove({ focus: false }) }
             : {}),
+          answerRoutes:
+            commentContext.answerRoutes &&
+            ((comment) =>
+              commentContext.answerRoutes!(
+                serializeAssistantCitation(citation),
+                serializeAssistantCitation(withAssistantCitationComment(citation, comment)),
+              )),
           onSave: onSaveComment,
           onDraftChange: (comment) => commentContext.onDraftChange(citeKey, comment),
           onSaveAndSend: (comment) => {
@@ -1407,6 +1420,7 @@ function ComposerPromptEditorTiptapInner(
     onPageScrollKeyUp,
     onPageScrollRelease,
     onCitationSubmitAndSend,
+    citationAnswerRoutes,
     onCitationDraftSave,
     citationVoiceDraft,
     onPaste,
@@ -1492,6 +1506,9 @@ function ComposerPromptEditorTiptapInner(
       citationDraftRef.current = { key: nodeKey, comment };
     },
     onSubmitAndSend: onCitationSubmitAndSend ?? (() => false),
+    answerRoutes:
+      citationAnswerRoutes &&
+      ((source: string, next: string) => citationAnswerRoutes(value.replace(source, () => next))),
   };
 
   const handleEditorChange = (updated: TiptapEditor, transaction: Transaction) => {
