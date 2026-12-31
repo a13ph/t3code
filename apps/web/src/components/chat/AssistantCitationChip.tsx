@@ -487,7 +487,10 @@ type DraftOutcome = "close" | "keep-open" | "discard";
 function isAssistantTextPress(event: Event): boolean {
   return (
     isElementOfAnyWindow(event.target) &&
-    event.target.closest(ASSISTANT_CITATION_SOURCE_SELECTOR) !== null
+    event.target.closest(ASSISTANT_CITATION_SOURCE_SELECTOR) !== null &&
+    event.target.closest(
+      'a[href], button, input, textarea, select, [role="button"], [role="link"]',
+    ) === null
   );
 }
 
