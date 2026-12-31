@@ -277,6 +277,7 @@ export const layer = Layer.effectDiscard(
     yield* requests.take.pipe(
       Effect.flatMap(({ request, release }) =>
         dispatchContinuation(request).pipe(
+          Effect.tap(() => request.onProcessed?.() ?? Effect.void),
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
               yield* Effect.logWarning("orchestration-v2.provider-continuation.dispatch-failed", {
@@ -284,6 +285,7 @@ export const layer = Layer.effectDiscard(
                 providerThreadId: request.providerThreadId,
                 cause,
               });
+              if (request.onDispatchFailed) yield* request.onDispatchFailed();
               if (request.delegatedCompletion !== undefined) {
                 const completion = request.delegatedCompletion;
                 const retryKey = delegatedCompletionRetryKey(request, completion);

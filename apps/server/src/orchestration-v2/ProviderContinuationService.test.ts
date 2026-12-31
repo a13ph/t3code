@@ -107,6 +107,37 @@ const makeGuard = Effect.fnUntraced(function* () {
 });
 
 describe("ProviderContinuationService", () => {
+  it.effect("acknowledges replay without dispatching the same wake twice", () =>
+    Effect.gen(function* () {
+      yield* createThread(threadId);
+      const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const offer = (id: string) =>
+        Effect.gen(function* () {
+          const done = yield* Deferred.make<void>();
+          yield* requests.offer({
+            threadId,
+            providerThreadId,
+            driver,
+            detail: id,
+            messageId: MessageId.make(id),
+            delivery: "message_text",
+            onProcessed: () => Deferred.succeed(done, undefined).pipe(Effect.asVoid),
+          });
+          yield* Deferred.await(done);
+        });
+      yield* offer("wake-1");
+      yield* offer("wake-1");
+      yield* offer("wake-2");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        projection.messages.map((message) => message.text),
+        ["wake-1", "wake-2"],
+      );
+      assert.equal(projection.runs.filter((run) => run.status === "queued").length, 1);
+    }).pipe(Effect.provide(harnessLayer("continuation-replay")), Effect.scoped),
+  );
+
   it.effect("delivers a message_text wake as a real prompt, not a buffered wake", () =>
     Effect.gen(function* () {
       yield* createThread(threadId);

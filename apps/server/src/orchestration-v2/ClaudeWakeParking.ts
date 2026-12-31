@@ -170,9 +170,7 @@ function parseCron(expression: string): CronSpec | null {
 function cronDayMatches(spec: CronSpec, date: Date): boolean {
   const dayOfMonth = spec.daysOfMonth.has(date.getDate());
   const dayOfWeek = spec.daysOfWeek.has(date.getDay());
-  if (spec.dayOfMonthAny && spec.dayOfWeekAny) return true;
-  if (spec.dayOfMonthAny) return dayOfWeek;
-  if (spec.dayOfWeekAny) return dayOfMonth;
+  if (spec.dayOfMonthAny || spec.dayOfWeekAny) return dayOfMonth && dayOfWeek;
   // Both restricted: standard cron fires when either matches.
   return dayOfMonth || dayOfWeek;
 }
@@ -215,10 +213,36 @@ export function nextCronMatch(expression: string, afterMs: number): number | nul
   return null;
 }
 
+interface WakeReplayState {
+  readonly settled: readonly string[];
+  readonly commands: readonly string[];
+  readonly active?: string | null;
+  readonly calls: ReadonlyArray<{ id: string; prompt?: string; stop: boolean }>;
+  readonly jobs?: ReadonlyArray<Extract<ProviderAdapterPendingWake, { kind: "cron" }>>;
+  readonly cronCalls?: ReadonlyArray<{
+    id: string;
+    name: string;
+    input: {
+      id?: string;
+      cron?: string;
+      prompt?: string;
+      recurring?: boolean;
+      durable?: boolean;
+    };
+  }>;
+  readonly lastCall: number | null;
+}
+
 export interface ClaudeWakeTracker {
+  readonly replayState: () => WakeReplayState;
+  readonly restoreReplay: (state: WakeReplayState) => void;
   /** Reads one stream-json frame of the session; `nowMs` is when it arrived. */
   readonly observe: (message: unknown, nowMs: number) => void;
   readonly wakes: () => ReadonlyArray<ProviderAdapterPendingWake>;
+  readonly restoreWakeup: (
+    wake: Extract<ProviderAdapterPendingWake, { kind: "wakeup" }>,
+    calledAt: number | null,
+  ) => void;
   /** When the process last scheduled or stopped a wakeup; null if it never did. */
   readonly lastWakeupCallAtMs: () => number | null;
   /** Jobs a resumed process restored by itself; a job id already listed is kept as is. */
@@ -421,6 +445,62 @@ export function makeClaudeWakeTracker(): ClaudeWakeTracker {
   return {
     observe,
     wakes: () => pending,
+    replayState: () => ({
+      settled: [...settledToolUses],
+      jobs: pending.filter((wake) => wake.kind === "cron"),
+      cronCalls: [...openToolUses].flatMap(([id, { name, input }]) =>
+        name === SCHEDULE_WAKEUP_TOOL
+          ? []
+          : [
+              {
+                id,
+                name,
+                input: {
+                  ...(typeof input.id === "string" ? { id: input.id } : {}),
+                  ...(typeof input.cron === "string" ? { cron: input.cron } : {}),
+                  ...(typeof input.prompt === "string" ? { prompt: input.prompt } : {}),
+                  ...(typeof input.recurring === "boolean" ? { recurring: input.recurring } : {}),
+                  ...(typeof input.durable === "boolean" ? { durable: input.durable } : {}),
+                },
+              },
+            ],
+      ),
+      commands: [...seenWakeCommands],
+      ...(activeWakeCommand === undefined ? {} : { active: activeWakeCommand }),
+      calls: [...openToolUses].flatMap(([id, { name, input }]) =>
+        name === SCHEDULE_WAKEUP_TOOL
+          ? [
+              {
+                id,
+                ...(typeof input.prompt === "string" ? { prompt: input.prompt } : {}),
+                stop: input.stop === true,
+              },
+            ]
+          : [],
+      ),
+      lastCall: lastWakeupCallAtMs,
+    }),
+    restoreReplay: (state) => {
+      for (const id of state.settled) settle(id);
+      const known = new Set(pending.flatMap((wake) => (wake.kind === "cron" ? [wake.jobId] : [])));
+      for (const job of state.jobs ?? []) {
+        if (!known.has(job.jobId)) pending.push(job);
+      }
+      for (const { id, name, input } of state.cronCalls ?? []) {
+        openToolUses.set(id, { name, input });
+      }
+      for (const id of state.commands) seenWakeCommands.add(id);
+      activeWakeCommand = state.active;
+      lastWakeupCallAtMs = state.lastCall;
+      for (const { id, ...input } of state.calls) {
+        openToolUses.set(id, { name: SCHEDULE_WAKEUP_TOOL, input });
+      }
+    },
+    restoreWakeup: (wake, calledAt) => {
+      if (!settledToolUses.has(wake.toolUseId)) settle(wake.toolUseId);
+      pending = [...pending.filter((entry) => entry.kind !== "wakeup"), wake];
+      lastWakeupCallAtMs = calledAt;
+    },
     lastWakeupCallAtMs: () => lastWakeupCallAtMs,
     adopt: (wakes) => {
       const listed = new Set(pending.flatMap((wake) => (wake.kind === "cron" ? [wake.jobId] : [])));

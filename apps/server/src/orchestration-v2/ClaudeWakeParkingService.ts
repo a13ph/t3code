@@ -3,7 +3,7 @@
  * `claude_parked_wakes`, sends each due one as a message, and hands a resumed session back its
  * jobs. Never touches Claude Code's own files.
  */
-import { ProviderDriverKind, ProviderThreadId, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProviderDriverKind, ProviderThreadId, ThreadId } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Cause from "effect/Cause";
@@ -95,6 +95,14 @@ const ensureTable = Effect.gen(function* () {
   yield* sql`
     CREATE INDEX IF NOT EXISTS claude_parked_wakes_due_idx
     ON claude_parked_wakes(due_at_ms)
+  `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS claude_wake_deliveries (
+      message_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      provider_thread_id TEXT NOT NULL,
+      prompt TEXT NOT NULL
+    )
   `;
 });
 
@@ -210,19 +218,58 @@ export const layer = Layer.effect(
       Effect.mapError(sqlError("read the next due time")),
     );
 
-    const offerMessage = (row: Parking.ParkedWake) =>
-      continuations.offer({
-        threadId: ThreadId.make(row.threadId),
-        providerThreadId: ProviderThreadId.make(row.providerThreadId),
-        driver: CLAUDE_DRIVER,
-        detail: Parking.deliveryText(row.prompt),
-        delivery: "message_text",
-        notification: {
-          source: { kind: "system" },
-          outcome: "updated",
-          summary: "Scheduled wakeup",
-        },
-      });
+    // A continuation offer lives only in memory. Move the prompt and the schedule in
+    // one transaction, then reuse the same command receipt after an interrupted dispatch.
+    const stage = (row: Parking.ParkedWake) => {
+      const occurrence = row.recurring ? row.dueAtMs : "once";
+      const messageId = `wake:${row.threadId.length}:${row.threadId}:${row.wakeId}:${occurrence}`;
+      return sql`
+        INSERT OR IGNORE INTO claude_wake_deliveries
+          (message_id, thread_id, provider_thread_id, prompt)
+        VALUES (${messageId}, ${row.threadId}, ${row.providerThreadId}, ${row.prompt})
+      `.pipe(Effect.mapError(sqlError("stage wakeup")));
+    };
+
+    const inFlight = new Set<string>();
+    const offerPending = Effect.gen(function* () {
+      const pending = yield* sql<{
+        message_id: string;
+        thread_id: string;
+        provider_thread_id: string;
+        prompt: string;
+      }>`SELECT * FROM claude_wake_deliveries ORDER BY rowid`.pipe(
+        Effect.mapError(sqlError("read pending wakeups")),
+      );
+      for (const row of pending) {
+        const id = row.message_id;
+        if (inFlight.has(id)) continue;
+        inFlight.add(id);
+        const release = () => Effect.sync(() => void inFlight.delete(id));
+        yield* continuations
+          .offer({
+            threadId: ThreadId.make(row.thread_id),
+            providerThreadId: ProviderThreadId.make(row.provider_thread_id),
+            messageId: MessageId.make(id),
+            driver: CLAUDE_DRIVER,
+            detail: Parking.deliveryText(row.prompt),
+            delivery: "message_text",
+            notification: {
+              source: { kind: "system" },
+              outcome: "updated",
+              summary: "Scheduled wakeup",
+            },
+            onDispatchFailed: release,
+            onProcessed: () =>
+              sql`DELETE FROM claude_wake_deliveries WHERE message_id = ${id}`.pipe(
+                Effect.mapError(sqlError("acknowledge wakeup")),
+                Effect.catch(logFailure("acknowledge")),
+                Effect.andThen(release()),
+              ),
+          })
+          .pipe(Effect.onExit((exit) => (exit._tag === "Failure" ? release() : Effect.void)));
+      }
+      return pending.length > 0;
+    });
 
     const replacedByLiveProcess = (row: Parking.ParkedWake) =>
       Ref.get(liveProbe).pipe(
@@ -248,10 +295,16 @@ export const layer = Layer.effect(
           continue;
         }
         const nextDueAtMs = Parking.nextDueAfterDelivery(row, now);
-        // Move or remove first: a crash after the send must not send it again.
-        yield* nextDueAtMs === null ? deleteRows([row.wakeId]) : moveRow(row.wakeId, nextDueAtMs);
-        yield* offerMessage(row);
-        yield* Effect.logInfo("orchestration-v2.claude-wake.delivered", {
+        yield* sql
+          .withTransaction(
+            stage(row).pipe(
+              Effect.andThen(
+                nextDueAtMs === null ? deleteRows([row.wakeId]) : moveRow(row.wakeId, nextDueAtMs),
+              ),
+            ),
+          )
+          .pipe(Effect.mapError(sqlError("transfer wakeup")));
+        yield* Effect.logInfo("orchestration-v2.claude-wake.staged", {
           threadId: row.threadId,
           wakeId: row.wakeId,
           dueAtMs: row.dueAtMs,
@@ -262,10 +315,12 @@ export const layer = Layer.effect(
     /** Delivers what is due and returns how long to sleep. */
     const deliveryPass = Effect.gen(function* () {
       yield* deliverDue();
+      if (!(yield* Ref.get(delivering))) return DELIVERY_MAX_SLEEP_MS;
+      const maxSleep = (yield* offerPending) ? DELIVERY_RETRY_MS : DELIVERY_MAX_SLEEP_MS;
       const next = yield* earliestDue;
-      if (next === null || !(yield* Ref.get(delivering))) return DELIVERY_MAX_SLEEP_MS;
+      if (next === null) return maxSleep;
       const now = yield* Clock.currentTimeMillis;
-      return Math.min(Math.max(0, next - now), DELIVERY_MAX_SLEEP_MS);
+      return Math.min(Math.max(0, next - now), maxSleep);
     }).pipe(
       lock.withPermits(1),
       // Any failure but an interrupt, a defect included, retries later: the loop must not end.
@@ -314,7 +369,9 @@ export const layer = Layer.effect(
       const plan = Parking.planPark({
         threads,
         nowMs: yield* Clock.currentTimeMillis,
-        sendOverdue,
+        // Once delivery stops, a timer can pass its deadline before its process is
+        // released. Completed one-shots have already left the tracker.
+        sendOverdue: sendOverdue || !(yield* Ref.get(delivering)),
       });
       if (plan.unreadableJobIds.length > 0) {
         yield* Effect.logWarning("orchestration-v2.claude-wake.unreadable-schedule", {
@@ -365,11 +422,18 @@ export const layer = Layer.effect(
               (row.recurring || row.dueAtMs > now),
           );
           if (jobs.length === 0) return jobs;
-          yield* deleteRows(jobs.map((row) => row.wakeId));
           // The resume skips a recurring match that passed while no process ran.
-          for (const row of jobs) {
-            if (row.dueAtMs <= now) yield* offerMessage(row);
-          }
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                for (const row of jobs) {
+                  if (row.dueAtMs <= now) yield* stage(row);
+                }
+                yield* deleteRows(jobs.map((row) => row.wakeId));
+              }),
+            )
+            .pipe(Effect.mapError(sqlError("transfer resumed jobs")));
+          if (yield* Ref.get(delivering)) yield* offerPending;
           yield* Effect.logInfo("orchestration-v2.claude-wake.adopted", {
             threadId: String(route.threadId),
             count: jobs.length,

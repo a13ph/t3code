@@ -136,6 +136,70 @@ describe("wake tracker", () => {
     expect(tracker.lastWakeupCallAtMs()).toBe(NOW);
   });
 
+  it("hands over a kept wakeup after reattachment without replay postponing it", () => {
+    const before = makeClaudeWakeTracker();
+    scheduleWakeup(before, "wake", 600, NOW, "Resume review");
+    const wake = before.wakes().find((entry) => entry.kind === "wakeup")!;
+    const after = makeClaudeWakeTracker();
+    after.restoreWakeup(wake, before.lastWakeupCallAtMs());
+    expect(after.wakes()).toEqual([wake]);
+    scheduleWakeup(after, "wake", 600, NOW + MINUTE, "Resume review");
+    expect(after.takeWakeups()).toEqual([wake]);
+    expect(after.lastWakeupCallAtMs()).toBe(NOW);
+
+    const earlier = makeClaudeWakeTracker();
+    scheduleWakeup(earlier, "old", 30, NOW);
+    scheduleWakeup(earlier, "wake", 600, NOW, "Resume review");
+    const restored = makeClaudeWakeTracker();
+    restored.restoreReplay(earlier.replayState());
+    restored.restoreWakeup(wake, NOW);
+    scheduleWakeup(restored, "old", 30, NOW + MINUTE);
+    scheduleWakeup(restored, "wake", 600, NOW + MINUTE);
+    expect(restored.wakes()).toEqual([wake]);
+    const start = lifecycle("started", { command_uuid: "id", wakeup_source: "timer" });
+    earlier.observe(start, NOW + 10 * MINUTE);
+    const firing = earlier.wakes().find((entry) => entry.kind === "wakeup")!;
+    const finishing = makeClaudeWakeTracker();
+    finishing.restoreReplay(earlier.replayState());
+    finishing.restoreWakeup(firing, NOW);
+    finishing.observe(lifecycle("completed", { command_uuid: "id" }), NOW + 11 * MINUTE);
+    expect(finishing.takeWakeups({ includeFiring: true })).toEqual([]);
+
+    earlier.observe(toolUse("next", "ScheduleWakeup", { prompt: "Next" }), NOW);
+    const split = makeClaudeWakeTracker();
+    split.restoreReplay(earlier.replayState());
+    split.observe(toolResult("next", "Next wakeup scheduled for 10:10:00 (in 60s)."), NOW);
+    expect(split.wakes()).toMatchObject([{ toolUseId: "next", prompt: "Next" }]);
+  });
+
+  it("keeps session jobs and unfinished scheduling calls across keeper replay", () => {
+    const before = makeClaudeWakeTracker();
+    const create = toolUse("create", "CronCreate", {
+      cron: "*/15 * * * *",
+      prompt: "Check progress",
+    });
+    const result = toolResult("create", "Scheduled recurring job 12ab (every 15 minutes).");
+    before.observe(create, NOW);
+    before.observe(result, NOW);
+    before.observe(toolUse("remove", "CronDelete", { id: "12ab" }), NOW);
+    before.observe(
+      toolUse("next", "CronCreate", { cron: "15 10 * * *", prompt: "Next", recurring: false }),
+      NOW,
+    );
+    const after = makeClaudeWakeTracker();
+    after.restoreReplay(before.replayState());
+    expect(after.wakes()).toEqual(before.wakes());
+    after.observe(create, NOW + MINUTE);
+    after.observe(result, NOW + MINUTE);
+    expect(after.wakes()).toEqual(before.wakes());
+    after.observe(toolResult("remove", "Cancelled."), NOW + MINUTE);
+    after.observe(toolResult("next", "Scheduled one-shot task 34cd (later)."), NOW + MINUTE);
+    expect(after.wakes()).toMatchObject([{ jobId: "34cd", prompt: "Next", recurring: false }]);
+    expect(planPark({ threads: [thread(after.wakes())], nowMs: NOW + MINUTE }).rows).toMatchObject([
+      { jobId: "34cd", dueAtMs: NOW + 15 * MINUTE },
+    ]);
+  });
+
   it("keeps one pending wakeup: a new ScheduleWakeup replaces the earlier one", () => {
     const tracker = makeClaudeWakeTracker();
     scheduleWakeup(tracker, "toolu_1", 600, NOW);
@@ -384,6 +448,11 @@ describe("wake tracker", () => {
 });
 
 describe("cron matching", () => {
+  it("applies a step even when both day fields start with a wildcard", () => {
+    const after = local(2027, 1, 1, 10, 0);
+    expect(nextCronMatch("0 9 */2 * *", after)).toBe(local(2027, 1, 3, 9, 0));
+    expect(nextCronMatch("0 9 * * */2", after)).toBe(local(2027, 1, 2, 9, 0));
+  });
   it("finds the next local minute matching each field", () => {
     expect(nextCronMatch("59 23 31 12 *", local(2026, 6, 15, 10, 7))).toBe(
       local(2026, 12, 31, 23, 59),

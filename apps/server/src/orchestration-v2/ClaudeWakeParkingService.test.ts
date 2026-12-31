@@ -67,13 +67,17 @@ const withService = <A, E>(
     readonly service: ClaudeWakeParkingService.ClaudeWakeParking["Service"];
     readonly offers: Ref.Ref<ReadonlyArray<Offer>>;
   }) => Effect.Effect<A, E, SqlClient.SqlClient>,
+  acknowledge = true,
 ) =>
   Effect.gen(function* () {
     const offers = yield* Ref.make<ReadonlyArray<Offer>>([]);
     const continuationLayer = Layer.succeed(
       ProviderContinuationRequests.ProviderContinuationRequests,
       {
-        offer: (request) => Ref.update(offers, (seen) => [...seen, request]),
+        offer: (request) =>
+          Ref.update(offers, (seen) => [...seen, request]).pipe(
+            Effect.andThen(acknowledge ? (request.onProcessed?.() ?? Effect.void) : Effect.void),
+          ),
         take: Effect.never,
       },
     );
@@ -83,6 +87,45 @@ const withService = <A, E>(
       return yield* body({ service, offers });
     }).pipe(Effect.provide(ClaudeWakeParkingService.layer.pipe(Layer.provide(continuationLayer))));
   });
+
+it.effect("reoffers a wake lost with the queue until its dispatch is acknowledged", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    const first = yield* withService(
+      ({ service, offers }) =>
+        Effect.gen(function* () {
+          yield* service.parkOrphaned(thread([loopWakeup(NOW)]));
+          yield* settle;
+          const sent = yield* Ref.get(offers);
+          assert.lengthOf(sent, 1);
+          const attempt = sent[0]!;
+          yield* advance(MINUTE);
+          assert.lengthOf(yield* Ref.get(offers), 1);
+          if (attempt.onDispatchFailed) yield* attempt.onDispatchFailed();
+          yield* advance(MINUTE);
+          const retry = yield* Ref.get(offers);
+          assert.lengthOf(retry, 2);
+          assert.equal(retry[1]?.messageId, attempt.messageId);
+          return attempt;
+        }),
+      false,
+    );
+    yield* withService(({ offers }) =>
+      Effect.gen(function* () {
+        const replay = yield* Ref.get(offers);
+        assert.lengthOf(replay, 1);
+        assert.isDefined(first.messageId);
+        assert.equal(replay[0]?.messageId, first.messageId);
+        assert.equal(replay[0]?.detail, "/loop");
+      }),
+    );
+    yield* withService(({ offers }) =>
+      Effect.gen(function* () {
+        assert.deepEqual(yield* Ref.get(offers), []);
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
 
 it.effect("sends a parked wakeup once, as one Scheduled wakeup message, when it is due", () =>
   Effect.gen(function* () {
@@ -147,6 +190,33 @@ it.effect("hands a resumed session its scheduled jobs and still sends its Schedu
           (yield* Ref.get(offers)).map((offer) => offer.detail),
           ["/loop"],
         );
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("keeps an unfired timer that came due during shutdown", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    yield* withService(({ service }) =>
+      Effect.gen(function* () {
+        yield* service.stopDelivery;
+        yield* service.parkBeforeRelease([
+          thread([loopWakeup(NOW)]),
+          {
+            ...thread([loopWakeup(NOW - 1_000, "other")]),
+            threadId: ThreadId.make("other"),
+            nativeSessionId: "session-b",
+          },
+        ]);
+      }),
+    );
+    yield* withService(({ offers }) =>
+      Effect.gen(function* () {
+        assert.deepEqual((yield* Ref.get(offers)).map((offer) => offer.threadId).sort(), [
+          "other",
+          "thread-wake-service",
+        ]);
       }),
     );
   }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
