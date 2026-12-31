@@ -121,10 +121,10 @@ interface MakeOptions {
   readonly now?: () => number;
 }
 
-/** A started program: settles on its first stdout chunk or its exit, and on its exit. */
+/** A started program: settles on its first stdout chunk or close, and on close. */
 interface Started {
   readonly spoke: Promise<void>;
-  readonly exited: Promise<void>;
+  readonly closed: Promise<void>;
 }
 
 const startsOf = new WeakMap<LinkResolverProcess, Started[]>();
@@ -144,13 +144,13 @@ function makeResolver({ modes = [], now, ...options }: MakeOptions = {}) {
         detached: !IS_WINDOWS,
       });
       // Attached before the resolver's own listeners, which run in the same emit, so an awaiter
-      // of these sees the resolver's state after it read the line or saw the exit.
-      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      // of these sees the resolver's state after it read the line or saw the streams close.
+      const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
       const spoke = new Promise<void>((resolve) => {
         child.stdout.once("data", () => resolve());
-        void exited.then(resolve);
+        void closed.then(resolve);
       });
-      starts.push({ spoke, exited });
+      starts.push({ spoke, closed });
       return child;
     },
   });
@@ -349,7 +349,7 @@ describe("LinkResolverProcess", () => {
     const { resolver, starts } = makeResolver({ modes: ["exit", "exit"], now: () => clock });
     try {
       expect(await resolver.resolve("a1")).toEqual(LINK_RESOLVER_UNAVAILABLE);
-      await starts[0]?.exited;
+      await starts[0]?.closed;
       clock += 500;
       expect(await resolver.resolve("a1")).toEqual(LINK_RESOLVER_UNAVAILABLE);
       expect(starts).toHaveLength(1);
@@ -357,7 +357,7 @@ describe("LinkResolverProcess", () => {
       // Second start, a second after the first; it dies too, so the next waits two seconds.
       expect(await resolver.resolve("a1")).toEqual(LINK_RESOLVER_UNAVAILABLE);
       expect(starts).toHaveLength(2);
-      await starts[1]?.exited;
+      await starts[1]?.closed;
       clock += 1_500;
       expect(await resolver.resolve("a1")).toEqual(LINK_RESOLVER_UNAVAILABLE);
       expect(starts).toHaveLength(2);
@@ -400,7 +400,7 @@ describe("LinkResolverProcess", () => {
     try {
       expect(await resolver.resolve("a1")).toEqual(LINK_RESOLVER_UNAVAILABLE);
       expect(await resolver.resolve("a2")).toEqual(LINK_RESOLVER_UNAVAILABLE);
-      await starts[0]?.exited;
+      await starts[0]?.closed;
       // It ran its 300 ms and exited itself; the server never stopped it.
       expect(logs.at(-1)).toBe("link resolver notes: exited (code 5)");
       expect(logs).toHaveLength(2);
