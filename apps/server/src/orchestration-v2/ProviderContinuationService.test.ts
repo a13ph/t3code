@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -79,6 +80,26 @@ const createThread = (tid: ThreadId) =>
     });
   });
 
+/** Offers one parked wake, and tells how its dispatch ended. */
+const offerWake = (refusals: number) =>
+  Effect.gen(function* () {
+    const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+    const outcome = yield* Deferred.make<"sent" | "refused" | "failed">();
+    yield* requests.offer({
+      threadId,
+      providerThreadId,
+      driver,
+      detail: "wake-1",
+      messageId: MessageId.make("wake-1"),
+      refusals,
+      delivery: "message_text",
+      onProcessed: () => Deferred.succeed(outcome, "sent").pipe(Effect.asVoid),
+      onDispatchFailed: ({ refused }) =>
+        Deferred.succeed(outcome, refused ? "refused" : "failed").pipe(Effect.asVoid),
+    });
+    return yield* Deferred.await(outcome);
+  });
+
 const awaitEvent = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -138,10 +159,42 @@ describe("ProviderContinuationService", () => {
     }).pipe(Effect.provide(harnessLayer("continuation-replay")), Effect.scoped),
   );
 
+  it.effect("holds a wake without a refusal while its thread moves, and sends it if it stays", () =>
+    Effect.gen(function* () {
+      yield* createThread(threadId);
+      const sink = yield* EventSink.EventSinkV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      const move = {
+        handoffId: "move-1",
+        environmentId: EnvironmentId.make("environment:other"),
+        label: "other",
+      };
+      const setHandoff = (handoff: NonNullable<(typeof thread)["handoff"]>) =>
+        Effect.gen(function* () {
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`evt:move:${handoff.state}`),
+                type: "thread.metadata-updated",
+                threadId,
+                occurredAt: yield* DateTime.now,
+                payload: { ...thread, handoff },
+              },
+            ],
+          });
+        });
+      yield* setHandoff({ state: "departing", ...move });
+      assert.equal(yield* offerWake(0), "failed");
+      assert.equal(yield* offerWake(0), "failed");
+      yield* setHandoff({ state: "failed", ...move, lastError: "unreachable" });
+      assert.equal(yield* offerWake(0), "sent");
+    }).pipe(Effect.provide(harnessLayer("continuation-departing")), Effect.scoped),
+  );
+
   it.effect("reports a recorded refusal, and sends the message as its next attempt", () =>
     Effect.gen(function* () {
       yield* createThread(threadId);
-      const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
       const sink = yield* EventSink.EventSinkV2;
       yield* sink.commitRejectedCommand({
         commandId: CommandId.make("provider-continuation:wake-1"),
@@ -150,26 +203,9 @@ describe("ProviderContinuationService", () => {
         rejectedAt: yield* DateTime.now,
         error: "refused",
       });
-      const offer = (refusals: number) =>
-        Effect.gen(function* () {
-          const outcome = yield* Deferred.make<"sent" | "refused" | "failed">();
-          yield* requests.offer({
-            threadId,
-            providerThreadId,
-            driver,
-            detail: "wake-1",
-            messageId: MessageId.make("wake-1"),
-            refusals,
-            delivery: "message_text",
-            onProcessed: () => Deferred.succeed(outcome, "sent").pipe(Effect.asVoid),
-            onDispatchFailed: ({ refused }) =>
-              Deferred.succeed(outcome, refused ? "refused" : "failed").pipe(Effect.asVoid),
-          });
-          return yield* Deferred.await(outcome);
-        });
-      assert.equal(yield* offer(0), "refused");
-      assert.equal(yield* offer(1), "sent");
-      assert.equal(yield* offer(1), "sent");
+      assert.equal(yield* offerWake(0), "refused");
+      assert.equal(yield* offerWake(1), "sent");
+      assert.equal(yield* offerWake(1), "sent");
       const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
       assert.deepEqual(
         projection.messages.map((message) => message.text),

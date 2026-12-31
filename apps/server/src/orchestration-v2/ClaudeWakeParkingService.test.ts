@@ -163,6 +163,37 @@ it.effect("offers a refused wake as a new attempt, and gives it up after three",
   }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("offers a refused wake again only after its pause, whatever another thread parks", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    yield* withService(
+      ({ service, offers }) =>
+        Effect.gen(function* () {
+          yield* service.parkOrphaned(thread([loopWakeup(NOW)]));
+          yield* settle;
+          const refused = (yield* Ref.get(offers))[0]!;
+          yield* refused.onDispatchFailed?.({ refused: true }) ?? Effect.void;
+          yield* service.parkOrphaned({
+            ...thread([loopWakeup(NOW, "toolu_2")]),
+            threadId: ThreadId.make("thread-other"),
+          });
+          yield* settle;
+          const threads = Ref.get(offers).pipe(
+            Effect.map((seen) => seen.map((offer) => String(offer.threadId))),
+          );
+          assert.deepEqual(yield* threads, ["thread-wake-service", "thread-other"]);
+          yield* advance(MINUTE);
+          assert.deepEqual(yield* threads, [
+            "thread-wake-service",
+            "thread-other",
+            "thread-wake-service",
+          ]);
+        }),
+      false,
+    );
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("hands a resumed session its jobs even when pending wakeups cannot be read", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOW);
