@@ -589,6 +589,9 @@ export const ClientSettingsSchema = Schema.Struct({
   sharedPanelWidth: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   citeOnSelection: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   highlighter: HighlighterSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  // Only a newer app reads these two; they are kept for when it runs again.
+  keepSelectionAfterCite: Schema.optionalKey(Schema.Unknown),
+  mouseGestures: Schema.optionalKey(Schema.Unknown),
 
   favorites: ModelFavorites.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   providerModelPreferences: ProviderModelPreferences.pipe(
