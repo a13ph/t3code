@@ -369,7 +369,9 @@ export const layer = Layer.effect(
       const plan = Parking.planPark({
         threads,
         nowMs: yield* Clock.currentTimeMillis,
-        sendOverdue,
+        // Once delivery stops, a timer can pass its deadline before its process is
+        // released. Completed one-shots have already left the tracker.
+        sendOverdue: sendOverdue || !(yield* Ref.get(delivering)),
       });
       if (plan.unreadableJobIds.length > 0) {
         yield* Effect.logWarning("orchestration-v2.claude-wake.unreadable-schedule", {

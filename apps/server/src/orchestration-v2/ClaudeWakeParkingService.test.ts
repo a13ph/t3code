@@ -195,6 +195,33 @@ it.effect("hands a resumed session its scheduled jobs and still sends its Schedu
   }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("keeps an unfired timer that came due during shutdown", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    yield* withService(({ service }) =>
+      Effect.gen(function* () {
+        yield* service.stopDelivery;
+        yield* service.parkBeforeRelease([
+          thread([loopWakeup(NOW)]),
+          {
+            ...thread([loopWakeup(NOW - 1_000, "other")]),
+            threadId: ThreadId.make("other"),
+            nativeSessionId: "session-b",
+          },
+        ]);
+      }),
+    );
+    yield* withService(({ offers }) =>
+      Effect.gen(function* () {
+        assert.deepEqual((yield* Ref.get(offers)).map((offer) => offer.threadId).sort(), [
+          "other",
+          "thread-wake-service",
+        ]);
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("leaves a wakeup due during a shutdown to the next server", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOW);
