@@ -219,6 +219,10 @@ export interface ClaudeWakeTracker {
   /** Reads one stream-json frame of the session; `nowMs` is when it arrived. */
   readonly observe: (message: unknown, nowMs: number) => void;
   readonly wakes: () => ReadonlyArray<ProviderAdapterPendingWake>;
+  readonly restoreWakeup: (
+    wake: Extract<ProviderAdapterPendingWake, { kind: "wakeup" }>,
+    calledAt: number | null,
+  ) => void;
   /** When the process last scheduled or stopped a wakeup; null if it never did. */
   readonly lastWakeupCallAtMs: () => number | null;
   /** Jobs a resumed process restored by itself; a job id already listed is kept as is. */
@@ -421,6 +425,11 @@ export function makeClaudeWakeTracker(): ClaudeWakeTracker {
   return {
     observe,
     wakes: () => pending,
+    restoreWakeup: (wake, calledAt) => {
+      settle(wake.toolUseId);
+      pending = [...pending.filter((entry) => entry.kind !== "wakeup"), wake];
+      lastWakeupCallAtMs = calledAt;
+    },
     lastWakeupCallAtMs: () => lastWakeupCallAtMs,
     adopt: (wakes) => {
       const listed = new Set(pending.flatMap((wake) => (wake.kind === "cron" ? [wake.jobId] : [])));

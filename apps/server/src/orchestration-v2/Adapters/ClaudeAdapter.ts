@@ -16510,6 +16510,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             queryContext,
             subagents: keeperSubagents,
             scheduledWakeups: scheduledWakeupsByNativeThread,
+            trackerFor: sessionWakes.trackerFor,
             pendingBackgroundTasks: pendingBackgroundTasksByNativeThread,
             awaitedBackgroundTasks: awaitedBackgroundTasksByNativeThread,
           });
@@ -17067,6 +17068,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* attachTurn;
               const work = reattached.state.backgroundWork;
               if (work !== undefined) {
+                if (work.pendingWakeup !== undefined) {
+                  sessionWakes
+                    .trackerFor(nativeThreadId)
+                    .restoreWakeup(work.pendingWakeup, work.lastWakeupCallAtMs ?? null);
+                }
                 if (work.scheduledWakeup !== undefined) {
                   scheduledWakeupsByNativeThread.set(nativeThreadId, work.scheduledWakeup);
                 }

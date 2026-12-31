@@ -136,6 +136,18 @@ describe("wake tracker", () => {
     expect(tracker.lastWakeupCallAtMs()).toBe(NOW);
   });
 
+  it("hands over a kept wakeup after reattachment without replay postponing it", () => {
+    const before = makeClaudeWakeTracker();
+    scheduleWakeup(before, "wake", 600, NOW, "Resume review");
+    const wake = before.wakes().find((entry) => entry.kind === "wakeup")!;
+    const after = makeClaudeWakeTracker();
+    after.restoreWakeup(wake, before.lastWakeupCallAtMs());
+    expect(after.wakes()).toEqual([wake]);
+    scheduleWakeup(after, "wake", 600, NOW + MINUTE, "Resume review");
+    expect(after.takeWakeups()).toEqual([wake]);
+    expect(after.lastWakeupCallAtMs()).toBe(NOW);
+  });
+
   it("keeps one pending wakeup: a new ScheduleWakeup replaces the earlier one", () => {
     const tracker = makeClaudeWakeTracker();
     scheduleWakeup(tracker, "toolu_1", 600, NOW);

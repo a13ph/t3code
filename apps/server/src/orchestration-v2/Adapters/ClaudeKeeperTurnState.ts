@@ -23,6 +23,7 @@ import type {
   ClaudeLiveQueryContext,
   PendingClaudeSubagentLaunch,
 } from "./ClaudeAdapter.ts";
+import type { ClaudeWakeTracker } from "../ClaudeWakeParking.ts";
 import { CLAUDE_PROVIDER } from "./ClaudeAdapterSupport.ts";
 import { registerKeeperTurnState, unregisterKeeperTurnState } from "./ClaudeKeeperSpawn.ts";
 
@@ -136,6 +137,16 @@ const ClaudeKeeperTurnState = Schema.Struct({
       tasks: Schema.Array(OrchestrationV2PendingBackgroundTask),
       awaitedTaskIds: Schema.Array(Schema.String),
       scheduledWakeup: Schema.optional(Schema.Number),
+      pendingWakeup: Schema.optional(
+        Schema.Struct({
+          kind: Schema.Literal("wakeup"),
+          toolUseId: Schema.String,
+          dueAtMs: Schema.Number,
+          prompt: Schema.String,
+          firing: Schema.optionalKey(Schema.Literal(true)),
+        }),
+      ),
+      lastWakeupCallAtMs: Schema.optional(Schema.NullOr(Schema.Number)),
     }),
   ),
   // The marker and the scope of the CLI, which the next server cleans up after it.
@@ -428,6 +439,7 @@ export const registerClaudeKeeperTurn = Effect.fnUntraced(function* (input: {
   readonly queryContext: Ref.Ref<ClaudeLiveQueryContext | null>;
   readonly subagents: Pick<ReturnType<typeof makeClaudeKeeperSubagents>, "read">;
   readonly scheduledWakeups: ReadonlyMap<string, number>;
+  readonly trackerFor: (nativeThreadId: string) => ClaudeWakeTracker;
   readonly pendingBackgroundTasks: Ref.Ref<
     Map<string, Map<string, OrchestrationV2PendingBackgroundTask>>
   >;
@@ -439,6 +451,8 @@ export const registerClaudeKeeperTurn = Effect.fnUntraced(function* (input: {
     const turn = Ref.getUnsafe(input.activeTurn);
     if (turn === null || Ref.getUnsafe(input.queryContext) !== query) return null;
     const scheduledWakeup = input.scheduledWakeups.get(query.nativeThreadId);
+    const tracker = input.trackerFor(query.nativeThreadId);
+    const pendingWakeup = tracker.wakes().find((wake) => wake.kind === "wakeup");
     try {
       return encodeClaudeKeeperTurnState({
         providerTurnId: turn.providerTurnId,
@@ -475,6 +489,12 @@ export const registerClaudeKeeperTurn = Effect.fnUntraced(function* (input: {
             ...(Ref.getUnsafe(input.awaitedBackgroundTasks).get(query.nativeThreadId) ?? []),
           ],
           ...(scheduledWakeup === undefined ? {} : { scheduledWakeup }),
+          ...(pendingWakeup === undefined
+            ? {}
+            : {
+                pendingWakeup,
+                lastWakeupCallAtMs: tracker.lastWakeupCallAtMs(),
+              }),
         },
         ...(query.query.keeper === undefined ? {} : { cli: query.query.keeper.cli }),
       });
