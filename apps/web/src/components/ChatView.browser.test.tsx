@@ -3,6 +3,7 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
+import { VOICE_AUDIO_GRANT_STORAGE_KEY } from "@t3tools/client-runtime/voice-input";
 import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
@@ -37,6 +38,7 @@ import {
   readComposerDraftPrompt,
   useComposerDraftStore,
 } from "~/composerDraftStore";
+import { armFreshSession } from "~/components/chat/freshSessionArms";
 import { buildMessageContext } from "~/lib/composerContextRecords";
 import {
   forgetVoiceRecording,
@@ -44,6 +46,7 @@ import {
   saveVoiceRecording,
 } from "~/lib/voiceRecordingStore";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { chooseAudioDestination } from "~/speech/voiceConsent";
 import {
   addPreparingComposerImages,
   removePreparingComposerImages,
@@ -1423,6 +1426,90 @@ it("sends a Codex follow-up on a cold Claude thread without compacting first", a
   await vi.waitFor(() => expect(messages()).toContainEqual(sent));
   expect(messages()).toEqual([sent]);
 });
+
+/** A tone for a microphone and a speech service that hears `words`, until disposed. */
+function speakInto(words: string): Disposable {
+  const stack = new DisposableStack();
+  const answer = globalThis.fetch;
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const { pathname } = new URL(new Request(input, init).url);
+    if (pathname === "/api/voice/transcribe") return Response.json({ text: words });
+    if (pathname !== "/api/voice/status") return answer(input, init);
+    return Response.json({
+      supported: true,
+      state: "ready",
+      modelId: "parakeet",
+      model: "Parakeet",
+      size: 1,
+      supportsStreaming: false,
+      supportsTranslation: false,
+      acceleration: "cpu",
+      modelUnloadTimeout: "never",
+      gpuDevices: [],
+    });
+  });
+  stack.defer(() => fetchSpy.mockRestore());
+  // Connected to no output, so nothing plays.
+  const audio = stack.adopt(new AudioContext(), (context) => void context.close());
+  const microphone = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockImplementation(async () => {
+      const tone = audio.createOscillator();
+      const output = audio.createMediaStreamDestination();
+      tone.connect(output);
+      tone.start();
+      await audio.resume();
+      return output.stream;
+    });
+  stack.defer(() => microphone.mockRestore());
+  chooseAudioDestination({ kind: "environment", environmentId: ENVIRONMENT_ID });
+  stack.defer(() => localStorage.removeItem(VOICE_AUDIO_GRANT_STORAGE_KEY));
+  return stack;
+}
+
+it.each([
+  {
+    armed: false,
+    sends: [
+      { text: "/compact", idleCompaction: "onReturn" },
+      {
+        text: "carry on",
+        titleSeed: "carry on",
+        dispatchMode: { type: "queue_after_active" },
+      },
+    ],
+  },
+  { armed: true, sends: [{ text: "carry on", titleSeed: "carry on", freshContext: true }] },
+])(
+  "a spoken message to a cold Claude thread takes the steps of a typed one (armed /clear: $armed)",
+  async ({ armed, sends }) => {
+    const thread = coldClaudeThread(`thread-spoken-${armed}`);
+    using _environment = installFakeEnvironment([thread], {
+      acceptCommands: true,
+      providers: [CLAUDE_PROVIDER, CODEX_PROVIDER],
+      capabilities: { voiceTranscription: true },
+    });
+    using _speech = speakInto("carry on");
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    await expect.element(page.getByRole("button", { name: "Compact and send" })).toBeVisible();
+    if (armed) armFreshSession(scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id)));
+
+    await page.getByRole("button", { name: "Start voice mode" }).click();
+    const hold = page.getByRole("button", { name: "Hold to speak, release to send" });
+    await expect.element(hold).toBeVisible();
+    (hold.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter>}");
+    await expect
+      .element(page.getByText("Release to send", { exact: true }), { timeout: 10_000 })
+      .toBeVisible();
+    await userEvent.keyboard("{/Enter}");
+
+    const messages = () =>
+      dispatchedCommands().filter((command) => command.type === "message.dispatch");
+    await vi.waitFor(() => expect(messages().at(-1)).toMatchObject({ text: "carry on" }));
+    expect(messages()).toMatchObject(sends);
+  },
+);
 
 async function openBootstrapThread(codex: Record<string, unknown>) {
   const thread = { ...threadWithHistory("thread-bootstrap", 0), title: "New thread" };

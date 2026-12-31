@@ -108,6 +108,13 @@ export function createBrowserPcmCapture(
         captureSignal.throwIfAborted();
       }
       stream = captured;
+      // Loading a worklet or resuming audio can outlast the press indefinitely.
+      const cancelled = Promise.withResolvers<void>();
+      const abortSetup = () => {
+        cleanupCapture();
+        cancelled.resolve();
+      };
+      captureSignal.addEventListener("abort", abortSetup, { once: true });
       try {
         const onTrackSilenced = () => {
           clearTimeout(muteTimeout);
@@ -133,9 +140,10 @@ export function createBrowserPcmCapture(
           if (track.readyState === "ended") onTrackSilenced();
           else if (track.muted) onTrackMuted();
         }
+        captureSignal.throwIfAborted();
         const context = new AudioContext();
         audioContext = context;
-        await context.audioWorklet.addModule(workletUrl);
+        await Promise.race([context.audioWorklet.addModule(workletUrl), cancelled.promise]);
         captureSignal.throwIfAborted();
         const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
         worklet = node;
@@ -163,7 +171,7 @@ export function createBrowserPcmCapture(
         context.createMediaStreamSource(captured).connect(node);
         // The processor emits silence, keeping the graph active without microphone playback.
         node.connect(context.destination);
-        await context.resume();
+        await Promise.race([context.resume(), cancelled.promise]);
         captureSignal.throwIfAborted();
         // Registered after resume so only a context that later leaves "running" is reported;
         // the identity check skips the "closed" change from our own cleanup.
@@ -174,8 +182,10 @@ export function createBrowserPcmCapture(
           input.onError({ ...messageFromError(error), code: "microphone-failed" });
         });
       } catch (error) {
-        cleanupCapture();
+        if (stream === captured) cleanupCapture();
         throw error;
+      } finally {
+        captureSignal.removeEventListener("abort", abortSetup);
       }
     },
     record: () => {

@@ -67,6 +67,9 @@ export type VoiceRecordingContext = {
 
 export type VoiceInputTarget = {
   readonly attachRecording?: VoiceRecordingHandler | null;
+  readonly keepEmptyRecording?: boolean;
+  /** Once off screen, Escape no longer discards it: that key belongs to what is shown then. */
+  readonly keepOnEscape?: boolean;
   readonly ownerKey: string;
   /** Names the draft in the indicator shown while its editor is off screen. */
   readonly label: string | null;
@@ -259,6 +262,7 @@ export class VoiceInputSession {
     };
     this.controller = new VoiceInputController({
       recorder: platform.recorder,
+      keepEmptyRecording: () => this.target?.keepEmptyRecording === true,
       canStart: () => !this.target?.attachRecording || readRawAudioChoice() === true,
       getRecordingHandler: () => {
         const target = this.target;
@@ -503,7 +507,7 @@ function findSession(key: SessionKey): VoiceInputSession | null {
 }
 
 /** Every holder of a destination shares one session; the last release disposes it. */
-function retainVoiceInputSession(session: VoiceInputSession): () => void {
+export function retainVoiceInputSession(session: VoiceInputSession): () => void {
   sessions.set(session, (sessions.get(session) ?? 0) + 1);
   for (const listener of registryListeners) listener();
   let released = false;
@@ -521,7 +525,7 @@ function retainVoiceInputSession(session: VoiceInputSession): () => void {
   };
 }
 
-function subscribeRegistry(listener: () => void): () => void {
+export function subscribeVoiceInputs(listener: () => void): () => void {
   registryListeners.add(listener);
   return () => registryListeners.delete(listener);
 }
@@ -545,7 +549,9 @@ export function useRetainedVoiceInputSession(input: {
   readonly cloudModel?: CloudSpeechModelId | undefined;
 }) {
   const [rawAudio] = useRawAudioChoice();
-  const recording = useSyncExternalStore(subscribeRegistry, () => activeRecording(input.grantId));
+  const recording = useSyncExternalStore(subscribeVoiceInputs, () =>
+    activeRecording(input.grantId),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retain a recording independently of its destination's connection
   useEffect(() => {
     // An editor replaced in this same commit may have disposed it since the render.
@@ -565,7 +571,7 @@ export function useRetainedVoiceInputSession(input: {
     if (prepared) session.connect(prepared);
     return retainVoiceInputSession(session);
   }, [ready, prepared, environmentId, grantId, cloudProvider, cloudModel]);
-  const destinationSession = useSyncExternalStore(subscribeRegistry, () =>
+  const destinationSession = useSyncExternalStore(subscribeVoiceInputs, () =>
     ready ? findSession({ environmentId, grantId, cloudProvider, cloudModel }) : null,
   );
   return { session: recording ?? destinationSession, destinationSession };
@@ -635,11 +641,13 @@ export function useVoiceOwnerPresented(ownerKey: string | null): boolean {
   );
 }
 
+/** The recording whose editor is off screen and that Escape discards. */
 export function backgroundVoiceInput() {
   for (const session of sessions.keys()) {
     if (
       session.ownerKey !== null &&
       !presentedOwners.has(session.ownerKey) &&
+      session.getSnapshot().target?.keepOnEscape !== true &&
       voiceInputBlocksSubmission(session.state)
     )
       return session;

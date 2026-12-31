@@ -30,6 +30,12 @@ type SpeechActions = {
   cancel(): void;
 };
 
+type VoiceHold = {
+  press(): symbol | null;
+  release(press: symbol): void;
+  cancel(press: symbol): void;
+};
+
 export type DictationKeyHandlers = {
   keydown(event: KeyboardEvent): void;
   keyup(event: KeyboardEvent): void;
@@ -51,6 +57,10 @@ type ShortcutInput = {
   ownsFocus?: () => boolean;
   /** Receives handlers that replay keys an outside editor relayed, as if typed here. */
   subscribeKeys?: (handlers: DictationKeyHandlers) => () => void;
+  /** Escape with no recording to discard; true when it was used, such as to stop a reading. */
+  escape?: () => boolean;
+  /** While set, the chord holds to speak in voice mode instead of dictating into the draft. */
+  voice?: VoiceHold | null;
 };
 
 // Several editors can bind the chord; the busy one, then the focused one, then the untargeted one wins.
@@ -137,6 +147,8 @@ type HoldPress = {
   mode: "auto" | "hold" | "toggle";
   starting: Promise<void>;
   recording: ReturnType<SpeechActions["bindRecording"]>;
+  /** Leaving the window drops the hold instead of finishing it. */
+  cancelsOnBlur?: boolean;
 };
 
 // The held chord outlives the editor that started it: switching threads can unmount that editor.
@@ -156,7 +168,7 @@ function releaseHold(event: KeyboardEvent | null) {
     });
   }
 }
-const releaseHoldOnBlur = () => releaseHold(null);
+const releaseHoldOnBlur = () => (held?.cancelsOnBlur ? cancelHold() : releaseHold(null));
 
 function endHold() {
   held?.view.removeEventListener("keyup", releaseHold, true);
@@ -197,6 +209,13 @@ export function useDictationShortcut(input: ShortcutInput) {
     targetsByWindow.set(view, targets);
     targets.set(id.current, () => current.current);
 
+    const chordHold = (event: KeyboardEvent) => ({
+      view,
+      generation: holdGeneration,
+      code: event.code || event.key,
+      modifiers: ["Alt", "Control", "Meta", "Shift"].filter((key) => event.getModifierState(key)),
+      startedAt: performance.now(),
+    });
     const onKeyDown = (event: KeyboardEvent) => {
       if (!ownsShortcut(targets, id.current, view)) return;
       if (event.isComposing || event.keyCode === 229) return;
@@ -218,7 +237,13 @@ export function useDictationShortcut(input: ShortcutInput) {
             ? speech
             : backgroundVoiceInput();
         // A retrying take can run for minutes, so only its own button gives it up.
-        if (!recording || recording.state.retrying) return;
+        if (!recording) {
+          if (!current.current.escape?.()) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        if (recording.state.retrying) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         recording.cancel();
@@ -240,6 +265,27 @@ export function useDictationShortcut(input: ShortcutInput) {
       });
       if (command !== "composer.dictation") return;
       const canStart = speech.state.phase === "idle" || speech.state.phase === "error";
+      const { voice } = current.current;
+      if (voice && canStart) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        endHold();
+        holdGeneration += 1;
+        const press = voice.press();
+        if (press === null) return;
+        beginHold({
+          ...chordHold(event),
+          mode: "hold",
+          starting: Promise.resolve(),
+          recording: {
+            stop: async () => voice.release(press),
+            cancel: () => voice.cancel(press),
+          },
+          cancelsOnBlur: true,
+        });
+        return;
+      }
       if (canStart && (!speech.available || disabled)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -252,11 +298,7 @@ export function useDictationShortcut(input: ShortcutInput) {
         return;
       }
       beginHold({
-        view,
-        generation: holdGeneration,
-        code: event.code || event.key,
-        modifiers: ["Alt", "Control", "Meta", "Shift"].filter((key) => event.getModifierState(key)),
-        startedAt: performance.now(),
+        ...chordHold(event),
         mode,
         starting: speech.start(),
         recording: speech.bindRecording(),

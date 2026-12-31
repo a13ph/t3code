@@ -199,3 +199,40 @@ it("stays quiet when its own cleanup closes the audio context", async () => {
   microphone.context.dispatchEvent(new Event("statechange"));
   expect(microphone.onError).not.toHaveBeenCalled();
 });
+
+it("releases microphone access immediately when setup is cancelled during worklet loading", async () => {
+  const track = Object.assign(new EventTarget(), { stop: vi.fn(), readyState: "live" });
+  using _microphone = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockResolvedValue({ getTracks: () => [track] } as unknown as MediaStream);
+  const loading = Promise.withResolvers<void>();
+  const loaded = Promise.withResolvers<void>();
+  using _context = stubGlobal(
+    "AudioContext",
+    class {
+      audioWorklet = {
+        addModule() {
+          loading.resolve();
+          return loaded.promise;
+        },
+      };
+      close = async () => {};
+    },
+  );
+  const capture = createBrowserPcmCapture(
+    { getMicrophoneId: () => "", onLevel: vi.fn(), onError: vi.fn() },
+    async () => ({ locale: "en", transcribe: async () => "" }),
+  );
+  const abort = new AbortController();
+  const preparing = capture.recorder.prepareToRecordAsync(abort.signal);
+  await loading.promise;
+  expect(track.stop).not.toHaveBeenCalled();
+  abort.abort();
+  try {
+    expect(track.stop).toHaveBeenCalledOnce();
+  } finally {
+    loaded.resolve();
+    await expect(preparing).rejects.toBe(abort.signal.reason);
+  }
+  expect(track.stop).toHaveBeenCalledOnce();
+});
