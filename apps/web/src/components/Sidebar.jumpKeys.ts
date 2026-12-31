@@ -10,16 +10,16 @@ export function isThreadQueueJumpCommand(
 
 /**
  * The digit each of the first nine rows shows when jump numbers are always
- * on. A row gets one only while its jump command has a shortcut, so the
- * digit never promises a key that does nothing.
+ * on. Only a shortcut bound to a digit gets a number.
  */
 export function buildThreadJumpNumbers(
   orderedThreadKeys: readonly string[],
   jumpLabelByKey: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, string> {
   const numbers = new Map<string, string>();
-  for (const [index, threadKey] of orderedThreadKeys.slice(0, 9).entries()) {
-    if (jumpLabelByKey.has(threadKey)) numbers.set(threadKey, String(index + 1));
+  for (const threadKey of orderedThreadKeys.slice(0, 9)) {
+    const digit = /(?:^|[^\p{L}\d])([0-9])$/u.exec(jumpLabelByKey.get(threadKey) ?? "")?.[1];
+    if (digit) numbers.set(threadKey, digit);
   }
   return numbers;
 }
