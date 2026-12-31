@@ -554,17 +554,23 @@ function restoreTranscript(key: string, host: VoiceModeHost): Take | null {
       !("ids" in saved)
     )
       return null;
-    const { ids } = saved;
-    if (
-      ids !== null &&
-      (!ids ||
-        typeof ids !== "object" ||
-        !("messageId" in ids) ||
-        typeof ids.messageId !== "string" ||
-        !("commandId" in ids) ||
-        typeof ids.commandId !== "string")
-    )
-      return null;
+    let ids: Take["ids"] = null;
+    if (saved.ids !== null) {
+      const sent = saved.ids;
+      if (
+        !sent ||
+        typeof sent !== "object" ||
+        !("messageId" in sent) ||
+        typeof sent.messageId !== "string" ||
+        !("commandId" in sent) ||
+        typeof sent.commandId !== "string"
+      )
+        return null;
+      ids = {
+        messageId: MessageId.make(sent.messageId),
+        commandId: CommandId.make(sent.commandId),
+      };
+    }
     return {
       host,
       draft: VoiceDraft.recover(saved.text),
@@ -575,10 +581,7 @@ function restoreTranscript(key: string, host: VoiceModeHost): Take | null {
       heldBack: "recovered",
       refusal: null,
       waits: false,
-      ids: ids && {
-        messageId: MessageId.make(ids.messageId),
-        commandId: CommandId.make(ids.commandId),
-      },
+      ids,
       unconfirmed: ids !== null,
       notice: null,
       unpresent: null,
