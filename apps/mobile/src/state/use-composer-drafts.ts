@@ -583,6 +583,7 @@ const PersistedComposerContextSchema = Schema.Struct({
 
 const ComposerDraftSchema = Schema.Struct({
   text: Schema.String,
+  answerLinks: Schema.optionalKey(Schema.Unknown),
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   importedShareIds: Schema.optional(Schema.Array(Schema.String)),
@@ -593,6 +594,16 @@ const ComposerDraftSchema = Schema.Struct({
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
 });
+
+// The old outbox cannot deliver an answer on behalf of another thread.
+// Preserve these entries with their owner until a capable client returns.
+const HeldAnswerSchema = Schema.Struct({
+  ...QueuedThreadMessageSchema.fields,
+  schemaVersion: Schema.Literal(5),
+  answers: Schema.optionalKey(Schema.Unknown),
+  answerTo: Schema.optionalKey(Schema.String),
+});
+const encodeHeldAnswer = Schema.encodeSync(HeldAnswerSchema);
 
 const PersistedComposerDraftsSchema = Schema.Struct({
   schemaVersion: Schema.Literal(COMPOSER_DRAFTS_SCHEMA_VERSION),
@@ -610,7 +621,7 @@ const PersistedComposerDraftsSchema = Schema.Struct({
       Schema.String,
       Schema.Struct({
         drafts: Schema.Record(Schema.String, ComposerDraftSchema),
-        queuedMessages: Schema.Array(QueuedThreadMessageSchema),
+        queuedMessages: Schema.Array(Schema.Union([QueuedThreadMessageSchema, HeldAnswerSchema])),
       }),
     ),
   ),
@@ -656,7 +667,7 @@ export const modelOptionMemoryAtom = Atom.make<ModelOptionMemoryState>({}).pipe(
 
 interface SignedOutDrafts {
   readonly drafts: Record<string, ComposerDraft>;
-  readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
+  readonly queuedMessages: ReadonlyArray<QueuedThreadMessage | typeof HeldAnswerSchema.Type>;
 }
 
 interface ComposerCloudDraftState {
@@ -868,7 +879,9 @@ export function decodePersistedComposerState(value: unknown): {
                 migrateLegacyNewTaskDraft(key, draft, now),
               ),
             ),
-            queuedMessages: saved.queuedMessages.map(decodeQueuedThreadMessage),
+            queuedMessages: saved.queuedMessages.map((message) =>
+              message.schemaVersion === 5 ? message : decodeQueuedThreadMessage(message),
+            ),
           },
         ]),
       ),
@@ -938,7 +951,11 @@ async function writePersistedComposerState(
                 id,
                 {
                   drafts: saved.drafts,
-                  queuedMessages: saved.queuedMessages.map(encodeQueuedThreadMessage),
+                  queuedMessages: saved.queuedMessages.map((message) =>
+                    "schemaVersion" in message
+                      ? encodeHeldAnswer(message)
+                      : encodeQueuedThreadMessage(message),
+                  ),
                 },
               ]),
             ),
@@ -1353,6 +1370,7 @@ export async function removeDeliveredCloudQueuedMessage(
     );
     if (
       !archived ||
+      "schemaVersion" in archived ||
       archived.commandId !== message.commandId ||
       archived.threadId !== message.threadId ||
       archived.text !== message.text ||
@@ -1425,6 +1443,7 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
     if (!(await threadOutboxManager.load()))
       throw new Error((await getMessages())(msg("Could not restore queued messages.")));
     for (const message of saved.queuedMessages) {
+      if ("schemaVersion" in message) continue;
       const alreadyQueued = Object.values(
         appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
       )
@@ -1465,7 +1484,9 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
     });
   }
   const signedOut = { ...cloud.signedOut };
-  delete signedOut[accountId];
+  const held = saved?.queuedMessages.filter((message) => "schemaVersion" in message);
+  if (held?.length) signedOut[accountId] = { drafts: {}, queuedMessages: held };
+  else delete signedOut[accountId];
   appAtomRegistry.set(composerCloudDraftsAtom, { accountId, signedOut });
   schedulePersistComposerState();
   await flushComposerDrafts();

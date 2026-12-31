@@ -351,6 +351,57 @@ function modelReconciliationHarness(
 }
 
 describe("mobile composer drafts", () => {
+  it("holds newer queued answers through account restore without blocking other drafts", async () => {
+    const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    const enqueue = vi.spyOn(threadOutboxManager, "enqueue").mockResolvedValue();
+    onTestFinished(() => {
+      load.mockRestore();
+      enqueue.mockRestore();
+    });
+    const queued = {
+      schemaVersion: 5,
+      environmentId: "env",
+      threadId: "source",
+      messageId: "one",
+      commandId: "send",
+      text: "quoted answer",
+      attachments: [],
+      createdAt: new Date(0).toISOString(),
+    };
+    const pending = [
+      {
+        ...queued,
+        answers: [
+          {
+            ...queued,
+            threadId: "target",
+            threadTitle: "Target",
+            messageId: "child",
+            commandId: "other",
+          },
+        ],
+      },
+      { ...queued, messageId: "two", answerTo: "Target" },
+      { ...queued, messageId: "three" },
+    ];
+    const quote = { text: "quoted words", attachments: [], answerLinks: ["choice"] };
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: { ordinary: quote },
+      signedOutDrafts: { account: { drafts: { saved: quote }, queuedMessages: pending } },
+    });
+    resetComposerDraftsLoadState();
+    await waitForComposerDraftsLoaded();
+    expect(getComposerDraftSnapshot("ordinary").text).toBe(quote.text);
+    await restoreCloudComposerDrafts("account");
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(getComposerDraftSnapshot("saved").text).toBe(quote.text);
+    const persisted = JSON.parse(composerDraftFileMocks.getDocument());
+    expect(persisted.signedOutDrafts.account.queuedMessages).toEqual(pending);
+    expect(persisted.drafts.ordinary).toMatchObject(quote);
+    expect(persisted.drafts.saved).toMatchObject(quote);
+  });
+
   it.each([false])(
     "restores visible file chips from legacy drafts (archived: %s)",
     async (archived) => {
