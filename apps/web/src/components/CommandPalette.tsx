@@ -964,7 +964,9 @@ function OpenCommandPaletteDialog(props: {
     ? scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id))
     : null;
   const voiceWindow = useOwnerWindow();
-  const voiceModeView = useSyncExternalStore(subscribeVoiceMode, () => getVoiceModeView(voiceWindow));
+  const voiceModeView = useSyncExternalStore(subscribeVoiceMode, () =>
+    getVoiceModeView(voiceWindow),
+  );
   const voiceModeAvailable = useSyncExternalStore(subscribeVoiceMode, () =>
     voiceModeHostAvailable(
       activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
