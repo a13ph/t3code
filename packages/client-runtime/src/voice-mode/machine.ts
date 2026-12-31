@@ -99,7 +99,7 @@ export type VoiceModeState =
   | (Context & {
       readonly phase: "paused";
       readonly reason: VoiceModePauseReason;
-      readonly runId: string;
+      readonly runId: string | null;
     });
 
 export type VoiceModeEvent =
@@ -243,6 +243,17 @@ function newActiveRun(previous: VoiceModeTurn, next: VoiceModeTurn): string | nu
 function onTurn(state: OnState, turn: VoiceModeTurn, at: number): VoiceModeTransition {
   const previous = state.turn;
   const context = { ...contextOf(state), turn };
+  if (turn.request) {
+    return {
+      state: { ...context, phase: "paused", reason: turn.request, runId: turn.runId ?? previous.runId },
+      effects:
+        state.phase === "listening"
+          ? [{ type: "cancel-listening" }]
+          : state.phase === "speaking"
+            ? [{ type: "stop-speaking" }]
+            : [],
+    };
+  }
   const started = newActiveRun(previous, turn);
   switch (state.phase) {
     case "listening":
@@ -261,10 +272,10 @@ function onTurn(state: OnState, turn: VoiceModeTurn, at: number): VoiceModeTrans
       return followRun(context, turn.runId ?? state.runId, at);
     case "paused":
       if (started) return followRun(context, started, at);
-      if (state.reason === "approval" || state.reason === "input")
-        return turn.request === null
-          ? followRun(context, turn.runId ?? state.runId, at)
-          : stay({ ...state, turn, reason: turn.request });
+      if (state.reason === "approval" || state.reason === "input") {
+        const runId = turn.runId ?? state.runId;
+        return runId === null ? listen(context, at) : followRun(context, runId, at);
+      }
       return stay({ ...state, turn });
     case "speaking":
       return started
@@ -366,6 +377,9 @@ export function transitionVoiceMode(
       attempt: 0,
       noVoiceNoticeShown: false,
     };
+    if (event.turn.request && event.turn.runId === null) {
+      return stay({ ...context, phase: "paused", reason: event.turn.request, runId: null });
+    }
     // A reading or a recording begun by hand would otherwise run into the loop's own.
     return event.turn.runId !== null && (isActive(event.turn) || event.turn.request !== null)
       ? withEffectsFirst(
