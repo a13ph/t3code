@@ -35,7 +35,8 @@ export interface QuickAnswerMarker {
 /** A list item, a heading, a paragraph, a table row or header cell, or a code block. */
 export function findQuickAnswerItem(target: Element, clientY: number): HTMLElement | null {
   const source = target.closest<HTMLElement>(SOURCE_SELECTOR);
-  if (!source) return null;
+  // Another agent's message can be cited, but it asks the user nothing to answer.
+  if (!source || source.closest('[data-user-message-attribution="agent"]')) return null;
   // The gutter beside a marker belongs to the list, not to its item.
   const item = target.matches("ul, ol")
     ? [...target.children].find((child) => {
