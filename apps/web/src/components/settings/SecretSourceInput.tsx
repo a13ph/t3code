@@ -50,6 +50,10 @@ export function useSecretSources(environmentId: EnvironmentId): ReadonlyArray<Se
     .map(([id, config]) => ({ id, kind: config.kind, label: config.label }));
 }
 
+/** A provider that is gone or of another kind shows the plain key. */
+const sourceIcon = (kind: string | undefined) =>
+  kind === "one_password" ? OnePasswordIcon : KeyRoundIcon;
+
 function SourceIcon(props: { readonly icon: ComponentType<{ readonly className?: string }> }) {
   return <props.icon className="size-3.5 shrink-0" />;
 }
@@ -69,18 +73,23 @@ function SourceLabel(props: {
 /** Picks Value (`null`) or one of `sources`; a `value` no longer among them stays listed. */
 export function SecretSourceSelect(props: {
   readonly value: SecretProviderId | null;
-  readonly sources: ReadonlyArray<Pick<SecretSource, "id" | "label">>;
+  readonly sources: ReadonlyArray<{
+    readonly id: SecretProviderId;
+    readonly label: string;
+    readonly kind: string;
+  }>;
   readonly label: string;
   readonly disabled?: boolean;
   readonly onValueChange: (provider: SecretProviderId | null) => void;
 }) {
   const gt = useGT();
   const { value, sources } = props;
-  const known = value === null || sources.some((source) => source.id === value);
+  const selected = sources.find((source) => source.id === value);
+  const known = value === null || selected !== undefined;
   const title =
     value === null
       ? gt({ context: "secret source: a value typed in directly" })`Value`
-      : (sources.find((source) => source.id === value)?.label ?? value);
+      : (selected?.label ?? value);
   return (
     <Select
       value={value ?? STORED_VALUE}
@@ -98,7 +107,7 @@ export function SecretSourceSelect(props: {
         title={title}
       >
         <SelectValue>
-          <SourceIcon icon={value === null ? TypeIcon : known ? OnePasswordIcon : KeyRoundIcon} />
+          <SourceIcon icon={value === null ? TypeIcon : sourceIcon(selected?.kind)} />
         </SelectValue>
       </SelectTrigger>
       <SelectPopup align="start" alignItemWithTrigger={false}>
@@ -110,7 +119,7 @@ export function SecretSourceSelect(props: {
         </SelectItem>
         {sources.map((source) => (
           <SelectItem key={source.id} value={source.id}>
-            <SourceLabel icon={OnePasswordIcon} label={source.label} />
+            <SourceLabel icon={sourceIcon(source.kind)} label={source.label} />
           </SelectItem>
         ))}
         {known ? null : (
