@@ -16,6 +16,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import {
   draftFromSecretProvider,
   secretProviderFromDraft,
@@ -50,6 +51,7 @@ export function SecretProviderDialog({
     messages,
   );
   const issues = Result.isFailure(result) ? result.failure : {};
+  const keepassxc = draft.kind === "keepassxc";
   const nameError = submitted ? issues.name : undefined;
   const accountError = submitted ? issues.account : undefined;
 
@@ -71,13 +73,20 @@ export function SecretProviderDialog({
       <DialogPopup className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {existing ? gt`Edit ${{ label: existing.config.label }}` : gt`Add a 1Password provider`}
+            {existing ? gt`Edit ${{ label: existing.config.label }}` : gt`Add a secret provider`}
           </DialogTitle>
           <DialogDescription>
-            <T>
-              Provider variables on <Var>{environmentLabel}</Var> can read values from it by name.
-              Values are read with the op CLI on that server when a provider starts.
-            </T>
+            {keepassxc ? (
+              <T>
+                Provider variables on <Var>{environmentLabel}</Var> can read passwords from the
+                KeePassXC unlocked on that server, through Secret Service. Linux only.
+              </T>
+            ) : (
+              <T>
+                Provider variables on <Var>{environmentLabel}</Var> can read values from it by name.
+                Values are read with the op CLI on that server when a provider starts.
+              </T>
+            )}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -89,6 +98,27 @@ export function SecretProviderDialog({
               save();
             }}
           >
+            {existing ? null : (
+              <div className="grid gap-1.5">
+                <Label htmlFor="secret-provider-kind">
+                  <T>Type</T>
+                </Label>
+                <Select
+                  value={draft.kind ?? "one_password"}
+                  onValueChange={(next) => {
+                    if (next !== null) update({ kind: next });
+                  }}
+                >
+                  <SelectTrigger id="secret-provider-kind">
+                    <SelectValue>{keepassxc ? "KeePassXC" : "1Password"}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="one_password">1Password</SelectItem>
+                    <SelectItem value="keepassxc">KeePassXC</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            )}
             <div className="grid gap-1.5">
               <Label htmlFor="secret-provider-name">
                 <T>Name</T>
@@ -115,7 +145,7 @@ export function SecretProviderDialog({
                 </p>
               ) : null}
             </div>
-            <div className="grid gap-1.5">
+            <div className="grid gap-1.5" hidden={keepassxc}>
               <Label htmlFor="secret-provider-account">
                 <T>Account</T>
               </Label>

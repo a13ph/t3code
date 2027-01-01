@@ -4,6 +4,17 @@ Keep credentials in 1Password instead of storing raw values in T3 Code, and let 
 
 > Note: **Settings → Secrets** is in preview and may not appear in every build. In-thread secret request cards from agents work everywhere.
 
+## Connect KeePassXC
+
+For a Linux server running the KeePassXC you unlock.
+
+1. Install `secret-tool` (package `libsecret`) on the server.
+2. In KeePassXC's settings, turn on **Secret Service Integration**, then in the database's settings expose one group. Put only the entries T3 Code needs in it.
+3. In T3 Code, open the **Secrets** settings, press **Add provider**, choose **KeePassXC** and enter a name.
+4. Choose that provider in a credential field and enter `keepassxc://group/title`, counted from the exposed group. An entry directly in it is `keepassxc://title`.
+
+Only the password is read. A locked database reads as unavailable: unlock it, then refresh the provider. Any program running as your user, agents included, can read the exposed group.
+
 ## Connect 1Password
 
 Install and sign in to the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) on the **T3 Code server machine**. On headless or remote servers, use a [1Password service account](./secrets-1password-service-account.md) or [1Password Connect](./secrets-1password-connect.md) so `op` doesn't wait for desktop approval.
