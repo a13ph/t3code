@@ -410,7 +410,10 @@ export function QuickAnswerMarks({
         open.swiped && "invisible",
       )}
       style={{ ...box, left: box.left - open.host.left, top: box.top - open.host.top }}
-      onPointerDown={(event) => event.preventDefault()}
+      // The middle button starts a gesture on the item under the marks.
+      onPointerDown={(event) => {
+        if (event.button !== 1) event.preventDefault();
+      }}
       onPointerMove={(event) => {
         if (event.buttons !== 0) setAim(markOf(event.target));
       }}

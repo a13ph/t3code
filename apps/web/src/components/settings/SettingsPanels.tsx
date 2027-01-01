@@ -611,8 +611,14 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.citeOnSelection !== DEFAULT_UNIFIED_SETTINGS.citeOnSelection
       ? [gt`Cite on selection`]
       : []),
+    ...(settings.keepSelectionAfterCite !== DEFAULT_UNIFIED_SETTINGS.keepSelectionAfterCite
+      ? [gt`Keep text selected`]
+      : []),
     ...(!Equal.equals(settings.highlighter, DEFAULT_UNIFIED_SETTINGS.highlighter)
       ? [gt`Highlighter`]
+      : []),
+    ...(!Equal.equals(settings.mouseGestures, DEFAULT_UNIFIED_SETTINGS.mouseGestures)
+      ? [gt`Mouse gestures`]
       : []),
     ...(settings.sendShortcut !== DEFAULT_UNIFIED_SETTINGS.sendShortcut ? [gt`Send shortcut`] : []),
     ...(resizeImageAttachments !== DEFAULT_RESIZE_IMAGE_ATTACHMENTS
@@ -763,7 +769,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       showSkillsInSlashMenu: DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu,
       composerRichTextEnabled: DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled,
       citeOnSelection: DEFAULT_UNIFIED_SETTINGS.citeOnSelection,
+      keepSelectionAfterCite: DEFAULT_UNIFIED_SETTINGS.keepSelectionAfterCite,
       highlighter: DEFAULT_UNIFIED_SETTINGS.highlighter,
+      mouseGestures: DEFAULT_UNIFIED_SETTINGS.mouseGestures,
       sendShortcut: DEFAULT_UNIFIED_SETTINGS.sendShortcut,
       followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
       sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
@@ -1401,7 +1409,8 @@ export function ChatSettingsPanel() {
           description={
             <T>
               Selecting assistant text with the mouse cites it and opens its comment. Selecting more
-              text keeps a commented citation and drops an empty one.
+              text keeps a commented citation and drops an empty one. Let go with Shift or Alt held
+              to only select.
             </T>
           }
           resetAction={
@@ -1419,6 +1428,31 @@ export function ChatSettingsPanel() {
               checked={settings.citeOnSelection}
               onCheckedChange={(checked) => updateSettings({ citeOnSelection: Boolean(checked) })}
               aria-label={gt`Cite on selection`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("keep-selection-after-cite")}
+          description={gt`Text you cited from a selection is selected again once its comment closes, ready to copy.`}
+          resetAction={
+            settings.keepSelectionAfterCite !== DEFAULT_UNIFIED_SETTINGS.keepSelectionAfterCite ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset keep text selected to default`}
+                onClick={() =>
+                  updateSettings({
+                    keepSelectionAfterCite: DEFAULT_UNIFIED_SETTINGS.keepSelectionAfterCite,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.keepSelectionAfterCite}
+              onCheckedChange={(checked) =>
+                updateSettings({ keepSelectionAfterCite: Boolean(checked) })
+              }
+              aria-label={gt`Keep text selected`}
             />
           }
         />

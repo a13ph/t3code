@@ -27,6 +27,7 @@ export type SettingsPath =
   | "/settings/diffs"
   | "/settings/highlighter"
   | "/settings/keybindings"
+  | "/settings/mouse-gestures"
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/tools"
@@ -111,6 +112,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diffs": msg("Diffs & pull requests"),
   "/settings/highlighter": msg("Highlighter"),
   "/settings/keybindings": msg("Keybindings"),
+  "/settings/mouse-gestures": msg("Mouse gestures"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
   "/settings/threads": msg("Threads"),
@@ -155,6 +157,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/highlighter",
       "/settings/diffs",
       "/settings/keybindings",
+      "/settings/mouse-gestures",
       "/settings/voice",
       "/settings/snap-shot",
     ],
@@ -1013,6 +1016,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("quote citation select highlight assistant text comment automatic instant")],
   },
   {
+    id: "keep-selection-after-cite",
+    title: msg("Keep text selected"),
+    to: "/settings/chat",
+    searchTerms: [msg("quote citation selection copy after comment closes")],
+  },
+  {
     id: "highlighter-size",
     title: msg("Button size"),
     to: "/settings/highlighter",
@@ -1322,6 +1331,48 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("keyboard shortcuts hotkeys commands bindings json")],
   },
   ...KEYBINDING_SEARCH_ITEMS,
+  {
+    id: "mouse-gestures",
+    title: msg("Use mouse gestures"),
+    to: "/settings/mouse-gestures",
+    searchTerms: [msg("middle click button wheel drag direction quick cite")],
+  },
+  {
+    id: "mouse-gesture-distance",
+    title: msg("Drag distance"),
+    to: "/settings/mouse-gestures",
+    searchTerms: [msg("mouse gesture sensitivity threshold pixels")],
+  },
+  {
+    id: "mouse-gesture-click",
+    title: msg("Middle click"),
+    to: "/settings/mouse-gestures",
+    searchTerms: [msg("mouse gesture button quote citation answer action")],
+  },
+  {
+    id: "mouse-gesture-up",
+    title: msg("Middle drag up"),
+    to: "/settings/mouse-gestures",
+    searchTerms: [msg("mouse gesture button quote citation answer action")],
+  },
+  {
+    id: "mouse-gesture-down",
+    title: msg("Middle drag down"),
+    to: "/settings/mouse-gestures",
+    searchTerms: [msg("mouse gesture button quote citation answer action")],
+  },
+  {
+    id: "mouse-gesture-left",
+    title: msg("Middle drag left"),
+    to: "/settings/mouse-gestures",
+    searchTerms: [msg("mouse gesture button quote citation answer action")],
+  },
+  {
+    id: "mouse-gesture-right",
+    title: msg("Middle drag right"),
+    to: "/settings/mouse-gestures",
+    searchTerms: [msg("mouse gesture button quote citation answer action")],
+  },
   {
     id: "snap-shot-enabled",
     title: msg("SnapShots"),
@@ -1862,6 +1913,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/highlighter": null,
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
+  "/settings/mouse-gestures": null,
   "/settings/providers": null,
   "/settings/threads": null,
   "/settings/browser": null,
