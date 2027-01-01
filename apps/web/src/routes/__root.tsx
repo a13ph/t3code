@@ -41,6 +41,7 @@ import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkC
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
 import { isShellLessPage } from "../components/sidebar/mainAppLocation";
+import { AnswerOutboxNotices } from "../components/AnswerOutboxNotices";
 import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoordinator";
 import { DesktopHostRequestNotice } from "../components/cloud/HostRequests";
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
@@ -223,6 +224,7 @@ function RootRouteBranch() {
       <GuestShareDialogHost />
       <ThreadHandoffDialogHost />
       <ThreadWorkspaceDialogHost />
+      <AnswerOutboxNotices />
       <ProjectCloneToastCoordinator />
       <ConnectDeviceApprovalCoordinator />
       {isElectron ? <DesktopHostRequestNotice /> : null}

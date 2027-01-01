@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildComposerPromptHistoryEntries,
   recallableComposerPrompt,
+  recallComposerMessage,
   stepComposerPromptHistory,
   type ComposerPromptHistoryPosition,
 } from "./composerPromptHistory";
@@ -88,6 +89,15 @@ describe("buildComposerPromptHistoryEntries", () => {
       { id: "m4", role: "user", text: "from server", createdBy: "agent", creationSource: "server" },
     ]);
     expect(typed.map((entry) => entry.id)).toEqual(["m1"]);
+  });
+});
+
+describe("recallComposerMessage", () => {
+  it("brings an answer back without the note, switched off for the thread it went to", () => {
+    const quote =
+      "[Assistant quote](t3-citation://v1/env/thread/reply?text=May+I%3F&start=0&end=6&prefix=&suffix=&comment=yes";
+    const sent = `${quote})\n\nT3 Code also sends this answer to [Parser](t3-thread://v2/env/parser).`;
+    expect(recallComposerMessage({ text: sent }).prompt.trimEnd()).toBe(`${quote}&routes=%7B%7D)`);
   });
 });
 

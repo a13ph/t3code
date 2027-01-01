@@ -67,6 +67,9 @@ it("finds the last citation of the same passage, whatever its comment", () => {
   const text = `${cite("+")} and ${cite("why?")} and ${cite("-", { ...item, start: 5 })}`;
   expect(findCitationOf(text, { ...item, comment: "other" })?.citation.comment).toBe("why?");
   expect(findCitationOf(text, { ...item, start: 9 })).toBeNull();
+  const chosen = { ...item, answerRoutes: { thread: false } };
+  expect(findCitationOf(cite("+", chosen), item)?.citation.comment).toBe("+");
+  expect(quickAnswerEdit(cite("+", chosen), item, "no")?.text).toBe(cite("-", chosen));
 });
 
 it("finds the number a section opens with", () => {

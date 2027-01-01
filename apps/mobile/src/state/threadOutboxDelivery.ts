@@ -1,6 +1,8 @@
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { trimMessageText } from "@t3tools/shared/model";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
+import { withAnswersNote } from "@t3tools/client-runtime/answer-routing";
+import { withoutAnswerRouteChoices } from "@t3tools/shared/assistantCitations";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Dialog from "../components/ui/Dialog";
 import {
@@ -68,6 +70,7 @@ import {
   threadOutboxRevision,
   updateThreadOutboxMessage,
 } from "./thread-outbox";
+import { alertAnswerNotSent, enqueueRoutedAnswer } from "./routed-answers";
 import { removeThreadOutboxMessage } from "./thread-outbox-removal";
 import {
   isQueuedThreadCreationSendable,
@@ -230,6 +233,7 @@ class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageErr
       "flush-drafts",
       "remove-recovered",
       "remove-restored",
+      "queue-answers",
     ]),
     messageId: Schema.String,
     cause: Schema.Defect(),
@@ -583,6 +587,9 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           message: queuedMessage,
           reason: message,
         });
+      }
+      if (queuedMessage.answerTo !== undefined) {
+        alertAnswerNotSent(queuedMessage.answerTo, queuedMessage.text, message, m);
       }
       return "restored" as const;
     }).pipe(
@@ -1043,7 +1050,13 @@ export function createThreadOutboxDelivery(): {
           messageId: queuedMessage.messageId,
           role: "user",
           ...serializeComposerMessageForServer(
-            queuedMessage.text,
+            withAnswersNote(
+              withoutAnswerRouteChoices(queuedMessage.text),
+              (queuedMessage.answers ?? []).map(({ environmentId, threadId, threadTitle }) => ({
+                ref: { environmentId, threadId },
+                title: threadTitle,
+              })),
+            ),
             uploadedComposerContext(
               queuedMessage.context,
               queuedMessage.attachments,
@@ -1072,6 +1085,21 @@ export function createThreadOutboxDelivery(): {
     }
     if (failure?.action === "restore") {
       return yield* restoreQueuedMessage(persistedMessage, failure.message);
+    }
+    const { answers } = persistedMessage;
+    if (answers !== undefined) {
+      const saved = yield* storage("queue-answers", persistedMessage.messageId, () =>
+        Promise.all(answers.map(enqueueRoutedAnswer)),
+      ).pipe(
+        Effect.as(true),
+        Effect.catch((error) =>
+          Effect.logWarning("[thread-outbox] could not queue routed answers", error.cause).pipe(
+            Effect.as(false),
+          ),
+        ),
+      );
+      // The retry repeats this message's command, which the server answers from its receipt.
+      if (!saved) return yield* retryDelivery;
     }
     acknowledgedExistingThreadMessageIds.add(persistedMessage.messageId);
     const outcome = yield* completeQueuedMessageDelivery(
@@ -1235,9 +1263,9 @@ export function createThreadOutboxDelivery(): {
           commandId: queuedMessage.commandId,
           messageId: queuedMessage.messageId,
           createdAt: queuedMessage.createdAt,
-          titleText: queuedMessage.text,
+          titleText: withoutAnswerRouteChoices(queuedMessage.text),
           ...serializeComposerMessageForServer(
-            trimMessageText(queuedMessage.text),
+            trimMessageText(withoutAnswerRouteChoices(queuedMessage.text)),
             uploadedComposerContext(
               queuedMessage.context,
               queuedMessage.attachments,
@@ -1492,9 +1520,20 @@ export function createThreadOutboxDelivery(): {
             m(msg("Archived threads can't receive messages. Unarchive the thread to send this.")),
           );
         }
-        return yield* removeQueuedMessage(
-          "[thread-outbox] failed to remove message for a missing thread",
-        );
+        yield* removeQueuedMessage("[thread-outbox] failed to remove message for a missing thread");
+        const { answerTo, answers, text } = nextQueuedMessage;
+        if (answerTo !== undefined) {
+          alertAnswerNotSent(answerTo, text, m(msg("This thread no longer exists.")), m);
+        }
+        for (const answer of answers ?? []) {
+          alertAnswerNotSent(
+            answer.threadTitle,
+            answer.text,
+            m(msg("The thread you wrote it in no longer exists.")),
+            m,
+          );
+        }
+        return;
       }
       if (creation !== undefined) {
         return yield* creationProjectCwd !== null

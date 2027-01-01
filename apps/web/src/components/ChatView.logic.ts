@@ -22,6 +22,7 @@ import {
   resolvePromptInjectedEffort,
   trimMessageText,
 } from "@t3tools/shared/model";
+import { withoutAnswerRouteChoices } from "@t3tools/shared/assistantCitations";
 import { getProviderModelCapabilities } from "../providerModels";
 import {
   translatableError,
@@ -1518,7 +1519,7 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
     threadContexts: [...contents.threadContexts],
     environmentContexts: [...contents.environmentContexts],
     replyTo: contents.replyTo,
-    messageText,
+    messageText: withoutAnswerRouteChoices(messageText),
     /** What a failed send puts back in the composer: the reply returns above it, not in the text. */
     draftText: contents.replyTo
       ? removeInlineContextReference(messageText, contents.replyTo.contextId).prompt.trimStart()

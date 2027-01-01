@@ -34,6 +34,7 @@ import {
   AssistantCitationCommentEditor,
   type AssistantCitationCommentEditorHandle,
   type AssistantCitationSpeechTarget,
+  type CitationAnswerRoutes,
 } from "./AssistantCitationCommentEditor";
 import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCommentDismissal";
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
@@ -237,6 +238,7 @@ export function AssistantCitationChip({
     onDiscard?: () => void;
     onSave: (comment: string) => boolean;
     onSaveAndSend?: (comment: string) => boolean;
+    answerRoutes?: CitationAnswerRoutes | undefined;
     onDraftChange?: (comment: string) => void;
     onRestoreFocus?: () => void;
   };
@@ -461,6 +463,7 @@ export function AssistantCitationChip({
                 inputRef={commentInputRef}
                 editorRef={editorRef}
                 speechTarget={commentEditor.speechTarget}
+                answerRoutes={commentEditor.answerRoutes}
                 onVoiceSetupOpenChange={setVoiceSetupOpen}
                 onDraftChange={(comment) => {
                   draftCommentRef.current = comment;
