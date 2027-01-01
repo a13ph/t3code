@@ -18,7 +18,11 @@ export function UsageDailyChart({ days, daily, metric, height }: UsageDailyChart
   const max = chartDays.reduce((peak, day) => Math.max(peak, day.total), 0);
 
   return (
-    <View style={{ height }} className="flex-row items-end gap-px">
+    // A year of one-pixel gaps is wider than a phone and leaves the bars no room.
+    <View
+      style={{ height }}
+      className={chartDays.length > 90 ? "flex-row items-end" : "flex-row items-end gap-px"}
+    >
       {/* Use column-reverse: provider values are bottom-first and Hermes lacks toReversed. */}
       {chartDays.map((day) => (
         <View

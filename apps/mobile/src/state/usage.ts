@@ -1,7 +1,6 @@
 import {
   AuthProvidersManageScope,
   AuthDiagnosticsReadScope,
-  USAGE_CONTRACT_VERSION,
   type EnvironmentId,
   type UsageAccessRequest,
   type UsageProviderKind,
@@ -9,6 +8,7 @@ import {
   type UsageSummaryInput,
 } from "@t3tools/contracts";
 import {
+  planUsageInput,
   refreshUsage,
   usageSummaryInput,
   withoutUsageProviders,
@@ -17,7 +17,8 @@ import {
   resolveUsageAccess,
   unansweredUsageAccessRequests,
 } from "@t3tools/client-runtime/state/usage-access";
-import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/shared/usageMerge";
+import { awaitsPlanUsage, mergeAnsweredUsage } from "@t3tools/client-runtime/state/usage-selection";
+import type { MergedUsage } from "@t3tools/shared/usageMerge";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { mSource, msg, useMessages } from "gt-react-native";
 import { use, useCallback, useMemo } from "react";
@@ -39,6 +40,8 @@ export interface EnvironmentUsageStatus {
   readonly accessRequests: readonly UsageAccessRequest[];
   readonly error: string | null;
   readonly summary: UsageSummary | null;
+  /** The answer to `planUsageInput`; for an environment that is off, its last one. */
+  readonly planUsage: UsageSummary | null;
 }
 
 const usageByWindowAtom = Atom.family((windowKey: string) =>
@@ -58,14 +61,27 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         // English: the screen resolves it, and this atom outlives a language switch.
         mSource,
       );
+      const isConnected = presentation.connection.phase === "connected";
+      const plan =
+        access.canReadDiagnostics || !isConnected
+          ? get(
+              // The scope makes each window check the plan's answer for age when it opens.
+              serverEnvironment.usageSummary(
+                { environmentId, input: planUsageInput(input) },
+                windowKey,
+              ),
+            )
+          : null;
+      const planUsage = plan === null ? null : AsyncResult.getOrElse(plan, () => null);
       if (!access.canReadDiagnostics) {
         statuses.push({
           environmentId,
           label: presentation.entry.target.label,
-          isConnected: presentation.connection.phase === "connected",
+          isConnected,
           ...access,
           accessRequests: [],
           summary: null,
+          planUsage,
         });
         continue;
       }
@@ -79,11 +95,12 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         }),
       );
       const summary = AsyncResult.getOrElse(result, () => null);
+      const unpriced = isConnected && awaitsPlanUsage(plan);
       statuses.push({
         environmentId,
         label: presentation.entry.target.label,
-        isPending: result.waiting,
-        isConnected: presentation.connection.phase === "connected",
+        isPending: result.waiting || unpriced,
+        isConnected,
         canReadDiagnostics: true,
         accessRequests:
           (summary?.accessRequests?.length ?? 0) === 0
@@ -94,7 +111,8 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
                 config: get(serverEnvironment.configValueAtom(environmentId)),
               }),
         error: result._tag === "Failure" ? msg("This environment could not report usage.") : null,
-        summary,
+        summary: unpriced ? null : summary,
+        planUsage,
       });
     }
     return statuses;
@@ -112,8 +130,18 @@ const usageEnvironmentsAtom = Atom.make((get): readonly EnvironmentUsageStatus[]
     accessRequests: [],
     error: null,
     summary: null,
+    planUsage: null,
   })),
 ).pipe(Atom.withLabel("mobile-usage:environments"));
+
+const readableIds = (environments: readonly EnvironmentUsageStatus[]) =>
+  environments
+    .filter(
+      (environment) =>
+        environment.canReadDiagnostics &&
+        readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope),
+    )
+    .map(({ environmentId }) => environmentId);
 
 export interface UsageView {
   readonly merged: MergedUsage;
@@ -185,33 +213,17 @@ export function useUsage(
         registry: appAtomRegistry,
         server: serverEnvironment,
         presentations: environmentPresentations,
-
-        environmentIds: selectedEnvironments
-          .filter(
-            (environment) =>
-              environment.canReadDiagnostics &&
-              readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope),
-          )
-          .map(({ environmentId }) => environmentId),
+        environmentIds: readableIds(selectedEnvironments),
+        knownEnvironmentIds: readableIds(environments),
         input: nextInput ?? (JSON.parse(windowKey) as UsageSummaryInput),
       }),
-    [selectedEnvironments, windowKey],
+    [environments, selectedEnvironments, windowKey],
   );
 
-  const merged = useMemo(() => {
-    const answered: EnvironmentUsage[] = selectedEnvironments.flatMap((environment) =>
-      environment.summary === null
-        ? []
-        : [
-            {
-              environmentId: environment.environmentId,
-              label: environment.label,
-              summary: environment.summary,
-            },
-          ],
-    );
-    return mergeUsage(answered, USAGE_CONTRACT_VERSION);
-  }, [selectedEnvironments]);
+  const merged = useMemo(
+    () => mergeAnsweredUsage(selectedEnvironments, environments),
+    [selectedEnvironments, environments],
+  );
 
   const answeredCount = selectedEnvironments.filter(
     (environment) => environment.summary !== null,

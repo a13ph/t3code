@@ -6,6 +6,8 @@ import {
   type UsageProviderKind,
   type UsageSummary,
 } from "@t3tools/contracts";
+import type { AsyncResult } from "effect/reactivity";
+
 import { withoutUsageProviders } from "./usage.ts";
 import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/shared/usageMerge";
 
@@ -21,11 +23,30 @@ export interface EnvironmentUsageStatus {
   readonly isConnected: boolean;
   readonly error: string | null;
   readonly summary: UsageSummary | null;
+  /** The answer to `planUsageInput`; for an environment that is off, its last one. */
+  readonly planUsage: UsageSummary | null;
 }
 
-/** Adds up the environments that answered; `keepBucket` narrows each answer first. */
+/**
+ * No answer to `planUsageInput` yet. Costs shown now would be at API price and drop once it comes,
+ * so a page counts the environment as not reported until then.
+ */
+export function awaitsPlanUsage<E>(plan: AsyncResult.AsyncResult<UsageSummary, E> | null): boolean {
+  return plan?._tag === "Initial" && plan.waiting;
+}
+
+type UsageAnswer = Pick<
+  EnvironmentUsageStatus,
+  "environmentId" | "label" | "isConnected" | "canReadDiagnostics" | "summary" | "planUsage"
+>;
+
+/**
+ * Adds up the environments that answered; `keepBucket` narrows each answer first. `known` are all
+ * environments, picked or not: together they used the subscription's weeks.
+ */
 export function mergeAnsweredUsage(
-  environments: readonly EnvironmentUsageStatus[],
+  environments: readonly UsageAnswer[],
+  known: readonly UsageAnswer[],
   keepBucket?: (bucket: UsageBucket) => boolean,
 ): MergedUsage {
   const answered: EnvironmentUsage[] = environments.flatMap(({ environmentId, label, summary }) =>
@@ -42,7 +63,17 @@ export function mergeAnsweredUsage(
           },
         ],
   );
-  return mergeUsage(answered, USAGE_CONTRACT_VERSION);
+  return mergeUsage(answered, USAGE_CONTRACT_VERSION, {
+    environments: known.flatMap(({ environmentId, label, planUsage }) =>
+      planUsage === null ? [] : [{ environmentId, label, summary: planUsage }],
+    ),
+    // An environment that refuses this session stays out: it would mark every cost for good.
+    incomplete: known.some(
+      (environment) =>
+        environment.planUsage === null &&
+        (environment.canReadDiagnostics || !environment.isConnected),
+    ),
+  });
 }
 
 const NO_HIDDEN_PROVIDERS: ReadonlySet<UsageProviderKind> = new Set();
@@ -62,6 +93,9 @@ export function selectEnvironmentUsage(
     selectedEnvironmentIds,
     hiddenProviders,
     selectedEnvironments,
-    merged: mergeAnsweredUsage(withoutUsageProviders(selectedEnvironments, hiddenProviders)),
+    merged: mergeAnsweredUsage(
+      withoutUsageProviders(selectedEnvironments, hiddenProviders),
+      environments,
+    ),
   };
 }

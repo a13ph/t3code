@@ -40,6 +40,7 @@ export interface UsageChartWindow {
 export function UsageModelDialog({
   model,
   environments,
+  knownEnvironments,
   metric,
   chartWindow,
   onSetPrice,
@@ -47,6 +48,7 @@ export function UsageModelDialog({
 }: {
   readonly model: ModelTotals;
   readonly environments: readonly EnvironmentUsageStatus[];
+  readonly knownEnvironments: readonly EnvironmentUsageStatus[];
   readonly metric: UsageChartMetric;
   readonly chartWindow: UsageChartWindow;
   readonly onSetPrice: () => void;
@@ -56,6 +58,7 @@ export function UsageModelDialog({
   const locale = useLocale();
   const usage = mergeAnsweredUsage(
     environments,
+    knownEnvironments,
     (bucket) => bucket.provider === model.provider && bucket.model === model.model,
   );
   const providers = [model.provider];

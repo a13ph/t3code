@@ -7,13 +7,29 @@ import {
   formatUsd,
   usageSourceMessages as usageSourceMessagesWith,
 } from "./usageFormat.ts";
-import type { CostQuality, UsageContractMismatch } from "./usageMerge.ts";
+import type { CostQuality, PlanCost, UsageContractMismatch } from "./usageMerge.ts";
 
 /** @public */
 export function formatCacheSavings(quality: CostQuality, resolve: M, locale: string): string {
   if (quality.cacheSavingsStatus === "unavailable") return resolve(msg("Unavailable"));
   const amount = formatUsd(quality.cacheSavingsUsd, locale);
   return quality.cacheSavingsStatus === "partial" ? resolve(msg`${{ amount }} (partial)`) : amount;
+}
+
+/** What the cost total is made of, for the line under it. @public */
+export function formatCostBasis(planCost: PlanCost | null, resolve: M, locale: string): string {
+  if (planCost === null) return resolve(msg("API estimate"));
+  const api = formatUsd(planCost.apiCostUsd, locale);
+  const parts = [resolve(msg`share of plan used`), resolve(msg`${{ api }} at API prices`)];
+  if (planCost.estimatedUsd >= 0.01) {
+    const estimated = formatUsd(planCost.estimatedUsd, locale);
+    parts.push(resolve(msg`${{ estimated }} estimated`));
+  }
+  if (planCost.unconvertedUsd >= 0.01) {
+    const unconverted = formatUsd(planCost.unconvertedUsd, locale);
+    parts.push(resolve(msg`${{ unconverted }} at API price, no plan reading`));
+  }
+  return parts.join(" · ");
 }
 
 /** @public */

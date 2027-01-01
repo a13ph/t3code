@@ -25,6 +25,7 @@ import {
 
 import { transportErrorCode, UNTRUSTED_CERTIFICATE_CODES } from "../httpClientErrors.ts";
 import { codexPlanLabel } from "../provider/CodexProvider.ts";
+import { claudeTierPlan } from "./usageQuota.ts";
 import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
 import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
 import {
@@ -130,6 +131,14 @@ const CreditList = Schema.Struct({
   ),
 });
 
+const ClaudeProfile = Schema.Struct({
+  organization: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({ rate_limit_tier: Schema.optional(Schema.NullOr(Schema.String)) }),
+    ),
+  ),
+});
+const decodeClaudeProfile = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeProfile));
 const decodeAuthFiles = Schema.decodeUnknownEffect(AuthFiles);
 const decodeAuthFileModels = Schema.decodeUnknownEffect(AuthFileModels);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -415,9 +424,17 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
           spend: usage.spend,
           extra_usage: usage.extra_usage ?? null,
         };
+        // The usage reply does not name the tier, and so the plan's price.
+        const plan = yield* call("https://api.anthropic.com/api/oauth/profile").pipe(
+          Effect.flatMap(decodeClaudeProfile),
+          Effect.map((profile) => claudeTierPlan(profile.organization?.rate_limit_tier)),
+          Effect.timeoutOption(OPTIONAL_HUB_CALL_TIMEOUT),
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        );
         return {
           ...listedIdentity(account),
-          plan: "Claude Subscription",
+          plan: plan ?? "Claude Subscription",
           usageLimits: claudeUsageResponseToLimits({
             checkedAt,
             response: { rate_limits_available: true, rate_limits: rateLimits },

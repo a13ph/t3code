@@ -1,3 +1,4 @@
+import { ALL_TIME_DAYS } from "@t3tools/shared/usageFormat";
 import { msg } from "gt-react";
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import type { UsageChartMetric } from "./UsageProviderChart";
@@ -15,6 +16,8 @@ export const WINDOW_OPTIONS = [
   { days: 7, label: msg("7 days"), command: "usage.period.week" },
   { days: 30, label: msg("30 days"), command: "usage.period.month" },
   { days: 90, label: msg("90 days"), command: "usage.period.quarter" },
+  { days: 365, label: msg("1 year"), command: "usage.period.year" },
+  { days: ALL_TIME_DAYS, label: msg("All time"), command: "usage.period.all" },
 ] as const;
 
 export function resolveUsageShortcut(

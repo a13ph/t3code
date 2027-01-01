@@ -1250,6 +1250,7 @@ export const Server = {
             server: atoms,
             presentations: connectedPresentations,
             environmentIds: [host.environmentId],
+            knownEnvironmentIds: [host.environmentId],
             input: usage.input,
           }),
         );
@@ -1296,6 +1297,7 @@ export const Server = {
             server: atoms,
             presentations: connectedPresentations,
             environmentIds: [host.environmentId],
+            knownEnvironmentIds: [host.environmentId],
             input,
           });
         const refreshes = [refresh(), refresh()];

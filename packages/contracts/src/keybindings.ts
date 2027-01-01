@@ -147,6 +147,8 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "usage.period.week",
   "usage.period.month",
   "usage.period.quarter",
+  "usage.period.year",
+  "usage.period.all",
   ...MODEL_PICKER_KEYBINDING_COMMANDS,
   ...THREAD_KEYBINDING_COMMANDS,
   ...PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS,

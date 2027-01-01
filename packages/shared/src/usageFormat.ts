@@ -339,6 +339,22 @@ export function formatRelativeHourShort(
   return formatDateTimeShort(hourStart, timeZone, hour12, locale);
 }
 
+export const ALL_TIME_DAYS = 3650;
+
+/** Before any usage, and the same every day, so one saved answer serves the next day too. */
+export const ALL_TIME_SINCE_DAY = UsageDay.make("2000-01-01");
+
+/** The days a chart draws: all time starts at the first day with usage. */
+export function enumerateChartDays(
+  windowDays: number,
+  window: { readonly sinceDay: string; readonly untilDay: string },
+  daily: readonly { readonly day: string }[],
+): readonly string[] {
+  const sinceDay =
+    windowDays === ALL_TIME_DAYS ? (daily[0]?.day ?? window.untilDay) : window.sinceDay;
+  return enumerateDays(sinceDay, window.untilDay);
+}
+
 export function makeWindow(
   days: number,
   now = new Date(),
@@ -383,7 +399,8 @@ export function makeWindow(
     .map((part) => Number.parseInt(part, 10));
   const start = new Date(Date.UTC(year, month - 1, dayOfMonth - (days - 1)));
   return {
-    sinceDay: UsageDay.make(start.toISOString().slice(0, 10)),
+    sinceDay:
+      days === ALL_TIME_DAYS ? ALL_TIME_SINCE_DAY : UsageDay.make(start.toISOString().slice(0, 10)),
     untilDay: UsageDay.make(untilDay),
     timeZone,
     resolution,

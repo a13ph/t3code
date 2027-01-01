@@ -170,6 +170,19 @@ export const UsageAccessRequest = Schema.Struct({
 });
 export type UsageAccessRequest = typeof UsageAccessRequest.Type;
 
+/** One weekly subscription window of one account, as the provider's meter last showed it. */
+export const UsageQuotaWeek = Schema.Struct({
+  provider: UsageProviderKind,
+  /** Opaque and equal across servers for one account. */
+  accountKey: TrimmedNonEmptyString,
+  resetsAt: Schema.String,
+  usedPercent: Schema.Number,
+  monthlyPriceUsd: Schema.Number,
+  /** When the meter last showed it; absent for a week known to be complete. */
+  observedAt: Schema.optional(Schema.String),
+});
+export type UsageQuotaWeek = typeof UsageQuotaWeek.Type;
+
 export const UsageSummary = Schema.Struct({
   contractVersion: Schema.Number,
   readAt: Schema.String,
@@ -184,6 +197,8 @@ export const UsageSummary = Schema.Struct({
   modelFilter: Schema.optional(UsageModelFilter),
   /** Absent from servers that read every provider without asking. */
   accessRequests: Schema.optional(ForwardCompatibleArray(UsageAccessRequest)),
+  /** Every recorded week, whatever window was asked; absent when no weekly meter was ever read. */
+  quotaWeeks: Schema.optional(ForwardCompatibleArray(UsageQuotaWeek)),
   /** Content digest of this summary's bucket payload for conditional `ifRevision` re-reads. */
   revision: Schema.optional(TrimmedNonEmptyString),
   /** True when `ifRevision` matched `revision`; `buckets` is empty and the caller reuses cached buckets. */

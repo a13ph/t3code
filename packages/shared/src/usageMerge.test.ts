@@ -5,6 +5,7 @@ import {
   type UsageBucket,
   type UsageDay,
   type UsageProviderKind,
+  type UsageQuotaWeek,
   UsageSummary,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -392,6 +393,143 @@ describe("mergeUsage", () => {
         expect(merged.contributingEnvironments).toEqual(["wsl"]);
         expect(merged.duplicateSources).toEqual([`windows: ${windows.homePath}`]);
       }
+    });
+  });
+
+  describe("plan cost", () => {
+    const week: UsageQuotaWeek = {
+      provider: "claude",
+      accountKey: "a",
+      resetsAt: "2026-08-10T00:00:00.000Z",
+      monthlyPriceUsd: 200,
+      usedPercent: 50,
+    };
+    // Half of one week of a $200 month.
+    const paid = (200 / (365.25 / 12 / 7)) * 0.5;
+    const on = (day: string, costUsd = 100) =>
+      bucket({ sourcePath: "/a", day: day as UsageDay, costUsd });
+    const server = (
+      hostId: string,
+      buckets: UsageBucket[],
+      quotaWeeks?: UsageQuotaWeek[],
+      readAt = "2026-08-12T00:00:00.000Z",
+    ) =>
+      environment(hostId, {
+        ...summary(buckets, [{ provider: "claude", hostId, homePath: "/a" }]),
+        readAt,
+        ...(quotaWeeks === undefined ? {} : { quotaWeeks }),
+      });
+
+    it("splits the week the meter saw over every server, read or not", () => {
+      const servers = [
+        // Two servers round one reset apart, and only the higher reading counts.
+        server(
+          "one",
+          [on("2026-08-07")],
+          [{ ...week, usedPercent: 40, resetsAt: "2026-08-10T01:00:00.000Z" }],
+        ),
+        server("two", [on("2026-08-07")], [week]),
+        server("three", [on("2026-09-07", 10)], [week]),
+        server("older build", [on("2026-08-07")]),
+      ];
+      const merged = mergeUsage(servers, USAGE_CONTRACT_VERSION);
+      const factor = paid / 300;
+      expect(merged.costUsd).toBeCloseTo(paid + 10 * factor);
+      expect(merged.planCost?.apiCostUsd).toBe(310);
+      expect(merged.planCost?.estimatedUsd).toBeCloseTo(10 * factor);
+      expect(merged.planCost?.unconvertedUsd).toBe(0);
+    });
+
+    it("gives one server or one day its part of the week, not all of it", () => {
+      const plan = {
+        environments: [
+          server("one", [on("2026-08-06"), on("2026-08-07")], [week]),
+          server("older build", [on("2026-08-06"), on("2026-08-07")]),
+        ],
+        incomplete: false,
+      };
+      const shown = [server("older build", [on("2026-08-07")])];
+      const merged = mergeUsage(shown, USAGE_CONTRACT_VERSION, plan);
+      expect(merged.costUsd).toBeCloseTo(paid / 4);
+      expect(merged.planCost?.estimatedUsd).toBe(0);
+
+      const unsure = mergeUsage(shown, USAGE_CONTRACT_VERSION, { ...plan, incomplete: true });
+      expect(unsure.planCost?.estimatedUsd).toBeCloseTo(paid / 4);
+    });
+
+    it("marks a week some server has not told all of: still scanning, or off before it ended", () => {
+      const estimated = (other: EnvironmentUsage) => {
+        const servers = [server("one", [on("2026-08-07")], [week]), other];
+        return mergeUsage(servers, USAGE_CONTRACT_VERSION).planCost?.estimatedUsd;
+      };
+      const other = server("other", [on("2026-08-04")]);
+      const [source] = other.summary.sources;
+      expect(estimated(other)).toBe(0);
+      expect(estimated(server("other", [on("2026-08-04")], [], "2026-08-09T23:30:00.000Z"))).toBe(
+        0,
+      );
+      expect(
+        estimated(server("other", [on("2026-08-04")], [], "2026-08-05T00:00:00.000Z")),
+      ).toBeCloseTo(paid);
+      expect(
+        estimated({
+          ...other,
+          summary: { ...other.summary, sources: [{ ...source!, refreshing: true }] },
+        }),
+      ).toBeCloseTo(paid);
+    });
+
+    it("takes the newest reading when the plan changed within the week", () => {
+      const small = {
+        ...week,
+        monthlyPriceUsd: 100,
+        usedPercent: 80,
+        observedAt: "2026-08-05T00:00:00.000Z",
+      };
+      const big = { ...week, usedPercent: 50, observedAt: "2026-08-10T00:00:00.000Z" };
+      for (const weeks of [
+        [small, big],
+        [big, small],
+      ]) {
+        const merged = mergeUsage(
+          [server("one", [on("2026-08-07")], weeks)],
+          USAGE_CONTRACT_VERSION,
+        );
+        expect(merged.costUsd).toBeCloseTo(paid);
+      }
+    });
+
+    it("carries the rate of a meter last read midweek to the days after, as an estimate", () => {
+      const days = [on("2026-08-04"), on("2026-08-07")];
+      const read = { ...week, observedAt: "2026-08-04T23:30:00.000Z" };
+      const stale = mergeUsage([server("one", days, [read])], USAGE_CONTRACT_VERSION);
+      expect(stale.costUsd).toBeCloseTo(2 * paid);
+      expect(stale.planCost?.estimatedUsd).toBeCloseTo(2 * paid);
+
+      // The same reading settles the week while it is still the newest thing known.
+      const current = mergeUsage(
+        [server("one", days.slice(0, 1), [read], "2026-08-04T23:45:00.000Z")],
+        USAGE_CONTRACT_VERSION,
+      );
+      expect(current.costUsd).toBeCloseTo(paid);
+      expect(current.planCost?.estimatedUsd).toBe(0);
+    });
+
+    it("charges a week that a reset ahead of time cut short only for the days it ran", () => {
+      const merged = mergeUsage(
+        [
+          server(
+            "one",
+            [on("2026-08-04"), on("2026-08-08")],
+            [week, { ...week, resetsAt: "2026-08-13T00:00:00.000Z" }],
+          ),
+        ],
+        USAGE_CONTRACT_VERSION,
+      );
+      expect(merged.daily.map((day) => day.costUsd)).toEqual([
+        expect.closeTo((paid * 3) / 7),
+        expect.closeTo(paid),
+      ]);
     });
   });
 });
