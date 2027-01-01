@@ -6,7 +6,11 @@ import {
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
-import { refreshUsage, usageSummaryInput } from "@t3tools/client-runtime/state/usage";
+import {
+  planUsageInput,
+  refreshUsage,
+  usageSummaryInput,
+} from "@t3tools/client-runtime/state/usage";
 import {
   resolveUsageAccess,
   unansweredUsageAccessRequests,
@@ -17,6 +21,7 @@ import { useState } from "react";
 
 import type { MergedUsage } from "@t3tools/shared/usageMerge";
 import {
+  awaitsPlanUsage,
   selectEnvironmentUsage,
   type EnvironmentUsageStatus,
 } from "@t3tools/client-runtime/state/usage-selection";
@@ -42,6 +47,17 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         },
         mSource,
       );
+      const plan =
+        access.canReadDiagnostics || !isConnected
+          ? get(
+              // The scope makes each window check the plan's answer for age when it opens.
+              serverEnvironment.usageSummary(
+                { environmentId, input: planUsageInput(input) },
+                windowKey,
+              ),
+            )
+          : null;
+      const planUsage = plan === null ? null : AsyncResult.getOrElse(plan, () => null);
       if (!access.canReadDiagnostics) {
         statuses.push({
           environmentId,
@@ -51,6 +67,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           ...access,
           accessRequests: [],
           summary: null,
+          planUsage,
         });
         continue;
       }
@@ -64,11 +81,12 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         }),
       );
       const summary = AsyncResult.getOrElse(result, () => null);
+      const unpriced = isConnected && awaitsPlanUsage(plan);
       statuses.push({
         environmentId,
         label: presentation.entry.target.label,
         pinned: presentation.entry.pinned === true,
-        isPending: result.waiting,
+        isPending: result.waiting || unpriced,
         canReadDiagnostics: true,
         accessRequests:
           (summary?.accessRequests?.length ?? 0) === 0
@@ -80,7 +98,8 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
               }),
         isConnected,
         error: result._tag === "Failure" ? msg("This environment could not report usage.") : null,
-        summary,
+        summary: unpriced ? null : summary,
+        planUsage,
       });
     }
     return statuses;
@@ -111,6 +130,15 @@ function sameSet<T>(a: ReadonlySet<T> | null, b: ReadonlySet<T> | null): boolean
   }
   return true;
 }
+
+const readableIds = (environments: readonly EnvironmentUsageStatus[]) =>
+  environments
+    .filter(
+      (environment) =>
+        environment.canReadDiagnostics &&
+        readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope),
+    )
+    .map(({ environmentId }) => environmentId);
 
 export function useUsage(
   input: UsageSummaryInput,
@@ -159,13 +187,8 @@ export function useUsage(
       registry: appAtomRegistry,
       server: serverEnvironment,
       presentations: environmentPresentations,
-      environmentIds: selectedEnvironments
-        .filter(
-          (environment) =>
-            environment.canReadDiagnostics &&
-            readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope),
-        )
-        .map(({ environmentId }) => environmentId),
+      environmentIds: readableIds(selectedEnvironments),
+      knownEnvironmentIds: readableIds(environments),
       input: nextInput ?? (JSON.parse(windowKey) as UsageSummaryInput),
     });
 

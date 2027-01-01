@@ -17,7 +17,8 @@ import {
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
 import {
-  enumerateDays,
+  ALL_TIME_DAYS,
+  enumerateChartDays,
   enumerateHourStarts,
   formatCount,
   formatPercent,
@@ -29,6 +30,7 @@ import {
   formatUsageContractMismatch,
   formatCacheSavings,
   usageSourceMessages,
+  formatCostBasis,
 } from "@t3tools/shared/usageFormatCopy";
 import {
   msg,
@@ -100,6 +102,16 @@ const WINDOW_OPTIONS = [
     value: 90,
     label: msg({ context: "short label for the past 90 days" })`90d`,
     accessibilityLabel: msg("Past 90 days"),
+  },
+  {
+    value: 365,
+    label: msg({ context: "short label for the past year" })`1y`,
+    accessibilityLabel: msg("Past year"),
+  },
+  {
+    value: ALL_TIME_DAYS,
+    label: msg({ context: "short label for all recorded usage" })`All`,
+    accessibilityLabel: msg("All time"),
   },
 ] as const;
 
@@ -192,7 +204,7 @@ function UsageScreen(props: {
     })),
   );
 
-  const days = enumerateDays(window.sinceDay, window.untilDay);
+  const days = enumerateChartDays(windowDays, window, merged.daily);
   const chartDays =
     isPast24Hours && window.sinceTime !== undefined && window.untilTime !== undefined
       ? enumerateHourStarts(window.sinceTime, window.untilTime)
@@ -248,7 +260,7 @@ function UsageScreen(props: {
     days: chartDays,
     daily: chartTotals,
     metric,
-    sinceDay: window.sinceDay,
+    sinceDay: days[0] ?? window.sinceDay,
     untilDay: window.untilDay,
     isPast24Hours,
     timeZone: window.timeZone,
@@ -607,7 +619,6 @@ function UsageSummary({
   readonly metric: UsageChartMetric;
 }) {
   const m = useMessages();
-  const gt = useGT();
   const locale = useFormattingLocale();
   const sessions = sessionLabel(merged.sessions, locale, m);
   return (
@@ -631,7 +642,7 @@ function UsageSummary({
       </Text>
       <Text className="text-sm text-foreground-muted">
         {sessions}
-        {metric === "cost" ? ` · ${gt`API estimate`}` : null}
+        {metric === "cost" ? ` · ${formatCostBasis(merged.planCost, m, locale)}` : null}
       </Text>
     </View>
   );

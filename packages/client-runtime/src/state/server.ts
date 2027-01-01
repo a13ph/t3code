@@ -60,6 +60,7 @@ import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
+import { savedUsageKey } from "./usage.ts";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
@@ -963,7 +964,7 @@ const usageSummaryPersistence: QueryPersistence<UsageSummary> = {
     isHourlyUsagePersistenceKey(key)
       ? Effect.succeedNone
       : baseUsageSummaryPersistence
-          .load(environmentId, key)
+          .load(environmentId, savedUsageKey(key))
           .pipe(
             Effect.map(
               Option.filter(
@@ -978,7 +979,7 @@ const usageSummaryPersistence: QueryPersistence<UsageSummary> = {
     value.notModified === true ||
     value.sources.some((source) => source.refreshing === true)
       ? Effect.void
-      : baseUsageSummaryPersistence.save(environmentId, key, value),
+      : baseUsageSummaryPersistence.save(environmentId, savedUsageKey(key), value),
 };
 
 const agentMcpServersOffWriting = new Map<EnvironmentId, ReadonlyArray<string>>();

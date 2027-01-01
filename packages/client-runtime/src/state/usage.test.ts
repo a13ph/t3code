@@ -6,12 +6,15 @@ import {
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
-import { refreshUsage, refreshUsageLimits } from "./usage.ts";
+import { queryPersistenceKey } from "./runtime.ts";
+import { planUsageInput, refreshUsage, refreshUsageLimits, savedUsageKey } from "./usage.ts";
+import { awaitsPlanUsage } from "./usageSelection.ts";
 
 const input = {
   sinceDay: UsageDay.make("2026-09-05"),
@@ -28,12 +31,34 @@ const summary: UsageSummary = {
   pricing,
   scanDurationMs: 1,
 };
+it("finds the saved all-time answer on the next day, and keeps other windows apart", () => {
+  const saved = (query: UsageSummaryInput) => savedUsageKey(queryPersistenceKey("usage", query));
+  const nextDay = { ...input, untilDay: UsageDay.make("2026-09-06") };
+  expect(saved(planUsageInput(nextDay))).toBe(saved(planUsageInput(input)));
+  expect(saved({ ...planUsageInput(input), modelFilter: { exclude: [] } })).not.toBe(
+    saved(planUsageInput(input)),
+  );
+  expect(saved(nextDay)).not.toBe(saved(input));
+});
+
+it("holds costs back only until the plan's first answer or failure", () => {
+  expect(awaitsPlanUsage(AsyncResult.initial(true))).toBe(true);
+  expect(awaitsPlanUsage(AsyncResult.success(summary, { waiting: true }))).toBe(false);
+  const failed = AsyncResult.failure<UsageSummary, string>(Cause.fail("offline"));
+  expect(awaitsPlanUsage(AsyncResult.waiting(failed))).toBe(false);
+  expect(awaitsPlanUsage(null)).toBe(false);
+});
+
 const registries: AtomRegistry.AtomRegistry[] = [];
 afterEach(() => {
   for (const registry of registries.splice(0)) registry.dispose();
 });
 
-function harness(ids = ["a"], modelFilters: Record<string, UsageModelFilter> = {}) {
+function harness(
+  ids = ["a"],
+  modelFilters: Record<string, UsageModelFilter> = {},
+  selected: readonly string[] = ids,
+) {
   const registry = AtomRegistry.make();
   registries.push(registry);
   const environments = ids.map((id) => {
@@ -62,7 +87,8 @@ function harness(ids = ["a"], modelFilters: Record<string, UsageModelFilter> = {
   const requested: { environmentId: EnvironmentId; input: UsageSummaryInput }[] = [];
   const options = {
     registry,
-    environmentIds: environments.map((entry) => entry.environmentId),
+    environmentIds: selected.map((id) => EnvironmentId.make(id)),
+    knownEnvironmentIds: environments.map((entry) => entry.environmentId),
     input,
     server: {
       usageSummary: (target: { environmentId: EnvironmentId; input: UsageSummaryInput }) => {
@@ -122,18 +148,24 @@ describe("manual usage refresh", () => {
 
   it("rescans each environment with its own configured model filter", async () => {
     const modelFilter = { include: [{ provider: "claude" as const, model: "orbit-1" }] };
-    const { environments, requested, refresh } = harness(["filtered", "plain"], {
-      filtered: modelFilter,
-    });
+    const { environments, requested, refresh } = harness(
+      ["filtered", "plain", "not selected"],
+      { filtered: modelFilter },
+      ["filtered", "plain"],
+    );
     const refreshing = refresh();
     for (const entry of environments) {
       entry.rates.resolve(AsyncResult.success(pricing));
       entry.scan.resolve(summary);
     }
     await refreshing;
+    const plan = planUsageInput(input);
     expect(requested).toEqual([
+      { environmentId: "not selected", input: plan },
       { environmentId: "filtered", input: { ...input, modelFilter } },
       { environmentId: "plain", input },
+      { environmentId: "filtered", input: plan },
+      { environmentId: "plain", input: plan },
     ]);
   });
 });

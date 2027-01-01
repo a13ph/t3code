@@ -1,9 +1,11 @@
+import { formatCostBasis } from "@t3tools/shared/usageFormatCopy";
 import { useAtomValue } from "@effect/atom-react";
 import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
 import { usageProgress } from "@t3tools/client-runtime/state/usage-progress";
 import { type EnvironmentId, type UsageProviderKind } from "@t3tools/contracts";
 import {
-  enumerateDays,
+  ALL_TIME_DAYS,
+  enumerateChartDays,
   enumerateHourStarts,
   formatCount,
   formatDayShort,
@@ -69,6 +71,8 @@ const WINDOW_OPTIONS = [
   { value: 7, label: msg({ context: "short label for the past 7 days" })`7d` },
   { value: 30, label: msg({ context: "short label for the past 30 days" })`30d` },
   { value: 90, label: msg({ context: "short label for the past 90 days" })`90d` },
+  { value: 365, label: msg({ context: "short label for the past year" })`1y` },
+  { value: ALL_TIME_DAYS, label: msg({ context: "short label for all recorded usage" })`All` },
 ] as const;
 
 const CHART_HEIGHT = 156;
@@ -186,7 +190,7 @@ export function UsageScreen() {
       ? []
       : isPast24Hours && window.sinceTime !== undefined && window.untilTime !== undefined
         ? enumerateHourStarts(window.sinceTime, window.untilTime)
-        : enumerateDays(window.sinceDay, window.untilDay);
+        : enumerateChartDays(windowDays, window, merged.daily);
   const chartTotals: readonly DailyTotals[] = isPast24Hours
     ? merged.hourly.map((hour) => ({
         day: hour.hourStart,
@@ -366,7 +370,7 @@ export function UsageScreen() {
             daily={chartTotals}
             metric={metric}
             isPast24Hours={isPast24Hours}
-            sinceDay={window.sinceDay}
+            sinceDay={chartDays[0] ?? window.sinceDay}
             untilDay={window.untilDay}
             timeZone={window.timeZone}
             progressLabel={progress.label}
@@ -532,7 +536,7 @@ function UsageSummary(props: { readonly merged: MergedUsage; readonly metric: Us
       </Text>
       <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
         {metric === "cost"
-          ? `${sessions} · ${m(msg("API estimate"))}`
+          ? `${sessions} · ${formatCostBasis(merged.planCost, m, locale)}`
           : `${m(msg("Processed tokens"))} · ${sessions}`}
       </Text>
     </View>

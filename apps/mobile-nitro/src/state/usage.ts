@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  planUsageInput,
   refreshUsage,
   usageSummaryInput,
   withoutUsageProviders,
@@ -7,13 +8,13 @@ import {
 import { resolveUsageAccess } from "@t3tools/client-runtime/state/usage-access";
 import {
   AuthDiagnosticsReadScope,
-  USAGE_CONTRACT_VERSION,
   type EnvironmentId,
   type UsageProviderKind,
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
-import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/shared/usageMerge";
+import { awaitsPlanUsage, mergeAnsweredUsage } from "@t3tools/client-runtime/state/usage-selection";
+import type { MergedUsage } from "@t3tools/shared/usageMerge";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { mSource, msg } from "gt-i18n";
 import { useMemo } from "react";
@@ -31,6 +32,8 @@ export interface EnvironmentUsageStatus {
   readonly canReadDiagnostics: boolean;
   readonly error: string | null;
   readonly summary: UsageSummary | null;
+  /** The answer to `planUsageInput`; for an environment that is off, its last one. */
+  readonly planUsage: UsageSummary | null;
 }
 
 const usageByWindowAtom = Atom.family((windowKey: string) =>
@@ -50,8 +53,26 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         // English: useUsage resolves it, and this atom outlives a language switch.
         mSource,
       );
+      const plan =
+        access.canReadDiagnostics || !isConnected
+          ? get(
+              // The scope makes each window check the plan's answer for age when it opens.
+              serverEnvironment.usageSummary(
+                { environmentId, input: planUsageInput(input) },
+                windowKey,
+              ),
+            )
+          : null;
+      const planUsage = plan === null ? null : AsyncResult.getOrElse(plan, () => null);
       if (!access.canReadDiagnostics) {
-        statuses.push({ environmentId, label, isConnected, ...access, summary: null });
+        statuses.push({
+          environmentId,
+          label,
+          isConnected,
+          ...access,
+          summary: null,
+          planUsage,
+        });
         continue;
       }
       const result = get(
@@ -63,14 +84,17 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           ),
         }),
       );
+      const summary = AsyncResult.getOrElse(result, () => null);
+      const unpriced = isConnected && awaitsPlanUsage(plan);
       statuses.push({
         environmentId,
         label,
-        isPending: result.waiting,
+        isPending: result.waiting || unpriced,
         isConnected,
         canReadDiagnostics: true,
         error: result._tag === "Failure" ? msg("This environment could not report usage.") : null,
-        summary: AsyncResult.getOrElse(result, () => null),
+        summary: unpriced ? null : summary,
+        planUsage,
       });
     }
     return statuses;
@@ -96,12 +120,22 @@ const usageEnvironmentsOnlyAtom = Atom.make((get): readonly EnvironmentUsageStat
       canReadDiagnostics: false,
       error: null,
       summary: null,
+      planUsage: null,
     });
   }
   return statuses;
 }).pipe(Atom.withLabel("nitro:usage:environments-only"));
 
-const EMPTY_MERGED_USAGE = mergeUsage([], USAGE_CONTRACT_VERSION);
+const readableIds = (environments: readonly EnvironmentUsageStatus[]) =>
+  environments
+    .filter(
+      (environment) =>
+        environment.canReadDiagnostics &&
+        readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope),
+    )
+    .map(({ environmentId }) => environmentId);
+
+const EMPTY_MERGED_USAGE = mergeAnsweredUsage([], []);
 
 /** Usage for `input` from every selected environment, merged like the other clients. */
 export function useUsage(
@@ -146,19 +180,8 @@ export function useUsage(
   );
   const merged = useMemo(() => {
     if (!active) return EMPTY_MERGED_USAGE;
-    const answered: EnvironmentUsage[] = selectedEnvironments.flatMap((environment) =>
-      environment.summary === null
-        ? []
-        : [
-            {
-              environmentId: environment.environmentId,
-              label: environment.label,
-              summary: environment.summary,
-            },
-          ],
-    );
-    return mergeUsage(answered, USAGE_CONTRACT_VERSION);
-  }, [active, selectedEnvironments]);
+    return mergeAnsweredUsage(selectedEnvironments, environments);
+  }, [active, selectedEnvironments, environments]);
 
   const refresh = (nextInput?: UsageSummaryInput) => {
     const resolved = nextInput ?? input;
@@ -167,13 +190,8 @@ export function useUsage(
       registry: appAtomRegistry,
       server: serverEnvironment,
       presentations: environmentPresentations,
-      environmentIds: selectedEnvironments
-        .filter(
-          (environment) =>
-            environment.canReadDiagnostics &&
-            readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope),
-        )
-        .map(({ environmentId }) => environmentId),
+      environmentIds: readableIds(selectedEnvironments),
+      knownEnvironmentIds: readableIds(environments),
       input: resolved,
     });
   };

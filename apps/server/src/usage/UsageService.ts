@@ -85,6 +85,8 @@ import {
   type ScanCache,
 } from "./usageScanCache.ts";
 
+import { readQuotaWeeks } from "./usageQuota.ts";
+
 const LITELLM_RATES_URL =
   "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const LITELLM_RATES_API_URL =
@@ -2631,6 +2633,18 @@ export const make = Effect.gen(function* () {
       !provisional ? (input.maxStaleMs ?? 0) : 0,
     ]);
 
+  const quotaWeeks = Effect.fnUntraced(function* (settings: ServerSettingsValue) {
+    const weeks = yield* readQuotaWeeks(config.stateDir).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    if (settings.usageHistoryRetentionDays === "unlimited") return weeks;
+    // The kept days of a week cut by the retention would carry the whole week's cost.
+    const keptSinceMs =
+      (yield* Clock.currentTimeMillis) - settings.usageHistoryRetentionDays * 86_400_000;
+    return weeks.filter((week) => Date.parse(week.resetsAt) - 7 * 86_400_000 >= keptSinceMs);
+  });
+
   const readSummary = Effect.fn("UsageService.readSummary")(function* (
     requested: UsageSummaryInput,
   ) {
@@ -2662,7 +2676,9 @@ export const make = Effect.gen(function* () {
         return created;
       }),
     );
-    const summary = yield* Deferred.await(deferred);
+    const scanned = yield* Deferred.await(deferred);
+    const weeks = yield* quotaWeeks(settings);
+    const summary = weeks.length === 0 ? scanned : { ...scanned, quotaWeeks: weeks };
     if (
       ifRevision !== undefined &&
       summary.revision !== undefined &&

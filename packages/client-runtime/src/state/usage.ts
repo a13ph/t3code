@@ -8,6 +8,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import type { Atom, AtomRegistry } from "effect/reactivity";
+import { ALL_TIME_SINCE_DAY } from "@t3tools/shared/usageFormat";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -25,6 +26,18 @@ export function usageSummaryInput(
   modelFilter: UsageModelFilter | undefined,
 ): UsageSummaryInput {
   return modelFilter === undefined ? input : { ...input, modelFilter };
+}
+
+/** Everything an environment keeps: a page's window and filter hide usage the plan's weeks hold. */
+export function planUsageInput({ untilDay, timeZone }: UsageSummaryInput): UsageSummaryInput {
+  return { sinceDay: ALL_TIME_SINCE_DAY, untilDay, timeZone, resolution: "day" };
+}
+
+/** All time is saved under one key for every day, so a machine that is off keeps its last answer. */
+export function savedUsageKey(key: string): string {
+  return key.includes(`"sinceDay":"${ALL_TIME_SINCE_DAY}"`)
+    ? key.replace(/"untilDay":"[^"]*",?/, "")
+    : key;
 }
 
 export function withoutUsageProviders<E extends { readonly summary: UsageSummary | null }>(
@@ -116,12 +129,14 @@ export async function refreshUsageLimits<A>(
 /**
  * Rescans the window in each environment after asking it for new rates. Reads of that window
  * wait for the rates, so a view mounted meanwhile neither asks early nor reuses a recent scan.
+ * All `knownEnvironmentIds` share the plan, so what each of them used is read again too.
  */
 export async function refreshUsage({
   registry,
   server,
   presentations,
   environmentIds,
+  knownEnvironmentIds,
   input,
 }: {
   registry: AtomRegistry.AtomRegistry;
@@ -135,8 +150,14 @@ export async function refreshUsage({
     ) => Atom.Atom<Pick<EnvironmentPresentation, "connection"> | null>;
   };
   environmentIds: readonly EnvironmentId[];
+  knownEnvironmentIds: readonly EnvironmentId[];
   input: UsageSummaryInput;
 }): Promise<void> {
+  const planQuery = (environmentId: EnvironmentId) =>
+    server.usageSummary({ environmentId, input: planUsageInput(input) });
+  for (const environmentId of knownEnvironmentIds) {
+    if (!environmentIds.includes(environmentId)) registry.refresh(planQuery(environmentId));
+  }
   await Promise.all(
     environmentIds.map((environmentId) => {
       const target = {
@@ -167,10 +188,12 @@ export async function refreshUsage({
           registry.refresh(query);
           ready(forced);
           if (!forced) return;
-          await executeAtomQuery(registry, query, {
-            reportFailure: false,
-            signal: controller.signal,
-          });
+          const options = { reportFailure: false, signal: controller.signal };
+          await executeAtomQuery(registry, query, options);
+          const plan = planQuery(environmentId);
+          if (plan === query) return;
+          registry.refresh(plan);
+          await executeAtomQuery(registry, plan, options);
         } finally {
           unsubscribe();
         }

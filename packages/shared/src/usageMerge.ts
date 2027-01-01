@@ -9,6 +9,8 @@ import {
   type UsageTokenTotals,
 } from "@t3tools/contracts";
 
+import { subscriptionRates, type CostRate } from "./usageQuota.ts";
+
 export interface EnvironmentUsage {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -129,8 +131,20 @@ export interface UsageContractMismatch {
   readonly contractVersion: number;
 }
 
+/** What `costUsd` is made of once a subscription meter was read. */
+export interface PlanCost {
+  /** The same usage at API prices. */
+  readonly apiCostUsd: number;
+  /** Converted with a best guess: no meter reading settles these days. */
+  readonly estimatedUsd: number;
+  /** Left at API price: the provider's meter was never read. */
+  readonly unconvertedUsd: number;
+}
+
 export interface MergedUsage {
+  /** Share of the subscription used where `planCost` is set, else API price. */
   readonly costUsd: number;
+  readonly planCost: PlanCost | null;
   readonly uncachedInputTokens: number;
   readonly cachedInputTokens: number;
   readonly cacheCreationTokens: number;
@@ -342,8 +356,32 @@ export function isCompatibleUsageContractVersion(version: number, expected: numb
   return version >= USAGE_MERGE_COMPATIBLE_SINCE && version <= expected;
 }
 
+function atRate(bucket: UsageBucket, rate: CostRate): UsageBucket {
+  const scale = (usd: number) => usd * rate.factor;
+  const category = bucket.categoryCostUsd;
+  return {
+    ...bucket,
+    costUsd: scale(bucket.costUsd),
+    cacheSavingsUsd: scale(bucket.cacheSavingsUsd),
+    ...(category === undefined
+      ? {}
+      : {
+          categoryCostUsd: {
+            input: scale(category.input),
+            cacheRead: scale(category.cacheRead),
+            cacheWrite: scale(category.cacheWrite),
+            output: scale(category.output),
+          },
+        }),
+    fastCostUsd: scale(bucket.fastCostUsd ?? 0),
+    ultrafastCostUsd: scale(bucket.ultrafastCostUsd ?? 0),
+    speedPremiumUsd: scale(bucket.speedPremiumUsd ?? 0),
+  };
+}
+
 const EMPTY_MERGED: MergedUsage = {
   costUsd: 0,
+  planCost: null,
   uncachedInputTokens: 0,
   cachedInputTokens: 0,
   cacheCreationTokens: 0,
@@ -370,9 +408,61 @@ const EMPTY_MERGED: MergedUsage = {
   contractMismatches: [],
 };
 
+/**
+ * All usage that shares the subscriptions. A page shows some environments over some days, and
+ * those alone did not use the whole week the meter speaks of.
+ */
+export interface SharedPlan {
+  /** Every environment, each with all the usage it keeps. */
+  readonly environments: readonly EnvironmentUsage[];
+  /** One more environment shares the plans, and its usage is not known here. */
+  readonly incomplete: boolean;
+}
+
+/** The plan's rate per day, over the usage of every environment that shares the plan. */
+function planRates(
+  { environments, incomplete }: SharedPlan,
+  expectedContractVersion: number,
+): ReturnType<typeof subscriptionRates> {
+  const current = environments.filter((environment) =>
+    isCompatibleUsageContractVersion(environment.summary.contractVersion, expectedContractVersion),
+  );
+  const weeks = current.flatMap((environment) => environment.summary.quotaWeeks ?? []);
+  if (weeks.length === 0) return () => undefined;
+  const sourceKey = sourceIdentity(
+    current.flatMap((environment) =>
+      environment.summary.sources.map((source) => source.fingerprint),
+    ),
+  );
+  const claimed = claimSources(current, sourceKey);
+  const readAtMs = current.map((environment) => Date.parse(environment.summary.readAt) || 0);
+  const missing =
+    incomplete ||
+    current.length < environments.length ||
+    current.some((environment) =>
+      environment.summary.sources.some((source) => source.refreshing === true),
+    );
+  return subscriptionRates({
+    weeks,
+    costs: current.flatMap(
+      (environment) =>
+        ownedContribution(
+          environment,
+          claimed.ownerScanByFingerprint,
+          claimed.supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
+          claimed.sessionsByFingerprint,
+          sourceKey,
+        ).buckets,
+    ),
+    readAtMs: Math.max(...readAtMs),
+    completeUntilMs: missing ? Number.NEGATIVE_INFINITY : Math.min(...readAtMs),
+  });
+}
+
 export function mergeUsage(
   environments: readonly EnvironmentUsage[],
   expectedContractVersion: number,
+  plan: SharedPlan = { environments, incomplete: false },
 ): MergedUsage {
   if (environments.length === 0) return EMPTY_MERGED;
 
@@ -456,6 +546,12 @@ export function mergeUsage(
     }
   >();
   const contributingEnvironments: EnvironmentId[] = [];
+  let apiCostUsd = 0;
+  let estimatedUsd = 0;
+  let unconvertedUsd = 0;
+  let converted = false;
+
+  const rateFor = planRates(plan, expectedContractVersion);
 
   for (const environment of current) {
     const { buckets, sessionsByProvider } = ownedContribution(
@@ -480,9 +576,17 @@ export function mergeUsage(
       providerAccumulator.set(providerKind, provider);
     }
 
-    for (const bucket of buckets) {
+    for (const apiBucket of buckets) {
+      const rate = rateFor(apiBucket.provider, apiBucket.day);
+      const bucket = rate === undefined ? apiBucket : atRate(apiBucket, rate);
       const tokens = bucketTokens(bucket);
 
+      apiCostUsd += apiBucket.costUsd;
+      if (rate === undefined) unconvertedUsd += bucket.costUsd;
+      else {
+        converted = true;
+        if (rate.estimated) estimatedUsd += bucket.costUsd;
+      }
       costUsd += bucket.costUsd;
       savings.add(bucket);
       uncachedInputTokens += bucket.totals.uncachedInputTokens;
@@ -627,6 +731,7 @@ export function mergeUsage(
 
   return {
     costUsd,
+    planCost: converted ? { apiCostUsd, estimatedUsd, unconvertedUsd } : null,
     uncachedInputTokens,
     cachedInputTokens,
     cacheCreationTokens,

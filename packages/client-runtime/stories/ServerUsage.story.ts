@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 
+import { planUsageInput } from "../src/state/usage.ts";
 import * as Story from "../testkit/story/Story.ts";
 
 const { Server } = Story;
@@ -156,7 +157,11 @@ describe("Spec: Server Usage Summary", () => {
           host,
           "other window stays automatic while rolled-over window makes one forced read",
           (_summary, { newRequests }) => {
-            expect(newRequests).toEqual([{ ...other, provisional: true }, next]);
+            expect(newRequests).toEqual([
+              { ...other, provisional: true },
+              next,
+              { ...planUsageInput(next), provisional: true },
+            ]);
           },
         ),
       );
@@ -330,8 +335,11 @@ describe("Spec: Server Usage Summary", () => {
           host,
           "forced refresh clears maxStaleMs on both read and awaitRefresh",
           (_summary, { newRequests }) => {
+            const { sinceDay } = Server.usageInput({});
             expect(
-              newRequests.map(({ awaitRefresh, maxStaleMs }) => ({ awaitRefresh, maxStaleMs })),
+              newRequests
+                .filter((request) => request.sinceDay === sinceDay)
+                .map(({ awaitRefresh, maxStaleMs }) => ({ awaitRefresh, maxStaleMs })),
             ).toEqual([
               { awaitRefresh: undefined, maxStaleMs: undefined },
               { awaitRefresh: true, maxStaleMs: undefined },
