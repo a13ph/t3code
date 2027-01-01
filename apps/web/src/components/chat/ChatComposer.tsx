@@ -84,7 +84,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { findCitationOf, quickAnswerEdit } from "@t3tools/client-runtime/quick-answers";
-import { getClientSettings } from "../../hooks/useSettings";
+import { getClientSettings, useEnvironmentModelPresets } from "../../hooks/useSettings";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import {
   detectPastedSecrets,
@@ -477,6 +477,8 @@ export interface ChatComposerHandle {
   replyToResponse: (response: ResponseContextRecord) => boolean;
   openModelPicker: () => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
+  /** Switches to the saved preset at this position, if there is one. */
+  applyModelPreset: (index: number) => void;
   toggleModelPicker: () => void;
   openControl: (command: KeybindingCommand) => void;
   isModelPickerOpen: () => boolean;
@@ -664,7 +666,7 @@ export interface ChatComposerProps {
   onProviderModelSelect: (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
+    options?: { focusComposer?: boolean; options?: ModelSelection["options"] },
   ) => void;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
@@ -857,6 +859,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsQuestionAttachments,
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const modelPresets = useEnvironmentModelPresets(environmentId);
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const {
     heldRequestIds,
@@ -4755,6 +4758,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             expandedCursorAfterReplace: change.cursor,
           });
         }
+      },
+      applyModelPreset: (index) => {
+        const preset = modelPresets[index];
+        if (!preset || noProviderAvailable || isEditingQueuedMessage) return;
+        onProviderModelSelect(preset.provider, preset.model, { options: preset.options });
       },
       toggleModelPicker: () => {
         if (isComposerModelPickerOpen) {

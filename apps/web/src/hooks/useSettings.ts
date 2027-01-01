@@ -537,6 +537,21 @@ export function useEnvironmentModelPreferences(environmentId: EnvironmentId | nu
   return resolveModelPreferences(settings ?? DEFAULT_SERVER_SETTINGS, legacy);
 }
 
+const NO_MODEL_PRESETS: ServerSettings["modelPresets"] = [];
+
+export function useEnvironmentModelPresets(environmentId: EnvironmentId | null) {
+  const settings = useAtomValue(
+    environmentId ? serverEnvironment.settingsValueAtom(environmentId) : noEnvironmentSettingsAtom,
+  );
+  return settings?.modelPresets ?? NO_MODEL_PRESETS;
+}
+
+export function useSetEnvironmentModelPreset(environmentId: EnvironmentId | null) {
+  const save = useUpdateEnvironmentModelPreferences(environmentId);
+  return (preset: ServerSettings["modelPresets"][number], saved: boolean) =>
+    save({ setModelPresets: [{ ...preset, saved }] });
+}
+
 export function readEnvironmentSettings(environmentId: EnvironmentId): UnifiedSettings {
   const serverSettings =
     appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId)) ??

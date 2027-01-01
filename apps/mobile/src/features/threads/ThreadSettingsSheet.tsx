@@ -1,4 +1,5 @@
 import {
+  describeModelOptions,
   getPromptControlledTraits,
   getTraitSelectChange,
 } from "@t3tools/client-runtime/model-traits";
@@ -28,9 +29,12 @@ import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import {
+  buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
+import { modelPresetKey } from "@t3tools/shared/modelPresets";
+import type { ModelPreset } from "@t3tools/contracts/settings";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { type NativeStackNavigationProp } from "@react-navigation/native-stack";
 import * as Haptics from "expo-haptics";
@@ -323,6 +327,11 @@ type ThreadSettingsSessionValue = {
   readonly favoriteKeys: ReadonlySet<string>;
   readonly favoritesLoaded: boolean;
   readonly toggleFavorite: (option: ModelOption) => void;
+  readonly modelPresets: ReadonlyArray<ModelPreset>;
+  /** The applied model with its options spelled out, when it is not saved yet. */
+  readonly unsavedPreset: ModelPreset | null;
+  readonly setModelPreset: (preset: ModelPreset, saved: boolean) => void;
+  readonly applyModelPreset: (preset: ModelPreset) => void;
   readonly runtimeMode: RuntimeMode;
   readonly runtimeModeChoices: ReadonlyArray<RuntimeModeChoice>;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
@@ -574,6 +583,54 @@ function ThreadSettingsSessionProvider(
     props.onClose();
   };
 
+  const modelPresets = settings?.modelPresets ?? [];
+  const currentPreset: ModelPreset | null = appliedModel?.capabilities
+    ? {
+        provider: appliedModel.selection.instanceId,
+        model: appliedModel.selection.model,
+        options: buildProviderOptionSelectionsFromDescriptors(displayedDescriptors) ?? [],
+      }
+    : null;
+  const unsavedPreset =
+    currentPreset &&
+    !modelPresets.some((preset) => modelPresetKey(preset) === modelPresetKey(currentPreset))
+      ? currentPreset
+      : null;
+  const setModelPreset = (preset: ModelPreset, saved: boolean) => {
+    if (!props.environmentId) return;
+    void Haptics.selectionAsync();
+    void saveSettings({
+      environmentId: props.environmentId,
+      input: { patch: { setModelPresets: [{ ...preset, saved }] } },
+    });
+  };
+  const applyModelPreset = (preset: ModelPreset) => {
+    const option = providerGroups
+      .flatMap((group) => group.models)
+      .find(
+        (entry) =>
+          entry.selection.instanceId === preset.provider && entry.selection.model === preset.model,
+      );
+    if (!option || !canCommitPendingModel(option, props.providerGroups)) {
+      Dialog.alert(
+        gt`Model unavailable`,
+        gt`Set up this provider on web or desktop, or select another model.`,
+      );
+      return;
+    }
+    void Haptics.selectionAsync();
+    props.onSelectModel({
+      ...option,
+      selection: { ...option.selection, options: preset.options },
+    });
+    const mode = compatibleRuntimeModeForChoices(
+      props.runtimeMode,
+      runtimeModeChoicesForSupportedModes(option.supportedRuntimeModes),
+    );
+    if (mode !== props.runtimeMode) props.onUpdateRuntimeMode(mode);
+    props.onClose();
+  };
+
   const environmentId = props.environmentId;
   // Like the web picker's open tab: scanning every provider would spawn a probe per provider.
   const providerInstanceId = props.selectedModel?.instanceId;
@@ -606,6 +663,10 @@ function ThreadSettingsSessionProvider(
     setSearchQuery,
     toggleProvider,
     toggleFavorite,
+    modelPresets,
+    unsavedPreset,
+    setModelPreset,
+    applyModelPreset,
     workspaceScan,
   } satisfies ThreadSettingsSessionValue;
 
@@ -834,6 +895,7 @@ function ThreadSettingsOptionsItem(props: {
   return (
     <View className="px-[10px] pt-[10px] pb-[12px]">
       <ChatGptSharingStatus provider={selectedProvider} />
+      <ModelPresetRows />
       <View className="mb-1.5 flex-row items-center gap-1.5 pl-1.5">
         <Text className="text-xs font-t3-semibold text-foreground-muted">
           <T>Options</T>
@@ -935,6 +997,66 @@ function ThreadSettingsOptionsItem(props: {
           />
         </Animated.View>
       </Animated.View>
+    </View>
+  );
+}
+
+/** Saved model and option pairs: a tap switches, a long press removes. */
+function ModelPresetRows() {
+  const gt = useGT();
+  const session = useThreadSettingsSession();
+  const models = session.providerGroups.flatMap((group) => group.models);
+  const label = (preset: ModelPreset) => {
+    const option = models.find(
+      (entry) =>
+        entry.selection.instanceId === preset.provider && entry.selection.model === preset.model,
+    );
+    return [
+      option?.label ?? preset.model,
+      ...describeModelOptions(option?.capabilities, preset.options),
+    ].join(", ");
+  };
+  const { unsavedPreset } = session;
+  if (session.modelPresets.length === 0 && !unsavedPreset) return null;
+
+  return (
+    <View className="mb-2.5">
+      <Text className="mb-1.5 pl-1.5 text-xs font-t3-semibold text-foreground-muted">
+        <T>Presets</T>
+      </Text>
+      <View className="overflow-hidden rounded-2xl bg-grouped-card">
+        {session.modelPresets.map((preset) => (
+          <Pressable
+            key={modelPresetKey(preset)}
+            accessibilityRole="button"
+            className="px-[14px] py-[11px] active:opacity-60"
+            onPress={() => session.applyModelPreset(preset)}
+            onLongPress={() =>
+              Dialog.alert(gt`Remove preset`, label(preset), [
+                { text: gt`Cancel`, style: "cancel" },
+                {
+                  text: gt`Remove`,
+                  style: "destructive",
+                  onPress: () => session.setModelPreset(preset, false),
+                },
+              ])
+            }
+          >
+            <Text className="text-sm text-foreground">{label(preset)}</Text>
+          </Pressable>
+        ))}
+        {unsavedPreset ? (
+          <Pressable
+            accessibilityRole="button"
+            className="px-[14px] py-[11px] active:opacity-60"
+            onPress={() => session.setModelPreset(unsavedPreset, true)}
+          >
+            <Text className="text-sm text-foreground-muted">
+              <T>Save current model as preset</T>
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 }

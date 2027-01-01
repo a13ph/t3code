@@ -1,12 +1,15 @@
 import type {
+  ModelCapabilities,
   ModelSelection,
   ProviderOptionChoice,
   ProviderOptionDescriptor,
+  ProviderOptionSelection,
 } from "@t3tools/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
+  getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
 } from "@t3tools/shared/model";
 import { REASONING_EFFORT_OPTION_IDS } from "./state/threadExecution.ts";
@@ -19,6 +22,21 @@ export function isReasoningControl(descriptor: ProviderOptionDescriptor): boolea
     (descriptor.type === "select" && descriptor.role === "reasoning") ||
     REASONING_EFFORT_OPTION_IDS.includes(descriptor.id)
   );
+}
+
+/** A saved set of options in words: each select's level, and each toggle that is on. */
+export function describeModelOptions(
+  caps: ModelCapabilities | null | undefined,
+  selections: ReadonlyArray<ProviderOptionSelection>,
+): ReadonlyArray<string> {
+  if (!caps) return selections.map((selection) => String(selection.value));
+  return getProviderOptionDescriptors({ caps, selections }).flatMap((descriptor) => {
+    if (descriptor.type === "boolean") {
+      return descriptor.currentValue === true ? [descriptor.label] : [];
+    }
+    const label = getProviderOptionCurrentLabel(descriptor);
+    return label ? [label] : [];
+  });
 }
 
 export function isReasoningSelect(

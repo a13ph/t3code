@@ -6,6 +6,7 @@ import {
   MAX_KEYBINDINGS_COUNT,
   MAX_WHEN_EXPRESSION_DEPTH,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
+  MODEL_PRESET_KEYBINDING_COMMANDS,
   PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS,
   type ResolvedKeybindingRule,
   type ResolvedKeybindingsConfig,
@@ -191,6 +192,11 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
     key: `mod+${index + 1}`,
     command,
     when: "modelPickerOpen && isDesktop",
+  })),
+  ...MODEL_PRESET_KEYBINDING_COMMANDS.map((command, index) => ({
+    key: `alt+shift+${index + 1}`,
+    command,
+    when: "!terminalFocus",
   })),
   ...PROJECT_SCOPE_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
     key: `mod+alt+${index + 1}`,

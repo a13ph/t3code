@@ -690,6 +690,9 @@ export function commandLabel(
       msg`Projects: Filter to Project: ${{ n: raw.slice("projectScope.jump.".length) }}`,
     );
   }
+  if (raw.startsWith("modelPreset.apply.")) {
+    return resolve(msg`Model Preset: Apply: ${{ n: raw.slice("modelPreset.apply.".length) }}`);
+  }
   if (raw.startsWith("modelPicker.jump.")) {
     return resolve(msg`Model Picker: Jump: ${{ n: raw.slice("modelPicker.jump.".length) }}`);
   }

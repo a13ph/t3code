@@ -374,6 +374,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   onFocusEffort?: () => void;
   /** Closes the list column, inside the popup's fixed height. */
   listFooter?: ReactNode;
+  /** Saved presets above the list. They take the first jump keys. */
+  presets?: {
+    readonly list: ReactNode;
+    readonly count: number;
+    readonly apply: (index: number) => void;
+  };
   onAddProvider?: () => void;
 }) {
   const gt = useGT();
@@ -848,10 +854,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       : [];
   });
 
-  const modelJumpModelKeys = visibleModels
-    .filter((model) => !getModelDisabledReason?.(model.instanceId, model.slug))
-    .slice(0, MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.length)
-    .map((model) => modelPickerModelKey(model.instanceId, model.slug));
+  const presetCount = isSearching ? 0 : (props.presets?.count ?? 0);
+  // An empty key holds the place of a preset, so model labels start after the last one.
+  const modelJumpModelKeys = [
+    ...Array.from({ length: presetCount }, () => ""),
+    ...visibleModels
+      .filter((model) => !getModelDisabledReason?.(model.instanceId, model.slug))
+      .map((model) => modelPickerModelKey(model.instanceId, model.slug)),
+  ].slice(0, MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.length);
   const allItemKeys = ((): string[] => [
     ...flatModels.map((model) => modelPickerModelKey(model.instanceId, model.slug)),
     ...new Set(
@@ -954,6 +964,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     event.preventDefault();
     event.stopPropagation();
 
+    if (jumpIndex < presetCount) {
+      props.presets?.apply(jumpIndex);
+      return;
+    }
     const targetModelKey = modelJumpModelKeys[jumpIndex];
     if (!targetModelKey) {
       return;
@@ -1156,6 +1170,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onTouchStart={(e) => e.stopPropagation()}
             />
 
+            {isSearching ? null : props.presets?.list}
             <ModelPickerList
               listRef={modelListRef}
               itemKeys={filteredItemKeys}
